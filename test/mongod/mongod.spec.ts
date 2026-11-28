@@ -41,6 +41,8 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 	'a DBRef $project reads as a projection': ({ grammar, outcome }, next) => grammar === 'expression' && 'ok' in outcome && 'code' in next && /^An object representing an expression must have exactly one field/.test(next.error),
 	// A pattern ($regex's, $jsonSchema's patternProperties') is mongod's (PCRE2's) to judge: the parse takes any string.
 	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
+	// A pipeline's upserted row depth is left to mongod: a later stage or arm may drop what an earlier one built.
+	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
 	// Q1 and Q2: refused at parse though mongod takes them.
 	'decided refusals (Q1–Q2)': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.

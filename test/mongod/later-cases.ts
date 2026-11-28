@@ -175,8 +175,18 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
 		...roundThree(bson),
 		...roundFour(bson),
-		...roundFive()
+		...roundFive(),
+		...roundSix()
 	];
+}
+
+/** `{ a: { a: ... {} } }`, `depth` objects deep, the innermost empty; or a list, `[[...[]]]`, `depth` lists deep. */
+function nestedEmpty(depth: number, list = false): unknown {
+	let value: unknown = list ? [] : {};
+
+	for (let level = 1; level < depth; level++) value = list ? [value] : { a: value };
+
+	return value;
 }
 
 /** The pre-release probes: upsert depth through an empty $each and constants inside expressions. */
@@ -268,6 +278,39 @@ function roundFour(bson: any): ProbeCase[] {
 		...filters.map(([name, raw]) => ({ grammar: 'filter' as const, name, raw })),
 		...expressions.map(([name, raw]) => ({ grammar: 'expression' as const, name, raw })),
 		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
+		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
+	];
+}
+
+/** The last probes: pipelines dropping a deep constant, and empty objects and lists at the 180-level limit. */
+function roundSix(): ProbeCase[] {
+	const upserts: [string, unknown][] = [
+		['pipeline $set then $unset of depth 181', [{ $set: { a: nestedObject(181) } }, { $unset: 'a' }]],
+		['pipeline $set then $set over it of depth 181', [{ $set: { a: nestedObject(181) } }, { $set: { a: 1 } }]],
+		['pipeline $set then $project away of depth 181', [{ $set: { a: nestedObject(181), b: 1 } }, { $project: { b: 1 } }]],
+		['pipeline $replaceWith then $replaceWith of depth 181', [{ $replaceWith: { $literal: nestedObject(181) } }, { $replaceWith: { b: 1 } }]],
+		['pipeline $mergeObjects with a later arm over it of depth 181', [{ $set: { a: { $mergeObjects: [nestedObject(181), { a: 1 }] } } }]]
+	];
+	const documents: [string, unknown][] = [];
+	const seeds: [string, unknown][] = [];
+
+	for (const depth of [180, 181, 182]) {
+		documents.push([`an empty object at depth ${depth}`, { a: nestedEmpty(depth - 1) }], [`an empty list at depth ${depth}`, { a: nestedEmpty(depth - 1, true) }]);
+		seeds.push([`an empty object at depth ${depth}`, { a: nestedEmpty(depth - 1) }], [`an empty list at depth ${depth}`, { a: nestedEmpty(depth - 1, true) }]);
+		upserts.push(
+			[`$set an empty object at depth ${depth}`, { $set: { a: nestedEmpty(depth - 1) } }],
+			[`$set an empty list at depth ${depth}`, { $set: { a: nestedEmpty(depth - 1, true) } }],
+			[`$setOnInsert an empty object at depth ${depth}`, { $setOnInsert: { a: nestedEmpty(depth - 1) } }],
+			[`$addToSet an empty object at depth ${depth}`, { $addToSet: { a: nestedEmpty(depth - 2) } }],
+			[`$set {} on a path of ${depth - 1} segments`, { $set: { [segments(depth - 1)]: {} } }],
+			[`$set [] on a path of ${depth - 1} segments`, { $set: { [segments(depth - 1)]: [] } }],
+			[`$addToSet {} on a path of ${depth - 2} segments`, { $addToSet: { [segments(depth - 2)]: {} } }]
+		);
+	}
+
+	return [
+		...documents.map(([name, raw]) => ({ grammar: 'document' as const, name, raw })),
+		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
 		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
 	];
 }

@@ -23,16 +23,16 @@ export type { MapPathsOptions, PathMap, PathSite } from './shared.js';
  * written as the lists they filter; a projection's paths (a nested entry whose leaves move written as dotted keys),
  * its `$elemMatch`es' fields and the paths its expressions read. A path below an array filter, an element filter or a
  * `$pull` must stay below it. A string `map` returns is read by the tree's schema, or by `options.resolve` for a move
- * into another one, which the tree is then read by. Refused (`TransformRefused`): a tree that reads a field by name only
- * (`$where`, `$jsonSchema`, `$getField` and its kin, a script), whatever moves, an identity map too; and a move a read
- * it can't rewrite would be left behind by (see `assertFollowed`): the row read whole, a value computed from it read
- * below a variable, a read below a variable the map doesn't move with its base (the map is offered each), a path
- * below one read whole moved out of its place; a pipeline, whose paths sit in expressions. As the parse refuses it:
- * two paths landing on one key, a path too long, a result the grammar's rules refuse.
+ * into another one, which the tree is then read by. Refused (`TransformRefused`): a tree that reads fields by name
+ * (`$where`, `$jsonSchema`) or an expression reading what its plain references (`'$path'`, `'$$ROOT.path'`,
+ * `'$$CURRENT.path'`) don't name, where anything moves (see `gatherReads`); a key of a value the tree holds moved apart
+ * from its base, and a path below one read whole moved out of its place (see `assertFollowed`); a pipeline, whose
+ * paths sit in expressions. As the parse refuses it: two paths landing on one key, a path too long, a result the
+ * grammar's rules refuse.
  */
 export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>(tree: TTree, map: PathMap, options: MapPathsOptions = {}): TTree {
 	const stored = optionsOf(tree);
-	const mapping: Mapping = { map, moved: [], options: stored, reads: { computed: [], isByName: false, isWholeRow: false, offered: [], variables: new Map(), whole: [] }, resolve: options.resolve ?? stored.resolve };
+	const mapping: Mapping = { map, moved: [], options: stored, reads: { offered: [], whole: [] }, resolve: options.resolve ?? stored.resolve };
 	let next: TTree;
 
 	switch (tree.kind) {

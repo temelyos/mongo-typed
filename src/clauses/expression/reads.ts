@@ -1,54 +1,56 @@
-import type { ArgNode, ExpressionNode, ExprOperatorNode, VariableNode } from './nodes.js';
+import type { ArgNode, ExpressionNode, ExprOperatorNode } from './nodes.js';
 
 import { EXPR_OPERATORS } from '../operators/expression.js';
 
 /**
- * What a variable in scope stands for: a stored path (`stored`, the row's own for `ROOT` and `CURRENT`), an element of
- * the list at a stored path (`element` with a `base`), a value computed from the row (`computed`, or an `element` of a
- * computed list, with the stored paths it derives from as `bases`), or a constant, which reads nothing (`constant`).
+ * What a variable in scope stands for: a stored path (the row's own, `''`, for `ROOT` and `CURRENT`), an element of
+ * the list at one, a value computed from the row, or a constant, which reads nothing.
  */
 type Binding =
-	| { readonly base: string, readonly isSystem?: true, readonly kind: 'stored' }
-	| { readonly base: string, readonly kind: 'element' }
-	| { readonly bases: readonly string[], readonly kind: 'computed' | 'element' }
-	| { readonly kind: 'constant' };
+	| { readonly base: string, readonly isSystem?: true, readonly kind: 'element' | 'stored' }
+	| { readonly kind: 'computed' | 'constant' };
 
 type Bindings = ReadonlyMap<string, Binding>;
 
-/** A read below a variable of the expression's own. */
-export type ThroughRead =
-	/** Below a variable standing for a stored path, or an element of the list there: `base`, `''` for the row's. */
-	| { readonly base: string, readonly below: string, readonly node?: VariableNode }
-	/** Below a variable standing for a value computed from the row: `bases`, the stored paths it derives from. */
-	| { readonly bases: readonly string[], readonly below: string, readonly node?: VariableNode };
+/** A read of a variable the expression binds itself (`$$this`, a `$map`'s `as`, `$$value`, a `$let` variable). */
+export interface VariableRead {
+	/** The stored path it stands for, or holds the elements of (`''` the row's); `undefined` for a value computed from the row. */
+	readonly base: string | undefined,
+	/** The path read below it, `''` for the variable whole. */
+	readonly below: string,
+	readonly variable: string
+}
 
 /** What an aggregation expression reads of its row. */
 export interface ExpressionReads {
-	/** Whether it names a field to read by a string (`$getField`, `$setField`, `$unsetField`) or runs a script. */
+	/**
+	 * Whether it reads a field by a name it holds as data: `$getField`, `$setField`, `$unsetField`, `$objectToArray` and
+	 * `$arrayToObject` (which turn keys into data and back), a `$sortArray` by its elements' fields, or a script.
+	 */
 	isByName: boolean,
 	/** Whether it rebinds a system variable (`ROOT`, `CURRENT`, …), which MongoDB honours. */
 	isRebound: boolean,
 	/**
-	 * Whether it may read a field it names only when it runs: the summary, true wherever `isByName` or `isRebound` is, a
-	 * `$getField` name is computed, or a variable is bound outside the expression.
+	 * Whether it may read a field it names only when it runs: a script, a `$getField` whose name is computed or isn't a
+	 * plain field name (dotted, `$`-prefixed), a rebound system variable, or a variable bound outside it. A `$getField`
+	 * of a plain name reads that path, and is checkable.
 	 */
 	isUncheckable: boolean,
-	/**
-	 * Of `paths`, each read for less than its fields: a list or a value asked only its size, whether it is a list, or
-	 * its type (`$size`, `$isArray`, `$type`), or a list whose elements are read through a variable (`$map`'s input),
-	 * those reads in `through`. Listed once per such read.
-	 */
-	partialPaths: string[],
 	/** Each stored path whose whole value it reads, `''` for the row itself. */
 	paths: string[],
-	/** Each read below a variable of its own (`$$line.qty`, `$$doc.a`), with the variable node it reads through. */
-	through: ThroughRead[]
+	/**
+	 * Of `paths`, each read for its shape alone: asked its size, whether it is a list, or its type (`$size`, `$isArray`,
+	 * `$type`). Still read (a size or a type tells something of it), but no field below it. Listed once per such read.
+	 */
+	shapeOnlyPaths: string[],
+	/** Each read of a variable the expression binds itself. */
+	through: VariableRead[]
 }
 
 const rowBindings: Bindings = new Map<string, Binding>([['CURRENT', { base: '', isSystem: true, kind: 'stored' }], ['ROOT', { base: '', isSystem: true, kind: 'stored' }]]);
-const byName: ReadonlySet<string> = new Set(['$getField', '$setField', '$unsetField']);
-/** Operators reading a value for what it is, a list, or how long, never the fields below it. */
-const containerOperators: ReadonlySet<string> = new Set(['$isArray', '$size', '$type']);
+const byName: ReadonlySet<string> = new Set(['$arrayToObject', '$getField', '$objectToArray', '$setField', '$unsetField']);
+/** Operators reading a value for its shape: what it is, whether a list, how long. */
+const shapeOperators: ReadonlySet<string> = new Set(['$isArray', '$size', '$type']);
 
 function argNodes(arg: ArgNode<any> | undefined): ExpressionNode[] {
 	if (!arg) return [];
@@ -61,11 +63,6 @@ function argNodes(arg: ArgNode<any> | undefined): ExpressionNode[] {
 	}
 }
 
-/** The stored paths a value derives from, by what reading it added to `found` past `paths` and `through` entries. */
-function basesSince(found: ExpressionReads, paths: number, through: number): string[] {
-	return [...found.paths.slice(paths), ...found.through.slice(through).flatMap(read => ('base' in read ? [joined(read.base, read.below)] : read.bases))];
-}
-
 /** What `node` binds a variable to: the stored path it is, a value computed from what it reads, or a constant. */
 function bindingOf(node: ExpressionNode, bindings: Bindings, found: ExpressionReads): Binding {
 	const paths = found.paths.length;
@@ -75,14 +72,7 @@ function bindingOf(node: ExpressionNode, bindings: Bindings, found: ExpressionRe
 
 	if (base !== undefined) return { base, kind: 'stored' };
 
-	// A path below an element (`$$this.subs`) stands for the stored path below the list's: what a nested list's elements are read below.
-	const outer = node.kind === 'variable' && node.path ? bindings.get(node.name) : undefined;
-
-	if (outer?.kind === 'element' && 'base' in outer) return { base: joined(outer.base, node.kind === 'variable' ? node.path!.raw : ''), kind: 'stored' };
-
-	const bases = basesSince(found, paths, through);
-
-	return bases.length === 0 && found.isUncheckable === wasUncheckable ? { kind: 'constant' } : { bases, kind: 'computed' };
+	return found.paths.length === paths && found.through.length === through && found.isUncheckable === wasUncheckable ? { kind: 'constant' } : { kind: 'computed' };
 }
 
 /** The stored path `node`'s value is, left for its user to read; what it reads to compute any other value goes to `found`. */
@@ -97,7 +87,7 @@ function expressionPath(node: ExpressionNode, bindings: Bindings, found: Express
 		case 'fieldRef': return variablePath('CURRENT', node.path.raw.split('.'), bindings, found);
 		case 'operator': return operatorPath(node, bindings, found);
 		case 'value': return undefined;
-		case 'variable': return variablePath(node.name, node.path ? node.path.raw.split('.') : [], bindings, found, node);
+		case 'variable': return variablePath(node.name, node.path ? node.path.raw.split('.') : [], bindings, found);
 	}
 }
 
@@ -125,15 +115,17 @@ function isSystemName(name: string): boolean {
 	return /^[A-Z]/.test(name);
 }
 
-/** `below` below `base`, `''` the row's. */
-function joined(base: string, below: string): string {
-	return base === '' ? below : `${base}.${below}`;
-}
-
 function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: ExpressionReads): string | undefined {
-	if ('isOpaque' in EXPR_OPERATORS[node.op] || byName.has(node.op)) {
+	if ('isOpaque' in EXPR_OPERATORS[node.op]) {
 		found.isUncheckable = true;
 		found.isByName = true;
+	}
+	if (byName.has(node.op)) found.isByName = true;
+	// A $sortArray by its elements' fields names them as data.
+	if (node.op === '$sortArray' && node.form === 'named') {
+		const sortBy = (node.args as Record<string, ArgNode<any> | undefined>)['sortBy'];
+
+		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') found.isByName = true;
 	}
 
 	if (node.form === 'literal') return undefined;
@@ -166,19 +158,6 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 
 				return body ? expressionPath(body, scope, found) : undefined;
 			}
-			case '$sortArray': {
-				const input = args['input'] as ExpressionNode | undefined;
-				const binding: Binding = input ? bindingOf(input, bindings, found) : { kind: 'constant' };
-				const sortBy = args['sortBy'];
-
-				if (binding.kind === 'stored') found.paths.push(binding.base);
-				// Sorting by the elements' fields names them, below the list.
-				if (binding.kind !== 'constant' && sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') {
-					for (const key of Object.keys(sortBy.value)) found.through.push(binding.kind === 'stored' ? { base: binding.base, below: key } : { bases: 'bases' in binding ? binding.bases : [], below: key });
-				}
-
-				return undefined;
-			}
 		}
 
 		for (const arg of Object.values(args)) {
@@ -190,13 +169,12 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 
 	if (node.op === '$getField' && node.form === 'single') return fieldPath(node.args[0], undefined, bindings, found);
 
-	if (containerOperators.has(node.op) && node.args.length === 1) {
+	if (shapeOperators.has(node.op) && node.args.length === 1) {
 		const path = expressionPath(node.args[0]!, bindings, found);
 
-		// A value asked what it is, or how long, whatever its fields.
 		if (path !== undefined) {
 			found.paths.push(path);
-			found.partialPaths.push(path);
+			found.shapeOnlyPaths.push(path);
 		}
 
 		return undefined;
@@ -213,53 +191,30 @@ function read(node: ExpressionNode, bindings: Bindings, found: ExpressionReads):
 	if (path !== undefined) found.paths.push(path);
 }
 
-/** What reading `node` alone finds. */
-function readInto(node: ExpressionNode, bindings: Bindings): ExpressionReads {
-	const found: ExpressionReads = { isByName: false, isRebound: false, isUncheckable: false, partialPaths: [], paths: [], through: [] };
-
-	read(node, bindings, found);
-
-	return found;
-}
-
-/** Its element variables stand for elements of what `input` reads: they add no read of their own but the ones below them. */
+/** Its element variables stand for elements of what `input` reads whole, so they add no read of their own. */
 function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, ArgNode<any> | undefined>, bindings: Bindings, found: ExpressionReads): undefined {
 	const scope = new Map(bindings);
 	const as = args['as'];
-	const name = op === '$reduce' ? 'this' : as?.kind === 'literal' && typeof as.value === 'string' ? as.value : 'this';
+	const names = op === '$reduce' ? ['this', 'value'] : [as?.kind === 'literal' && typeof as.value === 'string' ? as.value : 'this'];
 	const input = args['input'] as ExpressionNode | undefined;
 	const binding: Binding = input ? bindingOf(input, bindings, found) : { kind: 'constant' };
 
-	// The list is read for its elements, which are read through the variable.
-	if (binding.kind === 'stored') {
-		found.paths.push(binding.base);
-		found.partialPaths.push(binding.base);
-	}
+	if (binding.kind === 'stored') found.paths.push(binding.base);
 
-	const element: Binding = binding.kind === 'constant' ? binding : binding.kind === 'stored' ? { base: binding.base, kind: 'element' } : { bases: 'bases' in binding ? binding.bases : [], kind: 'element' };
+	const element: Binding = binding.kind === 'stored' ? { base: binding.base, kind: 'element' } : binding;
 
-	if (isSystemName(name)) {
-		found.isUncheckable = true;
-		found.isRebound = true;
-	} else {
-		scope.set(name, element);
+	for (const name of names) {
+		if (isSystemName(name)) {
+			found.isUncheckable = true;
+			found.isRebound = true;
+		} else {
+			// $reduce's accumulated value is computed from the elements.
+			scope.set(name, name === 'value' && op === '$reduce' ? { kind: 'computed' } : element);
+		}
 	}
 
 	for (const [arg, value] of Object.entries(args)) {
 		if (arg !== 'as' && arg !== 'cond' && arg !== 'in' && arg !== 'input') for (const item of argNodes(value)) read(item, bindings, found);
-	}
-
-	if (op === '$reduce') {
-		// $reduce's accumulated value derives from its elements, its initial value, and what `in` reads beside them.
-		const initial = args['initialValue'] as ExpressionNode | undefined;
-		const probe = argNodes(args['in']).map(item => readInto(item, new Map(scope).set('value', { bases: [], kind: 'computed' })));
-		const bases = [
-			...(element.kind === 'element' ? ('base' in element ? [element.base] : element.bases) : []),
-			...(initial ? basesSince(readInto(initial, bindings), 0, 0) : []),
-			...probe.flatMap(each => basesSince(each, 0, 0))
-		];
-
-		scope.set('value', { bases, kind: 'computed' });
 	}
 
 	for (const arg of ['cond', 'in']) {
@@ -271,7 +226,11 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 
 /** What `expression` reads: `'$path'` operands, and paths through `$$ROOT`, `$$CURRENT`, `$getField` and `$let` variables. */
 export function reads(expression: ExpressionNode): ExpressionReads {
-	return readInto(expression, rowBindings);
+	const found: ExpressionReads = { isByName: false, isRebound: false, isUncheckable: false, paths: [], shapeOnlyPaths: [], through: [] };
+
+	read(expression, rowBindings, found);
+
+	return found;
 }
 
 /** The stored path `segments` spell, the row's own (an empty one) left out. */
@@ -279,7 +238,7 @@ function storedPath(...segments: string[]): string {
 	return segments.filter(segment => segment !== '').join('.');
 }
 
-function variablePath(name: string, rest: readonly string[], bindings: Bindings, found: ExpressionReads, node?: VariableNode): string | undefined {
+function variablePath(name: string, rest: readonly string[], bindings: Bindings, found: ExpressionReads): string | undefined {
 	const binding = bindings.get(name);
 
 	if (!binding) {
@@ -289,14 +248,7 @@ function variablePath(name: string, rest: readonly string[], bindings: Bindings,
 		return undefined;
 	}
 	if (binding.kind === 'constant') return undefined;
-	if (binding.kind === 'stored' && binding.isSystem) return storedPath(binding.base, ...rest);
-
-	const below = rest.join('.');
-
-	// A path below a variable of the expression's own, kept with the node it is read through.
-	if (below !== '') found.through.push('base' in binding ? { base: binding.base, below, ...(node && { node }) } : { bases: binding.bases, below, ...(node && { node }) });
-	// An element read whole is read as the list's elements are.
-	else if (binding.kind === 'element' && 'base' in binding) found.paths.push(binding.base);
+	if (!('isSystem' in binding && binding.isSystem)) found.through.push({ base: 'base' in binding ? binding.base : undefined, below: rest.join('.'), variable: name });
 
 	return binding.kind === 'stored' ? storedPath(binding.base, ...rest) : undefined;
 }

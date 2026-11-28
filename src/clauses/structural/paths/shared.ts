@@ -2,14 +2,13 @@
  * What every grammar's part of `mapPaths` shares: the map at work, the translation of paths from a filter's own root,
  * and the reads a move must not leave behind.
  */
-import type { ExpressionNode, VariableNode } from '../../expression/nodes.js';
+import type { ExpressionNode } from '../../expression/nodes.js';
 import type { TreeOptions } from '../../shared/raw.js';
-import type { Translate, VariableTranslate } from '../expressions.js';
+import type { Translate } from '../expressions.js';
 
-import { ClauseError } from '../../errors.js';
+import { ClauseError, isClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
 import { reads } from '../../expression/reads.js';
-import { serializeExpression } from '../../expression/serialize.js';
 import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
 import { isPathUnder, isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
@@ -18,9 +17,9 @@ import { isPositionalSegment } from '../../shared/segments.js';
 export interface PathSite {
 	/**
 	 * `field` a filter's field (an element filter's, a deferred clause's key, a projection's), `entry` an update's path,
-	 * `renameTarget` a `$rename`'s target, `reference` a path an expression reads (`'$path'`, `'$$ROOT.path'`, one read
-	 * through a variable), `arrayFilter` an array filter's field, written as the list it filters (`lines.$[l].qty` for
-	 * `l.qty`).
+	 * `renameTarget` a `$rename`'s target, `reference` a path an expression reads (`'$path'`, `'$$ROOT.path'`) or one
+	 * inside a value the tree holds, `arrayFilter` an array filter's field, written as the list it filters
+	 * (`lines.$[l].qty` for `l.qty`).
 	 */
 	readonly role: 'arrayFilter' | 'entry' | 'field' | 'reference' | 'renameTarget'
 }
@@ -36,21 +35,12 @@ export interface MapPathsOptions {
 /** What the tree reads that no rewrite of its paths reaches, gathered as the map walks it. */
 export interface Reads {
 	/**
-	 * The stored paths a value computed from the row derives from, where a variable standing for it is read below
-	 * (`$$e.k` with `e` an `$arrayElemAt` of `$items`): a move at or below one is refused.
-	 */
-	readonly computed: { readonly bases: readonly string[], readonly below: string }[],
-	/** A field read by name only (`$where`, `$jsonSchema`, `$getField` and its kin, a script). */
-	isByName: boolean,
-	/** The row read whole (`$$ROOT`, `$$CURRENT`, or an alias of either, bare), or a system variable rebound. */
-	isWholeRow: boolean,
-	/**
-	 * Each path below a base no rewrite reaches (a key of an object value the tree holds, a `$sortArray`'s `sortBy`):
-	 * offered to the map, which must move it with its base or not at all.
+	 * Each path inside a value the tree holds (a key of an object it compares or stores): offered to the map, which may
+	 * move it only with its base.
 	 */
 	readonly offered: { readonly base: string, readonly below: string }[],
-	/** Each read below a variable bound to a stored path, by its node: followed, or refused where a move takes it out of its base. */
-	readonly variables: Map<VariableNode, { readonly base: string, readonly below: string }>,
+	/** Why no move can be followed, where the tree reads what only plain references would let a move rewrite. */
+	unfollowable?: string,
 	/** Each path read whole (a reference, an object compared whole): a move below one must keep its place below it. */
 	readonly whole: string[]
 }
@@ -69,54 +59,79 @@ export interface Mapping {
 export interface Space {
 	/** `raw`, a path of the space, read below `base`. */
 	read(raw: string, base: FieldPath): FieldPath,
-	/** A path of the space as a path of the row, where there is one (an array filter's fields name many). */
-	readonly rowOf?: (path: FieldPath) => FieldPath,
+	/** A path of the space as the paths of the row it names: one, or for an array filter's field, one per list it filters. */
+	readonly rowsOf: (path: FieldPath) => readonly string[],
 	readonly translate: Translate
 }
 
+/** The map's answer for `path`, a path from the root it may never have met in the tree: the new path, or `undefined`. */
+function ask(mapping: Mapping, path: string): string | undefined {
+	let parsed: FieldPath;
+
+	// A key no path spells (an empty one, one of a `$`) names no field a map moves.
+	try {
+		parsed = parsePath(path, 'update', { resolve: mapping.resolve });
+	} catch (error) {
+		if (isClauseError(error)) return undefined;
+		throw error;
+	}
+
+	const answer = mapping.map(parsed, { role: 'reference' });
+
+	return answer === undefined ? undefined : typeof answer === 'string' ? answer : answer.raw;
+}
+
 /**
- * Refuses the map's moves where a read it can't rewrite would be left behind: a read by name only, whatever moves; the
- * row read whole, or a value computed from it read below a variable, where anything moves; a read below a variable
- * bound to a path the map doesn't move it with (the map is offered each such path); a path below one read whole moved
- * out of its place below it.
+ * Refuses the map's moves where a read it can't rewrite would be left behind: any move, where the tree reads what only
+ * a plain reference lets it rewrite; a key of a value the tree holds moved apart from its base (the map is offered
+ * each); a path below one read whole moved out of its place below it.
  */
 export function assertFollowed(mapping: Mapping): void {
-	const { computed, isByName, isWholeRow, offered, whole } = mapping.reads;
+	const { offered, unfollowable, whole } = mapping.reads;
 	const { moved } = mapping;
 
-	if (isByName) throw refused('', 'The clause reads a field by name only ($where, $jsonSchema, $getField and its kin, a script): mapPaths can\'t follow it');
-	if (moved.length > 0 && isWholeRow) throw refused('', 'An expression reads the row whole ($$ROOT, $$CURRENT, an alias of either, or either rebound): a move would change what it reads');
-
-	// A value computed from the row, read below: neither the paths it derives from, nor what lies below them, may move.
-	for (const { bases, below } of computed) {
-		for (const base of bases) {
-			const derived = moved.find(({ from }) => base === '' || base === from || isPathUnder(base, from)) ?? [base, joined(base, below)].find(path => path !== '' && ask(mapping, path) !== undefined && ask(mapping, path) !== path);
-
-			if (derived !== undefined) throw refused(typeof derived === 'string' ? derived : derived.from, `An expression reads below a value computed from '${base || 'the row'}': a move there can't be followed`);
-		}
-	}
+	if (moved.length > 0 && unfollowable) throw refused(moved[0]!.from, `${unfollowable}: mapPaths follows plain references alone, so it moves nothing here`);
 
 	const placeOf = (path: string) => moved.find(({ from }) => from === path)?.to ?? path;
 	const offers = new Map<string, string>();
 
 	for (const { base, below } of offered) {
 		const path = joined(base, below);
-		const to = base === '' ? '' : placeOf(base);
-		const expected = joined(to, below);
-		const answer = ask(mapping, path);
-		const at = answer ?? (to === base ? path : expected);
+		const expected = joined(placeOf(base), below);
+		const at = ask(mapping, path) ?? (placeOf(base) === base ? path : expected);
 
-		if (at !== expected) throw refused(path, `'${path}' sits inside a value the tree holds, whose keys a move can't rewrite: it may move only with '${base || 'the row'}'`);
+		if (at !== expected) throw refused(path, `'${path}' sits inside a value the tree holds, whose keys a move can't rewrite: it may move only with '${base}'`);
 		offers.set(path, expected);
 	}
 
 	for (const path of [...whole, ...offers.keys()]) {
-		if (path === '') continue;
-
 		const to = offers.get(path) ?? placeOf(path);
 		const broken = moved.find(({ from, to: next }) => isPathUnder(path, from) && next !== `${to}${from.slice(path.length)}`);
 
 		if (broken) throw refused(broken.from, `'${path}' is read whole: moving '${broken.from}' out of its place below it changes what is read`);
+	}
+}
+
+/** The children of an expression node. */
+function childrenOf(node: ExpressionNode): ExpressionNode[] {
+	switch (node.kind) {
+		case 'array': return [...node.items];
+		case 'document': return node.entries.map(({ value }) => value);
+		case 'operator': {
+			if (node.form === 'literal') return [];
+			if (node.form !== 'named') return [...node.args];
+
+			const args = Object.values(node.args as Record<string, { kind: string } | undefined>);
+
+			return args.flatMap((arg): ExpressionNode[] => {
+				if (!arg || arg.kind === 'literal') return [];
+				if (arg.kind === 'vars') return (arg as unknown as { vars: { value: ExpressionNode }[] }).vars.map(({ value }) => value);
+				if (arg.kind === 'branches') return (arg as unknown as { branches: { args: { case: ExpressionNode, then: ExpressionNode } }[] }).branches.flatMap(({ args: each }) => [each.case, each.then]);
+
+				return [arg as ExpressionNode];
+			});
+		}
+		default: return [];
 	}
 }
 
@@ -127,7 +142,7 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 
 	return {
 		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
-		rowOf: path => joinFieldPaths(from, path),
+		rowsOf: path => [joinFieldPaths(from, path).raw],
 		translate: (path) => {
 			const moved = translate(joinFieldPaths(from, path));
 
@@ -139,73 +154,58 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 	};
 }
 
-/** What the map answers for `path`, a path from the root it may never have met in the tree: the new path, or `undefined`. */
-function ask(mapping: Mapping, path: string): string | undefined {
-	const answer = mapping.map(parsePath(path, 'update', { resolve: mapping.resolve }), { role: 'reference' });
-
-	return answer === undefined ? undefined : typeof answer === 'string' ? answer : answer.raw;
-}
-
-/** The constants an expression compares with a path it reads (`$eq: ['$doc', { a: 1 }]`): each path, each value. */
-function comparedConstants(node: ExpressionNode): { path: string, value: unknown }[] {
-	const found: { path: string, value: unknown }[] = [];
-	const stack: unknown[] = [node];
-
-	while (stack.length > 0) {
-		const each = stack.pop() as { args?: unknown, form?: string, kind?: string, op?: string } | null;
-
-		if (each === null || typeof each !== 'object') continue;
-		if (Array.isArray(each)) {
-			stack.push(...each);
-			continue;
-		}
-		if (each.kind === 'value' || each.kind === 'literal' || each.form === 'literal') continue;
-		if (each.kind === 'operator' && Array.isArray(each.args)) {
-			const args = each.args as ExpressionNode[];
-			const paths = args.flatMap(arg => (arg.kind === 'fieldRef' ? [arg.path.raw] : arg.kind === 'variable' && (arg.name === 'ROOT' || arg.name === 'CURRENT') && arg.path ? [arg.path.raw] : []));
-			// An object or a list written in place is a constant where it reads nothing.
-			const constants = args.flatMap(arg => (arg.kind === 'value' ? [arg.value] : arg.kind === 'operator' && arg.op === '$literal' && arg.form === 'literal' ? [arg.value] : (arg.kind === 'document' || arg.kind === 'array') && isConstant(arg) ? [serializeExpression(arg)] : []));
-
-			for (const path of paths) for (const value of constants) found.push({ path, value });
-		}
-		stack.push(...Object.values(each));
-	}
-
-	return found;
-}
-
-/** Whether `node` reads nothing of the row, nor of a variable. */
-function isConstant(node: ExpressionNode): boolean {
-	const found = reads(node);
-
-	return found.paths.length === 0 && found.through.length === 0 && !found.isUncheckable;
-}
-
-/** What `expression` reads, gathered into `mapping`'s reads: its `reads()`, and the keys of the constants it compares with a path. */
+/**
+ * What `expression` reads, gathered into `mapping`'s reads. Plain references (`'$a'`, `'$$ROOT.a'`, `'$$CURRENT.a'`)
+ * are rewritten; anything else a move would have to follow leaves the tree unfollowable, so any move is refused: a
+ * variable the expression binds read, the row read whole, a system variable rebound, a read by name, an object written
+ * (whose keys may name fields: which base they lie below, only a plain reference could say).
+ */
 export function gatherReads(expression: ExpressionNode, mapping: Mapping): void {
 	const found = reads(expression);
 	const gathered = mapping.reads;
 
-	if (found.isByName) gathered.isByName = true;
-	if (found.isRebound || found.paths.includes('')) gathered.isWholeRow = true;
+	gathered.unfollowable ??= found.isByName ? 'An expression reads a field by a name it holds as data'
+		: found.isRebound ? 'An expression rebinds a system variable'
+			: found.paths.includes('') ? 'An expression reads the row whole'
+				: found.through.length > 0 ? `An expression reads its own variable $$${found.through[0]!.variable}`
+					: holdsObject(expression) ? 'An expression writes an object, whose keys may name fields'
+						: undefined;
 
-	for (const read of found.through) {
-		if ('bases' in read) gathered.computed.push({ bases: read.bases, below: read.below });
-		else if (read.node) gathered.variables.set(read.node, { base: read.base, below: read.below });
-		else gathered.offered.push({ base: read.base, below: read.below });
-	}
-
-	// What is read whole, less what is read for less than its fields (a size, a list read element by element).
-	const partial = [...found.partialPaths];
+	// What is read whole, less what is read for its shape alone (a size, a type).
+	const shapeOnly = [...found.shapeOnlyPaths];
 
 	for (const path of found.paths) {
-		const at = partial.indexOf(path);
+		const at = shapeOnly.indexOf(path);
 
-		if (at >= 0) partial.splice(at, 1);
+		if (at >= 0) shapeOnly.splice(at, 1);
 		else if (path !== '') gathered.whole.push(path);
 	}
+}
 
-	for (const { path, value } of comparedConstants(expression)) offerKeys(mapping, path, value);
+/** Whether `expression` writes an object anywhere. */
+function holdsObject(expression: ExpressionNode): boolean {
+	const stack = [expression];
+
+	while (stack.length > 0) {
+		const node = stack.pop()!;
+
+		if (isObjectLiteral(node)) return true;
+		stack.push(...childrenOf(node));
+	}
+
+	return false;
+}
+
+function holdsPlainObject(value: unknown): boolean {
+	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsPlainObject));
+}
+
+/** Whether `node` writes an object: an expression document, or a constant holding one. */
+function isObjectLiteral(node: ExpressionNode): boolean {
+	if (node.kind === 'document') return true;
+	if (node.kind === 'value' || (node.kind === 'operator' && node.form === 'literal')) return holdsPlainObject((node as { value: unknown }).value);
+
+	return node.kind === 'array' && node.items.some(isObjectLiteral);
 }
 
 function joined(base: string, below: string): string {
@@ -231,40 +231,12 @@ function keyPaths(value: unknown, at = '', found = new Set<string>()): Set<strin
 	return found;
 }
 
-/** Offers the map each key path inside `value`, a value the tree holds at `base`: it may move one only with `base`. */
+/**
+ * Offers the map each key path inside `value`, a value the tree holds at `base`: it may move one only with `base`. A
+ * dotted key (`{ 'a.b': 1 }`) is offered as the path it spells, so a move of its prefix is refused too.
+ */
 export function offerKeys(mapping: Mapping, base: string, value: unknown): void {
 	for (const below of keyPaths(value)) mapping.reads.offered.push({ base, below });
-}
-
-/**
- * `mapping`'s map for the reads below a variable bound to a stored path (`$$this.sku` over `$items`, `$$r.a` with `r`
- * bound to `$$ROOT`): the map is asked for the path read and for its base; the read follows, its path below the
- * base's new place, or is refused where the move takes it out of its base.
- */
-export function variableTranslate(mapping: Mapping): VariableTranslate {
-	return (node) => {
-		const read = mapping.reads.variables.get(node);
-
-		if (!read) return undefined;
-
-		const { base, below } = read;
-		const path = joined(base, below);
-		const to = base === '' ? '' : ask(mapping, base) ?? base;
-		const next = ask(mapping, path) ?? joined(to, below);
-
-		if (to !== '' && !next.startsWith(`${to}.`)) throw refused(path, `'${path}' is read through a variable over '${base}': the move takes it out of '${to}'`);
-
-		const rest = to === '' ? next : next.slice(to.length + 1);
-
-		if (next !== path) mapping.moved.push({ from: path, to: next });
-		if (rest === below) return undefined;
-
-		const moved = parsePath(rest, 'expression');
-
-		assertReferenceLength(moved, path);
-
-		return { kind: 'variable', name: node.name, path: moved, raw: `$$${node.name}.${rest}` };
-	};
 }
 
 /** `mapping`'s map for the paths an expression reads: each from the root, read in the expression grammar, held to its length. */

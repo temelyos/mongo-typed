@@ -44,14 +44,18 @@ export interface FieldCondition {
 
 /** Every stored path a match can depend on. */
 export interface FilterReads {
+	/** Whether an `$expr` reads a field by a name it holds as data (`$getField` and its kin, a script); see `reads`. */
+	isByName: boolean,
+	/** Whether an `$expr` rebinds a system variable; see `reads`. */
+	isRebound: boolean,
+	/** Whether an `$expr` may read a field it names only when it runs: the summary; see `reads`. */
+	isUncheckable: boolean,
+	/** Whether a match reads the whole row. */
+	isWholeRow: boolean,
 	/** The clauses that read the row in ways no path names (`$where`, `$text`, `$jsonSchema`), and deferred ones, at their paths. */
 	opaque: FilterClause[],
 	/** Each path a match reads; an empty one (`raw: ''`) for the whole row. */
-	paths: FieldPath[],
-	/** Whether an `$expr` may read a field it names only when it runs. */
-	isUncheckable: boolean,
-	/** Whether a match reads the whole row. */
-	isWholeRow: boolean
+	paths: FieldPath[]
 }
 
 const leafClasses: Readonly<Record<string, ConditionClass>> = {
@@ -209,7 +213,7 @@ export function fieldConditions(filter: FilterTree, options: { through?: 'all' |
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function filterReads(filter: FilterTree): FilterReads {
-	const found: FilterReads = { isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
+	const found: FilterReads = { isByName: false, isRebound: false, isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
 	const seen = new Set<string>();
 	const add = (path: FieldPath) => {
 		if (seen.has(path.raw)) return;
@@ -226,6 +230,8 @@ export function filterReads(filter: FilterTree): FilterReads {
 
 			for (const path of read.paths) add(path === '' ? rowPath : parsePath(path, 'expression'));
 			if (read.isUncheckable) found.isUncheckable = true;
+			if (read.isByName) found.isByName = true;
+			if (read.isRebound) found.isRebound = true;
 		} else if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') {
 			found.opaque.push(clause);
 			add(rowPath);

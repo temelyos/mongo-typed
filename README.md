@@ -245,10 +245,14 @@ fold filters, refusing a fold mongod's planner would refuse.
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
   pipeline constants included. A whole-row stage writes an empty path.
-- `reads(expression)`: the paths an expression reads (and of those, `partialPaths`, read for less than their fields:
-  a size, a type, a list read element by element), the reads below its own variables (`through`, each with the stored
-  path it lies below, or the paths a computed value derives from), and `isByName`, `isRebound` and `isUncheckable`, the
-  summary: whether it may read a field it names only when it runs.
+- `reads(expression)`: the paths an expression reads (and of those, `shapeOnlyPaths`, asked only their size,
+  whether a list, or their type: still read, as a size or a type tells something, but no field below them), the reads
+  of variables it binds itself (`through`: the variable, the stored path it stands for or `undefined` for a computed
+  value, the path read below it), and `isByName` (a field read by a name held as data: `$getField`, `$setField`,
+  `$unsetField`, `$objectToArray`, `$arrayToObject`, a `$sortArray` by fields, a script), `isRebound` and
+  `isUncheckable` (whether it may read a field it names only when it runs: a script, a computed or dotted `$getField`
+  name, a rebound system variable, a variable bound outside it; a `$getField` of a plain name is checkable).
+  `filterReads` carries the three flags for a filter's `$expr`s.
 - `documentValues(document)` and `valuesAt(value, at, match)`: the values a document or a stored value holds, by path.
 - `pathMatcher(paths, { relation })`: matches paths field by field, positions and indexes left out, by `exact` (the
   default), `within`, `covers` or `overlaps`.
@@ -319,25 +323,23 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   neither: it isn't the tree's). The result is held to the rules the parse holds the grammar to (keys, lengths,
   conflicts, a projection's mode and its `$elemMatch`es). It refuses (`TransformRefused`), so no read is silently
   left behind:
-  - outright, a tree that reads a field by name only (`$where`, `$jsonSchema`, `$getField` and its kin, a script),
-    whatever the map says, an identity map too;
-  - where the map moves anything, an expression that reads the row whole (`$$ROOT` or `$$CURRENT` bare, or an alias of
-    either, bare) or rebinds a system variable;
-  - a read below a variable standing for a value computed from the row (`$$e.k` with `e` an `$arrayElemAt` of
-    `$items`, an `$ifNull` of `$doc`, a `$filter`'s input, `$reduce`'s `$$value`), where the move lies at or below a
-    path that value derives from (`items`, `doc`); an unrelated move passes;
-  - a key of a value the tree holds (an object a filter compares a field with, in `$expr` too; one `$set`, `$push` or
-    `$addToSet` stores, below `items.$[e]` too; one an `$elemMatch` compares), and a `$sortArray`'s `sortBy` field: no
-    rewrite reaches inside a value, so the map is offered each (`doc.a`), and may move it only with its base;
+  - in an expression (`$expr`, a `$project` stage's), mapPaths rewrites plain references alone: `'$path'`,
+    `'$$ROOT.path'`, `'$$CURRENT.path'`. Any move is refused while an expression reads a variable it binds (`$$this`,
+    a `$map`'s `as`, `$$value`, a `$let` variable), reads the row whole, rebinds a system variable, reads a field by a
+    name held as data (`$getField` and its kin, `$objectToArray`, `$arrayToObject`, a `$sortArray` by fields, a
+    script), or writes an object anywhere (its keys may name fields, below a base no plain reference says); so is any
+    move while a filter holds `$where` or `$jsonSchema`. An identity map passes;
+  - a key of a value the tree holds: an object a filter compares a field with (in an array filter, offered as each list
+    the identifier names), one `$set`, `$setOnInsert`, `$max`,
+    `$min`, `$push` or `$addToSet` stores (below `items.$[e]` too), one a `$pull` compares elements with, one
+    `$pullAll` lists, one an `$elemMatch` compares: no rewrite reaches inside a value, so the map is offered each
+    (`doc.a`), and may move it only with its base. A dotted key (`{ doc: { 'a.b': 1 } }`) is offered as the path it
+    spells, so a move of its prefix (`doc.a`) is refused. A deferred clause's value is the later parse's: its keys
+    aren't offered;
   - a path below one read whole (`'$doc'` in an expression, an object a filter compares `doc` with) moved out of its
     place below it; a list or value asked only its size, whether it is a list, or its type (`$size`, `$isArray`,
     `$type`) is no such read;
   - a pipeline, whose paths sit in expressions.
-
-  A read below an element or an alias (`$$this.sku` over `$items`, `$$r.a` with `r` bound to `$$ROOT`, a nested
-  `$map` over `$$this.subs`) is followed: the map is asked for the path read and for its base, and the read is
-  rewritten below the base's new place (`items.sku` to `items.code` gives `$$this.code`; a `doc.` prefix gives
-  `$$r.doc.a`). It is refused only where the move takes the read out of its base.
 - `setEntry(update, { op, path, value })` replaces or adds one entry; the same tree comes back where that entry is
   there already. `moveEntry` moves an entry's value to another operator (`$rename`, whose entry is a path, refused).
   `removeEntries` takes a `pathMatcher` (by `exact` or `within`; a `$rename` matched by either end) or a test of

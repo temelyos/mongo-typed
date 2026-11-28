@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { FieldPath, FilterClause } from '../index.js';
 
-import { and, deferredParts, flatten, or, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
+import { and, deferredParts, filterReads, flatten, opaqueNodes, or, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
 
 const refusedWith = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
 
@@ -145,29 +145,6 @@ describe('mapPaths', () => {
 		assert.deepEqual(deferredParts(deferred).map(({ prefix, raw }) => [prefix.raw, raw]), [['buyer', { name: 'a' }]]);
 	});
 
-	it('refuses a tree that reads a field by name only, whatever moves', () => {
-		for (const raw of [{ $where: 'this.a > 1', a: 1 }, { $jsonSchema: { required: ['a'] } }, { $expr: { $getField: 'a' } }, { $expr: { $function: { args: [], body: 'return 1', lang: 'js' } } }]) {
-			assert.throws(() => mapPaths(parseFilter(raw), () => undefined), refusedWith('TransformRefused'), JSON.stringify(raw));
-		}
-		assert.throws(() => mapPaths(parseUpdate([{ $set: { a: 1 } }]), moving('a', 'b')), refusedWith('TransformRefused'));
-	});
-
-	it('refuses a move while an expression reads the row whole, and follows reads through a variable', () => {
-		const filter = (expression: unknown) => parseFilter({ $expr: expression, a: 1 }, { variables: ['x'] });
-
-		for (const expression of [{ $eq: [{ $type: '$$ROOT' }, 'object'] }, { $gt: [{ $size: { $objectToArray: '$$CURRENT' } }, 1] }, { $eq: [{ $let: { in: '$$doc', vars: { doc: '$$ROOT' } } }, {}] }]) {
-			assert.throws(() => mapPaths(filter(expression), moving('a', 'b')), refusedWith('TransformRefused'), JSON.stringify(expression));
-			assert.equal(mapPaths(filter(expression), () => undefined).kind, 'filter', 'nothing moved, nothing refused');
-		}
-
-		const overLines = parseFilter({ '$expr': { $anyElementTrue: { $map: { as: 'line', in: { $gt: ['$$line.qty', 1] }, input: '$lines' } } }, 'lines.qty': { $gt: 0 } });
-
-		assert.deepEqual(serialize(mapPaths(overLines, moving('lines.qty', 'lines.amount'))), { '$expr': { $anyElementTrue: { $map: { as: 'line', in: { $gt: ['$$line.amount', 1] }, input: '$lines' } } }, 'lines.amount': { $gt: 0 } } as never);
-		assert.deepEqual(serialize(mapPaths(filter({ $let: { in: { $eq: ['$$doc.a', 1] }, vars: { doc: '$$ROOT' } } }), moving('a', 'b'))), { $expr: { $let: { in: { $eq: ['$$doc.b', 1] }, vars: { doc: '$$ROOT' } } }, b: 1 } as never);
-		assert.deepEqual(serialize(mapPaths(overLines, moving('lines', 'items'))), { '$expr': { $anyElementTrue: { $map: { as: 'line', in: { $gt: ['$$line.qty', 1] }, input: '$items' } } }, 'items.qty': { $gt: 0 } } as never);
-		assert.deepEqual(serialize(mapPaths(filter({ $eq: ['$a', '$$x'] }), moving('a', 'b'))), { $expr: { $eq: ['$b', '$$x'] }, b: 1 } as never, 'a variable bound outside reads no field of the row');
-	});
-
 	it('applies the projection rules the parse applies', () => {
 		assert.throws(() => mapPaths(parseProjection({ lines: { $elemMatch: { qty: 1 } } }), moving('lines', 'order.lines')), refusedWith('InvalidClause'));
 		assert.throws(() => mapPaths(parseProjection({ _id: 0, a: 1 }), moving('_id', 'b')), refusedWith('InvalidClause'));
@@ -194,77 +171,85 @@ describe('mapPaths', () => {
 });
 
 describe('mapPaths and the reads it can\'t rewrite', () => {
-	const expr = (expression: unknown, extra: Record<string, unknown> = {}) => parseFilter({ $expr: expression, ...extra });
+	const expr = (expression: unknown, extra: Record<string, unknown> = {}) => parseFilter({ $expr: expression, ...extra }, { variables: ['x'] });
 	const prefix = (path: FieldPath) => `doc.${path.raw}`;
-	const overLines = expr({ $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$lines' } } });
 	const byField = (from: string, to: string) => (path: FieldPath) => (path.field === from ? path.raw.replace(from.split('.').at(-1)!, to.split('.').at(-1)!) : undefined);
 	const refuses = (cases: [string, unknown, (path: FieldPath) => string | undefined][]) => {
 		for (const [name, tree, map] of cases) assert.throws(() => mapPaths(tree as ReturnType<typeof parseFilter>, map), refusedWith('TransformRefused'), name);
 	};
 
+	it('follows plain references: prefix moves and renames, beside a list asked only its size', () => {
+		assert.deepEqual(serialize(mapPaths(expr({ $and: [{ $gt: ['$a', '$$ROOT.b'] }, { $eq: ['$$CURRENT.c', 1] }] }), prefix)), { $expr: { $and: [{ $gt: ['$doc.a', '$$ROOT.doc.b'] }, { $eq: ['$$CURRENT.doc.c', 1] }] } } as never);
+		assert.deepEqual(serialize(mapPaths(expr({ $eq: ['$a', '$$x'] }, { a: 1 }), moving('a', 'b'))), { $expr: { $eq: ['$b', '$$x'] }, b: 1 } as never, 'a variable bound outside reads no field of the row');
+
+		const sized = expr({ $and: [{ $gt: [{ $size: '$items' }, 0] }, { $isArray: '$items' }, { $eq: [{ $type: '$items' }, 'array'] }] }, { 'items.a': 1 });
+
+		assert.deepEqual(serialize(mapPaths(sized, moving('items.a', 'items.b')))['items.b' as never], 1, 'a field below a list asked its size');
+		assert.deepEqual(serialize(mapPaths(sized, moving('items', 'xs'))), { $expr: { $and: [{ $gt: [{ $size: '$xs' }, 0] }, { $isArray: '$xs' }, { $eq: [{ $type: '$xs' }, 'array'] }] }, 'xs.a': 1 } as never, 'the list renamed');
+	});
+
+	it('refuses any move where an expression reads what plain references don\'t name, and passes an identity map', () => {
+		const shapes: [string, unknown][] = [
+			['$map\'s $$this', { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$lines' } } }],
+			['a $let variable over a path', { $let: { in: { $eq: ['$$v.a', 1] }, vars: { v: '$doc' } } }],
+			['a $let alias of $$ROOT', { $let: { in: { $eq: ['$$r.a', 1] }, vars: { r: '$$ROOT' } } }],
+			['a nested $map', { $anyElementTrue: { $map: { in: { $anyElementTrue: { $map: { as: 's', in: '$$s.x', input: '$$this.subs' } } }, input: '$items' } } }],
+			['$filter\'s as', { $gt: [{ $size: { $filter: { as: 'i', cond: { $eq: ['$$i.k', 1] }, input: '$items' } } }, 0] }],
+			['$reduce\'s $$value', { $gt: [{ $reduce: { in: { $add: ['$$value', '$$this.n'] }, initialValue: 0, input: '$xs' } }, 1] }],
+			['an $arrayElemAt base', { $let: { in: { $eq: ['$$e.k', 1] }, vars: { e: { $arrayElemAt: ['$items', 0] } } } }],
+			['bare $$ROOT', { $eq: [{ $type: '$$ROOT' }, 'object'] }],
+			['$objectToArray of the row', { $gt: [{ $size: { $objectToArray: '$$CURRENT' } }, 1] }],
+			['$getField by name', { $eq: [{ $getField: 'a' }, 1] }],
+			['$arrayToObject', { $eq: [{ $arrayToObject: '$pairs' }, null] }],
+			['a script', { $function: { args: [], body: 'return true', lang: 'js' } }],
+			['a rebound $$CURRENT', { $let: { in: '$a', vars: { CURRENT: '$doc' } } }],
+			['an object written not compared', { $eq: [{ $mergeObjects: ['$doc', { a: 1 }] }, null] }],
+			['$sortArray\'s sortBy', { $eq: [{ $first: { $sortArray: { input: '$xs', sortBy: { n: 1 } } } }, 1] }]
+		];
+
+		for (const [name, expression] of shapes) {
+			assert.equal(mapPaths(expr(expression, { z: 1 }), () => undefined).kind, 'filter', `${name}: nothing moved, nothing refused`);
+			assert.throws(() => mapPaths(expr(expression, { z: 1 }), moving('z', 'w')), refusedWith('TransformRefused'), name);
+		}
+		for (const raw of [{ $where: 'this.a > 1', z: 1 }, { $jsonSchema: { required: ['a'] }, z: 1 }]) {
+			assert.ok(mapPaths(parseFilter(raw), () => undefined), JSON.stringify(raw));
+			assert.throws(() => mapPaths(parseFilter(raw), moving('z', 'w')), refusedWith('TransformRefused'), JSON.stringify(raw));
+		}
+		assert.throws(() => mapPaths(parseUpdate([{ $set: { a: 1 } }]), moving('a', 'b')), refusedWith('TransformRefused'));
+	});
+
 	it('offers every key of a value the tree holds, and refuses one the map would move apart from its base', () => {
 		refuses([
 			['an equality object', parseFilter({ doc: { a: 1 } }), moving('doc.a', 'doc.b')],
-			['an $eq of $doc in $expr', expr({ $eq: ['$doc', { a: 1 }] }), moving('doc.a', 'doc.b')],
 			['a $push of { sku }', parseUpdate({ $push: { items: { sku: 'a' } } }), moving('items.sku', 'items.code')],
 			['a $set of doc: { a }', parseUpdate({ $set: { doc: { a: 1 } } }), moving('doc.a', 'doc.b')],
 			['a $set below items.$[e]', parseUpdate({ $set: { 'items.$[e]': { sku: 'a' } } }, { arrayFilters: [{ 'e.k': 1 }] }), byField('items.sku', 'items.code')],
 			['an $elemMatch of { sub: { a } }', parseProjection({ arr: { $elemMatch: { sub: { a: 1 } } } }), moving('arr.sub.a', 'arr.sub.b')],
 			['an $in of objects', parseFilter({ doc: { $in: [{ a: 1 }] } }), moving('doc.a', 'doc.b')],
-			['a $sortArray sortBy', expr({ $eq: [{ $first: { $sortArray: { input: '$xs', sortBy: { n: 1 } } } }, 1] }), moving('xs.n', 'xs.m')]
+			['an array filter of { sku }', parseUpdate({ $set: { 'items.$[e].n': 1 } }, { arrayFilters: [{ e: { sku: 'x' } }] }), byField('items.sku', 'items.code')],
+			['an array filter of e.sub: { a }', parseUpdate({ $set: { 'items.$[e].n': 1 } }, { arrayFilters: [{ 'e.sub': { a: 1 } }] }), byField('items.sub.a', 'items.sub.b')],
+			['an array filter\'s $in of objects', parseUpdate({ $set: { 'items.$[e].n': 1 } }, { arrayFilters: [{ e: { $in: [{ sku: 'x' }] } }] }), byField('items.sku', 'items.code')],
+			['a $pull of an $in of objects', parseUpdate({ $pull: { items: { $in: [{ sku: 'x' }] } } }), moving('items.sku', 'items.code')],
+			['a $pullAll of objects', parseUpdate({ $pullAll: { items: [{ sku: 'x' }] } }), moving('items.sku', 'items.code')],
+			['a dotted key under a moved prefix', parseFilter({ doc: { 'a.b': 1 } }), moving('doc.a', 'doc.z')]
 		]);
 		assert.deepEqual(serialize(mapPaths(parseUpdate({ $set: { doc: { a: 1 } } }), prefix)), { $set: { 'doc.doc': { a: 1 } } }, 'a move with its base');
+		assert.throws(() => mapPaths(expr({ $eq: ['$doc', { a: 1 }] }), prefix), refusedWith('TransformRefused'), 'an object an expression writes, even compared with a plain reference');
+
+		const filtered = mapPaths(parseUpdate({ $set: { 'items.$[e].n': 1 } }, { arrayFilters: [{ e: { sku: 'x' } }] }), prefix);
+
+		assert.deepEqual(filtered.form === 'operators' && serializeArrayFilters(filtered.arrayFilters), [{ e: { sku: 'x' } }], 'an array filter\'s value, moved with its list');
 	});
 
-	it('refuses a move a value computed from the row is read below, and only that one', () => {
-		const elemAt = expr({ $let: { in: { $eq: ['$$e.k', 1] }, vars: { e: { $arrayElemAt: ['$items', 0] } } } }, { z: 1 });
-		const ifNull = expr({ $let: { in: { $eq: ['$$d.a', 1] }, vars: { d: { $ifNull: ['$doc', {}] } } } }, { z: 1 });
-		const filtered = expr({ $anyElementTrue: { $map: { in: '$$this.sku', input: { $filter: { cond: true, input: '$lines' } } } } }, { z: 1 });
-		const reduced = expr({ $gt: [{ $reduce: { in: { $add: ['$$value.n', '$$this.n'] }, initialValue: '$start', input: '$xs' } }, 1] }, { z: 1 });
+	it('reads a $getField of a plain name as that path, checkable but by name', () => {
+		const filter = parseFilter({ $expr: { $eq: [{ $getField: 'a' }, 1] } });
+		const found = filterReads(filter);
 
-		refuses([
-			['an $arrayElemAt base', elemAt, moving('items.k', 'items.j')],
-			['an $ifNull base', ifNull, moving('doc.a', 'doc.b')],
-			['a $filter base', filtered, moving('lines', 'items')],
-			['$reduce\'s $$value over its initial value', reduced, moving('start.n', 'start.m')],
-			['bare $$ROOT under a prefix map', expr({ $eq: [{ $type: '$$ROOT' }, 'object'] }, { a: 1 }), prefix],
-			['a parent read whole by $expr', expr({ $eq: ['$doc', 1] }, { 'doc.a': 1 }), moving('doc.a', 'doc.b')]
-		]);
-
-		for (const [name, tree] of [['$arrayElemAt', elemAt], ['$ifNull', ifNull], ['$filter', filtered], ['$reduce', reduced]] as const) {
-			assert.deepEqual(serialize(mapPaths(tree, moving('z', 'w'))).w, 1, `${name}: an unrelated move passes`);
-		}
-	});
-
-	it('reads a list asked only its size, whether it is one, or its type, for no field below it', () => {
-		const sized = expr({ $and: [{ $gt: [{ $size: '$items' }, 0] }, { $isArray: '$items' }, { $eq: [{ $type: '$items' }, 'array'] }] }, { 'items.a': 1 });
-
-		assert.deepEqual(serialize(mapPaths(sized, moving('items.a', 'items.b')))['items.b' as never], 1);
-	});
-
-	it('follows reads through an element or an alias where the move keeps them in their base', () => {
-		assert.deepEqual(serialize(mapPaths(overLines, moving('lines.sku', 'lines.code'))), { $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.code', 'a'] }, input: '$lines' } } } } as never, 'an element\'s field');
-		assert.deepEqual(serialize(mapPaths(expr({ $let: { in: { $eq: ['$$r.a', 1] }, vars: { r: '$$ROOT' } } }), prefix)), { $expr: { $let: { in: { $eq: ['$$r.doc.a', 1] }, vars: { r: '$$ROOT' } } } } as never, 'an alias of the row');
-		assert.deepEqual(serialize(mapPaths(expr({ $let: { in: { $eq: ['$$x.a', 1] }, vars: { x: '$doc' } } }), moving('doc.a', 'doc.b'))), { $expr: { $let: { in: { $eq: ['$$x.b', 1] }, vars: { x: '$doc' } } } } as never, 'an alias of a path');
-
-		const nested = expr({ $anyElementTrue: { $map: { in: { $anyElementTrue: { $map: { as: 's', in: '$$s.x', input: '$$this.subs' } } }, input: '$items' } } });
-
-		assert.deepEqual(serialize(mapPaths(nested, moving('items.subs.x', 'items.subs.y'))), { $expr: { $anyElementTrue: { $map: { in: { $anyElementTrue: { $map: { as: 's', in: '$$s.y', input: '$$this.subs' } } }, input: '$items' } } } } as never, 'a nested $map, below its own base');
-		assert.deepEqual(serialize(mapPaths(nested, moving('items.subs', 'items.parts'))), { $expr: { $anyElementTrue: { $map: { in: { $anyElementTrue: { $map: { as: 's', in: '$$s.x', input: '$$this.parts' } } }, input: '$items' } } } } as never, 'its base moved');
-		refuses([
-			['an element\'s field taken out of its list', overLines, moving('lines.sku', 'sku')],
-			['an alias\'s field taken out of its path', expr({ $let: { in: { $eq: ['$$x.a', 1] }, vars: { x: '$doc' } } }), moving('doc.a', 'other.a')]
-		]);
-	});
-
-	it('moves what it can follow', () => {
-		assert.deepEqual(serialize(mapPaths(overLines, prefix)), { $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$doc.lines' } } } } as never, 'a prefix move with the array');
-		assert.deepEqual(serialize(mapPaths(overLines, moving('lines', 'items'))), { $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$items' } } } } as never, 'the array renamed');
-		assert.deepEqual(serialize(mapPaths(overLines, path => (path.raw === 'lines' ? 'items' : undefined))), { $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$items' } } } } as never, 'the array alone renamed');
-		assert.deepEqual(serialize(mapPaths(expr({ $eq: ['$$ROOT.a', 1] }, { b: 1 }), moving('b', 'c'))), { $expr: { $eq: ['$$ROOT.a', 1] }, c: 1 } as never, '$$ROOT.a beside an unrelated move');
-		assert.ok(mapPaths(expr({ $let: { in: { $eq: ['$$x.k', 1] }, vars: { x: { k: 1 } } } }, { b: 1 }), moving('b', 'c')), 'a constant $let');
-		assert.ok(mapPaths(expr({ $anyElementTrue: { $map: { in: '$$this.k', input: [{ k: 1 }] } } }, { b: 1 }), moving('b', 'c')), '$map over a literal');
-		assert.ok(mapPaths(expr({ $let: { in: { $let: { in: { $eq: ['$$x.k', 1] }, vars: { x: { k: 1 } } } }, vars: { x: '$doc' } } }, { 'doc.k': 1 }), moving('doc.k', 'doc.j')), 'shadowed');
+		assert.deepEqual(found.paths.map(({ raw }) => raw), ['a']);
+		assert.equal(found.isUncheckable, false);
+		assert.equal(found.isByName, true);
+		assert.deepEqual(opaqueNodes(filter), []);
+		assert.equal(filterReads(parseFilter({ $expr: { $eq: [{ $getField: 'a.b' }, 1] } })).isUncheckable, true, 'a dotted name, uncheckable');
 	});
 });
 

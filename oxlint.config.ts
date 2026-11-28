@@ -4,5 +4,17 @@ import { defineConfig } from 'oxlint';
 export default defineConfig({
 	extends: [temelyos],
 	ignorePatterns: ['**/dist/**', '**/scripts/**', 'oxlint.config.ts', 'test.ts'],
-	options: { typeAware: true }
+	options: { typeAware: true },
+	overrides: [
+		{
+			// The operator tables are named as MongoDB's are, in capitals: EXPR_OPERATORS, FILTER_OPERATORS, STAGES.
+			files: ['src/clauses/operators/*.ts'],
+			rules: { '@temelyos/naming-convention': 'off' }
+		},
+		{
+			// The recorders name the BSON classes and the driver's client as the driver does, and their inputs in lower case.
+			files: ['test/mongod/*.ts', 'test/parity/record-parity.ts'],
+			rules: { '@temelyos/naming-convention': 'off' }
+		}
+	]
 });

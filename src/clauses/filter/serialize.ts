@@ -2,6 +2,7 @@ import type { ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode,
 
 import { serializeExpression } from '../expression/serialize.js';
 import { defineField, Plain } from '../shared/objects.js';
+import { sourceOf } from '../shared/raw.js';
 
 function clauseKey(clause: FilterClause): string {
 	switch (clause.kind) {
@@ -15,14 +16,14 @@ function serializeClause(clause: FilterClause): unknown {
 	switch (clause.kind) {
 		case 'expr': return serializeExpression(clause.expression);
 		case 'field': return serializeCondition(clause.condition);
-		case 'logical': return clause.raw ?? clause.arms.map(serializeFilter);
+		case 'logical': return sourceOf(clause) ?? clause.arms.map(serializeFilter);
 		case 'operator': return clause.value;
 	}
 }
 
 export function serializeCondition(condition: ConditionNode): unknown {
 	if (condition.kind === 'equals') return condition.value;
-	if (condition.raw) return condition.raw;
+	if (sourceOf(condition)) return sourceOf(condition);
 
 	const operators: Plain = {};
 
@@ -36,7 +37,7 @@ export function serializeElementMatch(match: ElementMatchNode): unknown {
 }
 
 export function serializeFilter(filter: FilterTree): Plain {
-	if (filter.raw) return filter.raw as Plain;
+	if (sourceOf(filter)) return sourceOf(filter) as Plain;
 
 	const result: Plain = {};
 
@@ -47,11 +48,11 @@ export function serializeFilter(filter: FilterTree): Plain {
 
 function serializeOperand(node: FilterOperatorNode): unknown {
 	switch (node.op) {
-		case '$all': return node.raw ?? node.items.map(item => (item.kind === 'value' ? item.value : item.raw ?? { $elemMatch: serializeElementMatch(item.match) }));
+		case '$all': return sourceOf(node) ?? node.items.map(item => (item.kind === 'value' ? item.value : sourceOf(item) ?? { $elemMatch: serializeElementMatch(item.match) }));
 		case '$elemMatch': return serializeElementMatch(node.match);
 		case '$in':
 		case '$nin':
-			return node.raw ?? node.values;
+			return sourceOf(node) ?? node.values;
 		case '$not': return serializeCondition(node.condition);
 		default: return node.value;
 	}

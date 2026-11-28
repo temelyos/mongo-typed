@@ -25,6 +25,7 @@ import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
+import { sourceOf } from './shared/raw.js';
 import { assertDense, assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
 import { parseOperatorUpdate, readArrayFilters } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
@@ -278,7 +279,7 @@ export function serialize(tree: ArrayFilterNode | ProjectionTree): Record<string
 export function serialize(tree: ExpressionNode): unknown;
 export function serialize(tree: ClauseTree): unknown;
 export function serialize(tree: ClauseTree): unknown {
-	if ('identifier' in tree) return tree.raw ?? serializeFilter(tree.filter);
+	if ('identifier' in tree) return sourceOf(tree) ?? serializeFilter(tree.filter);
 
 	switch (tree.kind) {
 		case 'filter': return serializeFilter(tree);
@@ -293,5 +294,5 @@ export function serialize(tree: ClauseTree): unknown {
  * skipped `null` or `undefined` as it was, in its place.
  */
 export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
-	return entries.map(entry => ('kind' in entry ? entry.raw : serialize(entry)));
+	return entries.map(entry => ('kind' in entry ? entry.value : serialize(entry)));
 }

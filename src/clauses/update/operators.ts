@@ -7,6 +7,7 @@ import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
 import { IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
+import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
@@ -138,7 +139,7 @@ function parseClause(op: string, clause: unknown, options: OperatorParseOptions)
 		throw new ClauseError('InvalidClause', op, `Modifiers operate on fields but we found type ${bsonType(clause)} instead. For example: {$mod: {<field>: ...}} not {${op}: ${bsonText(clause)}}`);
 	}
 
-	return { entries: ownEntries(clause).map(([key, value]) => parseEntry(op, key, value, options)), op, raw: clause };
+	return parsedFrom({ entries: ownEntries(clause).map(([key, value]) => parseEntry(op, key, value, options)), op }, clause);
 }
 
 function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options: OperatorParseOptions): UpdateEntry {
@@ -173,7 +174,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			}
 			assertLiteral(each, joinPath(at, '$each'));
 
-			return { each, form: 'each', modifiers, op, path, raw: value };
+			return parsedFrom({ each, form: 'each', modifiers, op, path }, value);
 		}
 		case '$bit': {
 			if (!isPlainObject(value)) throw invalid(`The $bit modifier is not compatible with a ${bsonType(value)}. You must pass in an embedded document: {$bit: {field: {and/or/xor: #}}`);
@@ -235,7 +236,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			if (!Array.isArray(value)) throw invalid(`$pullAll requires an array argument but was given a ${bsonType(value)}`);
 			assertLiteral(value, at);
 
-			return { op, path, raw: value, values: value };
+			return parsedFrom({ op, path, values: value }, value);
 		case '$rename': {
 			if (typeof value !== 'string') throw new ClauseError('RenameTarget', at, `The 'to' field for $rename must be a string: ${key}: ${bsonText(value)}`);
 			if (path.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', at, `The source field for $rename may not be dynamic: ${key}`);
@@ -277,7 +278,7 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 
 	assertNoConflicts(clauses);
 
-	return { arrayFilters: parseArrayFilters(clauses, raw, options), clauses, form: 'operators', kind: 'update', raw };
+	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options), clauses, form: 'operators', kind: 'update' }, raw);
 }
 
 /**
@@ -296,7 +297,7 @@ export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifi
 		// mongod passes a null array filter over (the driver sends undefined as null): it filters nothing, and an
 		// identifier it can't define stays missing. Its node keeps its place, so the list writes back as given.
 		if (filter === null || filter === undefined) {
-			nodes.push({ kind: 'skipped', raw: filter });
+			nodes.push({ kind: 'skipped', value: filter });
 			continue;
 		}
 		if (!isPlainObject(filter)) throw new ClauseError('InvalidClause', at, 'Each array filter must be an object');
@@ -309,7 +310,7 @@ export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifi
 		if (identifiers.has(identifier)) throw new ClauseError('DuplicateArrayFilter', at, `Found multiple array filters with the same top-level field name ${identifier}`);
 
 		identifiers.add(identifier);
-		nodes.push({ filter: parseFilterTree(filter, { at, grammar: 'arrayFilter', prefix: [], resolve: resolveFor?.(identifier) }), identifier, raw: filter });
+		nodes.push(parsedFrom({ filter: parseFilterTree(filter, { at, grammar: 'arrayFilter', prefix: [], resolve: resolveFor?.(identifier) }), identifier }, filter));
 	}
 
 	return nodes;

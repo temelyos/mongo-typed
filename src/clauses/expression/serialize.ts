@@ -1,13 +1,14 @@
 import type { ArgNode, ExpressionNode, NamedArgsNode } from './nodes.js';
 
 import { defineField, Plain } from '../shared/objects.js';
+import { sourceOf } from '../shared/raw.js';
 
 function serializeArg(arg: ArgNode<any>): unknown {
 	switch (arg.kind) {
-		case 'branches': return arg.raw ?? arg.branches.map(serializeNamed);
+		case 'branches': return sourceOf(arg) ?? arg.branches.map(serializeNamed);
 		case 'literal': return arg.value;
 		case 'vars': {
-			if (arg.raw) return arg.raw;
+			if (sourceOf(arg)) return sourceOf(arg);
 
 			const vars: Plain = {};
 
@@ -22,9 +23,9 @@ function serializeArg(arg: ArgNode<any>): unknown {
 /** `node` as the expression it was parsed from: as given where untouched, built from its parts where not. */
 export function serializeExpression(node: ExpressionNode): unknown {
 	switch (node.kind) {
-		case 'array': return node.raw ?? node.items.map(serializeExpression);
+		case 'array': return sourceOf(node) ?? node.items.map(serializeExpression);
 		case 'document': {
-			if (node.raw) return node.raw;
+			if (sourceOf(node)) return sourceOf(node);
 
 			const document: Plain = {};
 
@@ -34,7 +35,7 @@ export function serializeExpression(node: ExpressionNode): unknown {
 		}
 		case 'fieldRef': return `$${node.path.raw}`;
 		case 'operator': {
-			if (node.raw) return node.raw;
+			if (sourceOf(node)) return sourceOf(node);
 
 			return { [node.op]: serializeOperand(node) };
 		}
@@ -45,7 +46,9 @@ export function serializeExpression(node: ExpressionNode): unknown {
 
 /** What `named`'s arguments serialise to, in their order. */
 export function serializeNamed(named: NamedArgsNode<object>): object {
-	if (named.raw) return named.raw;
+	const source = sourceOf<object>(named);
+
+	if (source) return source;
 
 	const operand: Plain = {};
 

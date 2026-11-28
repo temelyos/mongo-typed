@@ -25,7 +25,8 @@ describe('parseFilter()', () => {
 			const tree = parseFilter(filter);
 
 			assert.equal(serialize(tree), filter);
-			assert.deepEqual(serialize({ ...tree, raw: undefined }), filter);
+			// A spread node is no parsed one: it serialises from its parts.
+			assert.deepEqual(serialize({ ...tree }), filter);
 		}
 	});
 

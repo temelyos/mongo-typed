@@ -198,7 +198,7 @@ describe('parseArrayFilters()', () => {
 	});
 
 	it('passes a null array filter over, as mongod does', () => {
-		assert.deepEqual(parseArrayFilters([null]), [{ kind: 'skipped', raw: null }]);
+		assert.deepEqual(parseArrayFilters([null]), [{ kind: 'skipped', value: null }]);
 		assert.deepEqual(parseArrayFilters([{ e: 1 }, null]).map(entry => ('identifier' in entry ? entry.identifier : entry.kind)), ['e', 'skipped']);
 		assert.deepEqual(parseUpdate({ $set: { a: 1 } }, { arrayFilters: [null, null] }).kind, 'update');
 		assert.deepEqual(parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ e: 1 }, null] }).kind, 'update');
@@ -217,7 +217,7 @@ describe('parseArrayFilters()', () => {
 
 describe('skipped array filters', () => {
 	it('read undefined as null, as the driver sends it', () => {
-		assert.deepEqual(parseArrayFilters([undefined]), [{ kind: 'skipped', raw: undefined }]);
+		assert.deepEqual(parseArrayFilters([undefined]), [{ kind: 'skipped', value: undefined }]);
 		assert.doesNotThrow(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [undefined, { e: 1 }] }));
 	});
 

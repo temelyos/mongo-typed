@@ -7,6 +7,7 @@ import { META_KEYWORDS, MetaKeyword } from '../operators/projection.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, isPathUnder, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
+import { parsedFrom } from '../shared/raw.js';
 import { numericValue } from '../shared/values.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
@@ -137,7 +138,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 		}
 	}
 
-	return { entries: drafts.map(settle), grammar, kind: 'projection', mode, raw };
+	return parsedFrom({ entries: drafts.map(settle), grammar, kind: 'projection', mode }, raw);
 }
 
 function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean, resolve?: SegmentResolver): Leaf {
@@ -159,14 +160,14 @@ function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean
 
 			const match = parseElementMatch(operand, joinPath(path.raw, '$elemMatch'), { at: path.raw, grammar: 'filter', prefix: [], resolve }, path);
 
-			return { entry: { key, kind: 'elemMatch', match, path, raw: value }, given: value, key, path, role: 'neutral' };
+			return { entry: parsedFrom({ key, kind: 'elemMatch', match, path }, value), given: value, key, path, role: 'neutral' };
 		}
 		case '$meta': {
 			const keyword = value['$meta'];
 
 			if (!(META_KEYWORDS as readonly unknown[]).includes(keyword)) throw new ClauseError('InvalidOperand', path.raw, `Unsupported $meta field: ${String(keyword)}`);
 
-			return { entry: { key, keyword: keyword as MetaKeyword, kind: 'meta', path, raw: value }, given: value, key, path, role: 'neutral' };
+			return { entry: parsedFrom({ key, keyword: keyword as MetaKeyword, kind: 'meta', path }, value), given: value, key, path, role: 'neutral' };
 		}
 		case '$slice': {
 			const slice = value['$slice'];
@@ -178,12 +179,12 @@ function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean
 				throw new ClauseError('InvalidOperand', path.raw, Array.isArray(slice) ? 'First argument to $slice must be an array, but is of type: int' : `Invalid $slice syntax. The given syntax ${bsonText(value)} did not match the find() syntax`);
 			}
 
-			return { entry: { key, kind: 'slice', path, raw: value, value: slice as [number, number] | number }, given: value, key, path, role: 'neutral' };
+			return { entry: parsedFrom({ key, kind: 'slice', path, value: slice as [number, number] | number }, value), given: value, key, path, role: 'neutral' };
 		}
 		default: return { given: value, key, path, role: 'computed' };
 	}
 }
 
 function settle(draft: Draft): ProjectionEntry {
-	return draft.kind === 'nested' ? { entries: draft.entries.map(settle), key: draft.key, kind: 'nested', path: draft.path, raw: draft.raw } : draft.leaf.entry!;
+	return draft.kind === 'nested' ? parsedFrom({ entries: draft.entries.map(settle), key: draft.key, kind: 'nested', path: draft.path }, draft.raw) : draft.leaf.entry!;
 }

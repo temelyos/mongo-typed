@@ -9,6 +9,7 @@ import { mapElementMatch, mapFilterTree } from '../filter/transforms.js';
 import { matches, PathMatch } from '../matcher.js';
 import { childPath, fieldOfSegments, FieldPath, joinFieldPaths } from '../path.js';
 import { ownEntries, Plain } from '../shared/objects.js';
+import { parsedFrom } from '../shared/raw.js';
 import { valueKind } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { keyPath, RowPath } from './constants.js';
@@ -164,7 +165,7 @@ function mapStage(stage: StageNode, match: PathMatch, take: ValueTake): StageNod
 		case '$project': {
 			const entries = mapProjectionEntries(stage.projection.entries, match, take);
 
-			return entries === stage.projection.entries ? stage : { op: '$project', projection: { ...stage.projection, entries, raw: undefined } };
+			return entries === stage.projection.entries ? stage : { op: '$project', projection: parsedFrom({ ...stage.projection, entries }, undefined) };
 		}
 		case '$replaceRoot': {
 			const newRoot = mapConstants(stage.newRoot, RowPath, stage.op, match, take);

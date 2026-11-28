@@ -5,6 +5,7 @@ import { parseExpression } from '../expression/parse.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
+import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
@@ -51,7 +52,7 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 		path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] }
 	}));
 
-	return { filter: { clauses, kind: 'filter', raw: value }, kind: 'filter' };
+	return { filter: parsedFrom({ clauses, kind: 'filter' }, value), kind: 'filter' };
 }
 
 /** The scope a filter on the elements of the array at `path` is read in. */
@@ -83,7 +84,7 @@ function parseAllItems(operand: readonly unknown[], at: string, scope: FilterSco
 		const itemAt = joinPath(at, String(index));
 
 		if (isElemMatch(item) !== first) throw new ClauseError('InvalidOperand', itemAt, first ? '$all/$elemMatch has to be consistent' : 'no $ expressions in $all');
-		if (first) return { kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path), raw: item as object };
+		if (first) return parsedFrom({ kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
 
 		assertLiteral(item, itemAt);
 
@@ -97,16 +98,15 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 	if (logical.has(key)) {
 		if (!Array.isArray(value) || value.length === 0) throw new ClauseError('InvalidOperand', at, `${key} argument must be a non-empty array`);
 
-		return {
+		return parsedFrom({
 			arms: value.map((arm, index) => {
 				if (!isPlainObject(arm)) throw new ClauseError('InvalidOperand', joinPath(at, String(index)), `${key} argument's entries must be objects`);
 
 				return parseFilterTree(arm, { ...scope, at: joinPath(at, String(index)) });
 			}),
 			kind: 'logical',
-			op: key as '$and' | '$nor' | '$or',
-			raw: value
-		};
+			op: key as '$and' | '$nor' | '$or' }, value
+		);
 	}
 
 	if (key.startsWith('$')) {
@@ -187,7 +187,7 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
 export function parseFilterTree(raw: unknown, scope: FilterScope = { at: '', grammar: 'filter', prefix: [] }): FilterTree {
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', scope.at, `A filter must be an object, got ${bsonType(raw)}`);
 
-	return { clauses: ownEntries(raw).map(([key, value]) => parseClause(key, value, scope)), kind: 'filter', raw };
+	return parsedFrom({ clauses: ownEntries(raw).map(([key, value]) => parseClause(key, value, scope)), kind: 'filter' }, raw);
 }
 
 function parseOperator(op: string, operand: unknown, at: string, scope: FilterScope, path: FieldPath): FilterOperatorNode {
@@ -200,11 +200,11 @@ function parseOperator(op: string, operand: unknown, at: string, scope: FilterSc
 		case '$all':
 			if (!Array.isArray(operand)) throw new ClauseError('InvalidOperand', at, '$all needs an array');
 
-			return { items: parseAllItems(operand, at, scope, path), op, raw: operand };
+			return parsedFrom({ items: parseAllItems(operand, at, scope, path), op }, operand);
 		case '$elemMatch': return { match: parseElementMatch(operand, at, scope, path), op };
 		case '$in':
 		case '$nin':
-			return { op, raw: operand as unknown[], values: operand as unknown[] };
+			return parsedFrom({ op, values: operand as unknown[] }, operand as unknown[]);
 		case '$not':
 			if (isRegex(operand)) return { condition: { kind: 'equals', value: operand }, op };
 			if (isPlainObject(operand) && Object.keys(operand).length === 0) throw new ClauseError('InvalidOperand', at, '$not argument must be a non-empty object');
@@ -227,5 +227,5 @@ function parseOperators(value: Record<string, unknown>, at: string, scope: Filte
 	}
 	assertConditionShape(entries, at, path.raw);
 
-	return { kind: 'operators', ops: entries.map(([op, operand]) => parseOperator(op, operand, joinPath(at, op), scope, path)), raw: value };
+	return parsedFrom({ kind: 'operators', ops: entries.map(([op, operand]) => parseOperator(op, operand, joinPath(at, op), scope, path)) }, value);
 }

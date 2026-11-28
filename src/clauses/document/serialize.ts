@@ -1,6 +1,7 @@
 import type { DocumentNode, DocumentTree } from './nodes.js';
 
 import { defineField, Plain } from '../shared/objects.js';
+import { sourceOf } from '../shared/raw.js';
 
 export function serializeDocument(document: DocumentTree): Plain {
 	return serializeDocumentNode(document.root) as Plain;
@@ -8,9 +9,9 @@ export function serializeDocument(document: DocumentTree): Plain {
 
 export function serializeDocumentNode(node: DocumentNode): unknown {
 	switch (node.kind) {
-		case 'array': return node.raw ?? node.items.map(serializeDocumentNode);
+		case 'array': return sourceOf(node) ?? node.items.map(serializeDocumentNode);
 		case 'object': {
-			if (node.raw) return node.raw;
+			if (sourceOf(node)) return sourceOf(node);
 
 			const result: Plain = {};
 

@@ -4,9 +4,10 @@ import { serializeExpression } from '../expression/serialize.js';
 import { serializeCondition, serializeElementMatch } from '../filter/serialize.js';
 import { serializeProjection } from '../projection/serialize.js';
 import { defineField, Plain } from '../shared/objects.js';
+import { sourceOf } from '../shared/raw.js';
 
 function serializeClause(clause: UpdateClause): Plain {
-	if (clause.raw) return clause.raw as Plain;
+	if (sourceOf(clause)) return sourceOf(clause) as Plain;
 
 	const result: Plain = {};
 
@@ -20,7 +21,7 @@ function serializeEntry(entry: UpdateEntry): unknown {
 		case '$addToSet':
 		case '$push': {
 			if (entry.form === 'one') return entry.value;
-			if (entry.raw) return entry.raw;
+			if (sourceOf(entry)) return sourceOf(entry);
 
 			const modifiers: Plain = {};
 
@@ -29,7 +30,7 @@ function serializeEntry(entry: UpdateEntry): unknown {
 			return modifiers;
 		}
 		case '$pull': return entry.match.kind === 'condition' ? serializeCondition(entry.match.condition) : serializeElementMatch(entry.match);
-		case '$pullAll': return entry.raw ?? entry.values;
+		case '$pullAll': return sourceOf(entry) ?? entry.values;
 		case '$rename': return entry.to.raw;
 		default: return entry.value;
 	}
@@ -38,13 +39,13 @@ function serializeEntry(entry: UpdateEntry): unknown {
 function serializeFields(fields: readonly StageField[]): Plain {
 	const result: Plain = {};
 
-	for (const field of fields) defineField(result, field.key, field.kind === 'nested' ? field.raw ?? serializeFields(field.entries) : serializeExpression(field.value));
+	for (const field of fields) defineField(result, field.key, field.kind === 'nested' ? sourceOf(field) ?? serializeFields(field.entries) : serializeExpression(field.value));
 
 	return result;
 }
 
 function serializeStage(stage: StageNode): Plain {
-	if (stage.raw) return stage.raw as Plain;
+	if (sourceOf(stage)) return sourceOf(stage) as Plain;
 
 	switch (stage.op) {
 		case '$addFields':
@@ -58,8 +59,10 @@ function serializeStage(stage: StageNode): Plain {
 }
 
 export function serializeUpdate(update: UpdateTree): object {
-	if (update.form === 'pipeline') return update.raw ?? update.stages.map(serializeStage);
-	if (update.raw) return update.raw;
+	if (update.form === 'pipeline') return sourceOf(update) ?? update.stages.map(serializeStage);
+	const source = sourceOf<object>(update);
+
+	if (source) return source;
 
 	const result: Plain = {};
 

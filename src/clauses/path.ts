@@ -18,23 +18,23 @@ export type PathGrammar = 'arrayFilter' | 'document' | 'expression' | 'filter' |
 /** One segment of a dotted path, as read. */
 export type Segment =
 	/** `$[identifier]` in an update path. */
-	| { identifier: string, kind: 'filtered', text: string }
+	| { readonly identifier: string, readonly kind: 'filtered', readonly text: string }
 	/** An array position, as a schema reads it. */
-	| { index: number, kind: 'index', text: string }
+	| { readonly index: number, readonly kind: 'index', readonly text: string }
 	/** `$[]` in an update path. */
-	| { kind: 'all', text: '$[]' }
+	| { readonly kind: 'all', readonly text: '$[]' }
 	/** Digits no schema tells apart: an array position or a key. Both readings are kept. */
-	| { kind: 'digits', text: string }
-	| { kind: 'field', text: string }
+	| { readonly kind: 'digits', readonly text: string }
+	| { readonly kind: 'field', readonly text: string }
 	/** A record key, digits or not. */
-	| { kind: 'key', text: string }
+	| { readonly kind: 'key', readonly text: string }
 	/** `$` in an update path, or at the end of a projection path. */
-	| { kind: 'positional', text: '$' };
+	| { readonly kind: 'positional', readonly text: '$' };
 
 /** What a schema says one segment is, below the segments before it. */
 export interface SegmentReading {
-	isDeclared: boolean,
-	kind: 'digits' | 'field' | 'index' | 'key'
+	readonly isDeclared: boolean,
+	readonly kind: 'digits' | 'field' | 'index' | 'key'
 }
 
 /** Reads one segment, `text`, after `prefix`, the segments before it (positional ones left out). */

@@ -7,6 +7,7 @@ import { ClauseError } from '../errors.js';
 import { constantNode } from '../expression/constant.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
+import { parsedFrom } from '../shared/raw.js';
 import { mapList, takeValue } from '../shared/walk.js';
 
 /** What a transform of filter values reaches: `expr` adds the constants an `$expr` compares a matched field with. */
@@ -136,14 +137,14 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 					};
 					const args = mapList(node.args, side => (rowFieldRef(side) ? side : mapLiteral(side)));
 
-					return args === node.args ? node : { ...node, args, raw: undefined } as ExpressionNode;
+					return args === node.args ? node : parsedFrom({ ...node, args }, undefined) as ExpressionNode;
 				}
 			}
 
 			if (node.form === 'list' || node.form === 'single') {
 				const args = mapList(node.args, arg => mapExprLiterals(arg, match, take, context));
 
-				return args === node.args ? node : { ...node, args, raw: undefined } as ExpressionNode;
+				return args === node.args ? node : parsedFrom({ ...node, args }, undefined) as ExpressionNode;
 			}
 
 			return node;

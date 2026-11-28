@@ -3,6 +3,7 @@ import type { DocumentNode, DocumentTree } from './nodes.js';
 import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
+import { parsedFrom } from '../shared/raw.js';
 import { valueKind } from '../shared/values.js';
 import { assertDepth, sparseList } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
@@ -102,9 +103,9 @@ export function readNode(value: unknown, path: FieldPath, prefix: readonly strin
 
 			return readNode(item, at, [...prefix, String(index)], resolve, below);
 		});
-		const node = { items: [] as DocumentNode[], kind: 'array' as const, path, raw: value as unknown[] };
+		const node = { items: [] as DocumentNode[], kind: 'array' as const, path };
 
-		return isAgain ? lazily(node, 'items', items) : { ...node, items: items() };
+		return parsedFrom(isAgain ? lazily(node, 'items', items) : { ...node, items: items() }, value);
 	}
 
 	const entries = () => ownEntries(value as object).map(([key, item]) => {
@@ -113,7 +114,7 @@ export function readNode(value: unknown, path: FieldPath, prefix: readonly strin
 
 		return { key, value: readNode(item, childPath(path, segment, reading?.isDeclared), [...prefix, key], resolve, below) };
 	});
-	const node = { entries: [] as { key: string, value: DocumentNode }[], kind: 'object' as const, path, raw: value as object };
+	const node = { entries: [] as { key: string, value: DocumentNode }[], kind: 'object' as const, path };
 
-	return isAgain ? lazily(node, 'entries', entries) : { ...node, entries: entries() };
+	return parsedFrom(isAgain ? lazily(node, 'entries', entries) : { ...node, entries: entries() }, value);
 }

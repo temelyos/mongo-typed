@@ -13,23 +13,20 @@ type ArgOf<TKind> = TKind extends ArgKind ? ArgNode<TKind> : never;
 
 /** A list of expressions: an array literal, or a list argument such as `$zip`'s `inputs`. */
 export interface ArrayExpressionNode {
-	items: readonly ExpressionNode[],
-	kind: 'array',
-	raw?: readonly unknown[]
+	readonly items: readonly ExpressionNode[],
+	readonly kind: 'array'
 }
 
 /** `$switch`'s branches, each `{ case, then }`. */
 export interface BranchesArgNode {
-	branches: readonly NamedArgsNode<{ case: 'expr', then: 'expr' }, 'case' | 'then'>[],
-	kind: 'branches',
-	raw?: readonly unknown[]
+	readonly branches: readonly NamedArgsNode<{ case: 'expr', then: 'expr' }, 'case' | 'then'>[],
+	readonly kind: 'branches'
 }
 
 /** An embedded document of expressions: `{ total: '$amount' }`. */
 export interface DocumentExpressionNode {
-	entries: readonly { key: string, value: ExpressionNode }[],
-	kind: 'document',
-	raw?: object
+	readonly entries: readonly { key: string, value: ExpressionNode }[],
+	readonly kind: 'document'
 }
 
 /** Any aggregation expression, parsed. */
@@ -49,65 +46,61 @@ export type ExprOperatorNode = { [K in ExprOperatorName]: ExprNodeOf<K> }[ExprOp
 
 /** `'$path'`: a field of the current document. */
 export interface FieldRefNode {
-	kind: 'fieldRef',
-	path: FieldPath,
-	raw: string
+	readonly kind: 'fieldRef',
+	readonly path: FieldPath,
+	readonly raw: string
 }
 
 /** An operator taking a list: `list` when given as an array, `single` when given one expression. */
 interface ListOperatorNode<TOperator> {
-	args: readonly ExpressionNode[],
-	form: 'list' | 'single',
-	kind: 'operator',
-	op: TOperator,
-	raw?: object
+	readonly args: readonly ExpressionNode[],
+	readonly form: 'list' | 'single',
+	readonly kind: 'operator',
+	readonly op: TOperator
 }
 
 /** A named-argument operator's argument that isn't evaluated, such as `$function`'s `body` or `$sortArray`'s `sortBy`. */
 export interface LiteralArgNode {
-	kind: 'literal',
-	value: unknown
+	readonly kind: 'literal',
+	readonly value: unknown
 }
 
 interface LiteralOperatorNode<TOperator> {
-	form: 'literal',
-	kind: 'operator',
-	op: TOperator,
-	raw?: object,
-	value: unknown
+	readonly form: 'literal',
+	readonly kind: 'operator',
+	readonly op: TOperator,
+	readonly value: unknown
 }
 
 /** Named arguments, in the order given; `TRequired` are those mongod refuses the operator without. */
 export interface NamedArgsNode<TArgs, TRequired extends keyof TArgs = never> {
-	args: { readonly [K in Exclude<keyof TArgs, TRequired>]?: ArgOf<TArgs[K]> } & { readonly [K in TRequired]: ArgOf<TArgs[K]> },
-	raw?: object
+	readonly args: { readonly [K in Exclude<keyof TArgs, TRequired>]?: ArgOf<TArgs[K]> } & { readonly [K in TRequired]: ArgOf<TArgs[K]> }
 }
 
 interface NamedOperatorNode<TOperator, TArgs, TRequired extends keyof TArgs> extends NamedArgsNode<TArgs, TRequired> {
-	form: 'named',
-	kind: 'operator',
-	op: TOperator
+	readonly form: 'named',
+	readonly kind: 'operator',
+	readonly op: TOperator
 }
 
 type RequiredOf<TSpec, TArgs> = TSpec extends { required: readonly (infer TName)[] } ? TName & keyof TArgs : never;
 
 /** A constant: a number, a string not starting with `$`, a boolean, `null`, a `Date`, a BSON value. */
 export interface ValueNode {
-	kind: 'value',
-	value: unknown
+	readonly kind: 'value',
+	readonly value: unknown
 }
 
 /** `'$$name.path'`: a variable, system (`ROOT`, `NOW`, ...) or bound by `$let`, `$map`, `$filter` or `$reduce`. */
 export interface VariableNode {
-	kind: 'variable',
-	name: string,
-	path?: FieldPath,
-	raw: string
+	readonly kind: 'variable',
+	readonly name: string,
+	readonly path?: FieldPath,
+	readonly raw: string
 }
 
 /** `$let`'s variables, in the order given. */
 export interface VarsArgNode {
-	kind: 'vars',
-	raw?: object,
-	vars: readonly { name: string, value: ExpressionNode }[]
+	readonly kind: 'vars',
+	readonly vars: readonly { name: string, value: ExpressionNode }[]
 }

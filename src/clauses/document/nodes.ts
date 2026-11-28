@@ -2,20 +2,20 @@ import type { FieldPath } from '../path.js';
 
 /** A value of an inserted document, at its path. */
 export type DocumentNode =
-	| { entries: readonly { key: string, value: DocumentNode }[], kind: 'object', path: FieldPath, raw?: object }
-	| { items: readonly DocumentNode[], kind: 'array', path: FieldPath, raw?: readonly unknown[] }
-	| { kind: 'value', path: FieldPath, value: unknown };
+	| { readonly entries: readonly { readonly key: string, readonly value: DocumentNode }[], readonly kind: 'object', readonly path: FieldPath }
+	| { readonly items: readonly DocumentNode[], readonly kind: 'array', readonly path: FieldPath }
+	| { readonly kind: 'value', readonly path: FieldPath, readonly value: unknown };
 
 /** A parsed inserted document: a literal with no operators, every value at its path. */
 export interface DocumentTree<TSchema = unknown> {
-	kind: 'item',
-	root: Extract<DocumentNode, { kind: 'object' }>,
+	readonly kind: 'item',
+	readonly root: Extract<DocumentNode, { kind: 'object' }>,
 	/** @internal Carries the schema's type; never set. */
 	readonly schema?: TSchema
 }
 
 /** A value a document stores. */
 export interface DocumentValue {
-	path: FieldPath,
-	value: unknown
+	readonly path: FieldPath,
+	readonly value: unknown
 }

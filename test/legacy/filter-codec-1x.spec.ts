@@ -103,7 +103,12 @@ function dbRefIssuesOnly(filter: unknown, old: Outcome, next: Outcome): boolean 
 		left.splice(at, 1);
 	}
 
-	return left.length > 0 && left.every(message => paths.has(message.slice(0, message.indexOf(': '))));
+	return left.length > 0 && left.every((message) => {
+		const cut = message.indexOf(': ');
+
+		// A conversion's words: a forbidden-field refusal or a parse refusal at the same path is no such issue.
+		return paths.has(message.slice(0, cut)) && /^(Invalid ISO datetime|Invalid input)/.test(message.slice(cut + 2));
+	});
 }
 
 /** The paths of `filter` comparing a DBRef, bare or under an operator, through logical arms. */

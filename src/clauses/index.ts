@@ -154,6 +154,10 @@ export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
  * when no value changes; a value that would read as operators is refused. A matcher acts by `exact` or `within` only
  * (`assertTransformMatch`); one by `covers` or `overlaps` is refused. A plain function passed as `match` is taken as it
  * is: nothing checks what relation it matches by.
+ *
+ * A transform visits every path a value reaches, so a node a value holds many times over (server code may share one)
+ * is visited, and mapped, once per place it sits: the work multiplies with the sharing. Shared values are read, not
+ * refused; an in-process caller sharing values widely should deep-copy them first.
  */
 export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
 	assertTransformMatch(match);
@@ -165,7 +169,7 @@ export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(
 	}
 }
 
-/** {@link mapValues} with a mapper that may be asynchronous; it runs once per site, in order. */
+/** {@link mapValues} with a mapper that may be asynchronous; it runs once per site, in order, shared references multiplying the sites as there. */
 export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => Promise<unknown> | unknown, options: FilterValueOptions = {}): Promise<TTree> {
 	const sites: ValueSite[] = [];
 

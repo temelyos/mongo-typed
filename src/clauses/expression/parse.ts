@@ -42,7 +42,7 @@ function arityText(op: string, [min, max]: readonly [number, null | number], cou
 }
 
 function assertBindingName(name: unknown, at: string): asserts name is string {
-	if (typeof name !== 'string' || name === '') throw new ClauseError('InvalidIdentifier', at, 'empty variable names are not allowed');
+	if (typeof name !== 'string' || name === '') throw new ClauseError('InvalidVariable', at, 'empty variable names are not allowed');
 	// mongod lets CURRENT be rebound, and no other system variable.
 	if (name !== 'CURRENT') assertUserVariableName(name, at);
 }
@@ -69,11 +69,11 @@ function assertUserVariableName(name: string, at: string): void {
 	const isNonAscii = (char: string) => char.charCodeAt(0) > 127;
 	const [first = ''] = name;
 
-	if (!/[a-z]/.test(first) && !isNonAscii(first)) throw new ClauseError('InvalidIdentifier', at, `'${name}' starts with an invalid character for a user variable name`);
+	if (!/[a-z]/.test(first) && !isNonAscii(first)) throw new ClauseError('InvalidVariable', at, `'${name}' starts with an invalid character for a user variable name`);
 
 	const bad = [...name].find(char => !/[A-Za-z0-9_]/.test(char) && !isNonAscii(char));
 
-	if (bad !== undefined) throw new ClauseError('InvalidIdentifier', at, `'${name}' contains an invalid character for a variable name: '${bad}'`);
+	if (bad !== undefined) throw new ClauseError('InvalidVariable', at, `'${name}' contains an invalid character for a variable name: '${bad}'`);
 }
 
 /**
@@ -326,7 +326,7 @@ function parseString(raw: string, scope: ExpressionScope): ExpressionNode {
 	if (raw.startsWith('$$')) {
 		const [name = '', ...rest] = raw.slice(2).split('.');
 
-		if (name === '') throw new ClauseError('EmptySegment', scope.at, 'empty variable names are not allowed');
+		if (name === '') throw new ClauseError('InvalidVariable', scope.at, 'empty variable names are not allowed');
 		if (!(scope.variables ?? SystemVariables).has(name)) throw new ClauseError('UndefinedVariable', scope.at, `Use of undefined variable: ${name}`);
 
 		return rest.length > 0

@@ -83,6 +83,14 @@ describe('the positional count', () => {
 		assert.throws(() => parseUpdate({ $set: { 'a.$.b.$': 1 } }), { code: 'PositionalCount', path: 'a.$.b.$' });
 		assert.throws(() => parseUpdate({ $set: { 'a.$[Bad]': 1 } }), { code: 'InvalidIdentifier' });
 	});
+
+	it('refuses a variable\'s name with InvalidVariable, not the path code InvalidIdentifier', () => {
+		assert.throws(() => parseExpression({ $let: { in: 1, vars: { ROOT: 1 } } }), { code: 'InvalidVariable' });
+		assert.throws(() => parseExpression({ $map: { as: 'Bad', in: '$$Bad', input: '$a' } }), { code: 'InvalidVariable' });
+		assert.throws(() => parseExpression({ $let: { in: 1, vars: { 'a-b': 1 } } }), { code: 'InvalidVariable' });
+		assert.throws(() => parseExpression('$$'), { code: 'InvalidVariable' });
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ E: 1, e: 1 }] }), { code: 'InvalidIdentifier' });
+	});
 });
 
 /** Every name is reached by its seeds: a name without one would fail every spec that spreads it. */

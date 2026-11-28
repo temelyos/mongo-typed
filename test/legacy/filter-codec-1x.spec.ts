@@ -42,7 +42,7 @@ const OPTIONS = [{}, { untrusted: true }, { forbidden: true }, { forbidden: true
 const DECIDED: readonly ClauseErrorCode[] = ['EmptySegment', 'MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnknownOperator', 'UnsafeKey'];
 
 /** mongod 8.0's operand, arity, depth and variable rules, from the tables. */
-const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidIdentifier', 'InvalidOperand', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'RefusedPlan', 'UndefinedVariable'];
+const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidIdentifier', 'InvalidOperand', 'InvalidVariable', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'RefusedPlan', 'UndefinedVariable'];
 
 /** The clauses mongod refuses whole beside its planner's (top-level-only operators, path length), by its words. */
 const clauseRefusals = /^(\$\w+ can only be applied to the top-level document|FieldPath is too long)$/;

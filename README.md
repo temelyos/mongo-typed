@@ -263,8 +263,9 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `DuplicateArrayFilter`, `MissingArrayFilter`, `UnusedArrayFilter` | array filters that repeat, are missing, or go unused |
 | `EmptySegment` | an empty path segment outside a filter |
 | `InvalidClause` | a clause mongod refuses whole: one of the wrong form, a top-level-only operator below the top, a path too long |
-| `InvalidIdentifier` | an array filter identifier in a path (`$[Bad]`), or a variable name, mongod refuses |
+| `InvalidIdentifier` | an array filter identifier, in a path (`$[Bad]`) or its filter, mongod refuses |
 | `InvalidOperand` | an operand of the wrong shape, type, arity or range |
+| `InvalidVariable` | a variable name mongod refuses: empty, of a character it refuses, or a system variable rebound |
 | `MalformedIndex` | a zero-led position where a schema calls the segment an index |
 | `MatchedTwice` | an upsert seeding one path twice, or a path and one below it |
 | `MixedOperators` | an object mixing operators with fields |

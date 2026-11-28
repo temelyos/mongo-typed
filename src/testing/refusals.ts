@@ -21,8 +21,8 @@ interface RefusalSpec {
 const refusalSpecs: Readonly<Record<ParseRefusal, RefusalSpec>> = {
 	'depth': { codes: ['NestingDepth'] },
 	'mixed operators': { codes: ['MixedOperators'] },
-	'operand shape and arity': { codes: ['InvalidOperand', 'UndefinedVariable'] },
-	// An identifier mongod refuses is a path's (`$[Bad]`) or a variable's name.
+	'operand shape and arity': { codes: ['InvalidOperand', 'InvalidVariable', 'UndefinedVariable'] },
+	// An array filter's identifier, in a path (`$[Bad]`) or its filter.
 	'path segments': { codes: ['EmptySegment', 'InvalidIdentifier', 'MalformedIndex', 'OperatorSegment', 'PositionalCount', 'PositionalInFilter'] },
 	// mongod's planner refuses the filter whole; any other InvalidClause is a change of behaviour, never explained here.
 	'refused plans': { codes: ['RefusedPlan'] },
@@ -55,7 +55,8 @@ export const PARSE_REFUSAL_SEEDS: Readonly<Record<ParseRefusal, readonly Invalid
 	'operand shape and arity': [
 		{ code: 'InvalidOperand', grammar: 'filter', raw: { a: { $size: -1 } } },
 		{ code: 'InvalidOperand', grammar: 'expression', raw: { $eq: [1] } },
-		{ code: 'UndefinedVariable', grammar: 'expression', raw: '$$foo' }
+		{ code: 'UndefinedVariable', grammar: 'expression', raw: '$$foo' },
+		{ code: 'InvalidVariable', grammar: 'expression', raw: { $let: { in: 1, vars: { ROOT: 1 } } } }
 	],
 	'path segments': [
 		{ code: 'OperatorSegment', grammar: 'filter', raw: { 'a.$where': 1 } },

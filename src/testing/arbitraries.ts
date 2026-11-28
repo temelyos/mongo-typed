@@ -211,7 +211,7 @@ export function arbInvalid(): fc.Arbitrary<InvalidClause> {
 		{ code: 'RefusedPlan', grammar: 'filter', raw: { $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] } },
 		{ code: 'InvalidOperand', grammar: 'expression', raw: { $eq: [1] } },
 		{ code: 'UndefinedVariable', grammar: 'expression', raw: '$$foo' },
-		{ code: 'InvalidIdentifier', grammar: 'expression', raw: { $let: { in: 1, vars: { Foo: 1 } } } },
+		{ code: 'InvalidVariable', grammar: 'expression', raw: { $let: { in: 1, vars: { Foo: 1 } } } },
 		{ code: 'InvalidOperand', grammar: 'update', raw: { $bit: { a: { and: 1.5 } } } },
 		{ code: 'InvalidClause', grammar: 'projection', raw: { 'a.$': 1, 'b.$': 1 } },
 		{ code: 'NestingDepth', grammar: 'document', raw: nest(181) }

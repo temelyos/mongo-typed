@@ -8,6 +8,7 @@ export type ClauseErrorCode =
 	| 'InvalidClause'
 	| 'InvalidIdentifier'
 	| 'InvalidOperand'
+	| 'InvalidVariable'
 	| 'MalformedIndex'
 	| 'MatchedTwice'
 	| 'MissingArrayFilter'
@@ -35,6 +36,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'InvalidClause',
 	'InvalidIdentifier',
 	'InvalidOperand',
+	'InvalidVariable',
 	'MalformedIndex',
 	'MatchedTwice',
 	'MissingArrayFilter',

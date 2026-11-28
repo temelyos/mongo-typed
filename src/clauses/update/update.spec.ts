@@ -136,3 +136,12 @@ describe('a $project stage of _id: 0 and a $meta', () => {
 		assert.deepEqual(written({ _id: 0 }), []);
 	});
 });
+
+describe('an $unset stage of _id', () => {
+	it('removes nothing of _id in writes(), as an update keeps it', () => {
+		const written = (unset: unknown) => writes(parseUpdate([{ $unset: unset }])).map(({ kind, path }) => `${kind} ${path.raw}`);
+
+		assert.deepEqual(written('_id'), []);
+		assert.deepEqual(written(['a', '_id']), ['removes a']);
+	});
+});

@@ -121,7 +121,8 @@ export function writes(update: UpdateTree): UpdateWrite[] {
 				case '$replaceRoot':
 				case '$replaceWith':
 					return [{ kind: 'stores', op: stage.op, path: RowPath }];
-				case '$unset': return stage.paths.map(path => ({ kind: 'removes', op: '$unset', path }));
+				// An update keeps _id, however a stage names it.
+				case '$unset': return stage.paths.filter(path => path.raw !== '_id').map(path => ({ kind: 'removes', op: '$unset', path }));
 			}
 		});
 	}

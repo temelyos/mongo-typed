@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
-import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serializeArrayFilters, writes } from '../clauses/index.js';
+import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serialize, serializeArrayFilters, split, writes } from '../clauses/index.js';
 import { arbUpdate } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
@@ -207,5 +207,22 @@ describe('modelClauses().parseArrayFilters()', () => {
 	it('reads array filters on their own', () => {
 		assert.deepEqual(clauses.parseArrayFilters([{ 'l.qty': { $gt: 1 } }]).map(entry => ('identifier' in entry ? entry.identifier : entry.kind)), ['l']);
 		assert.throws(() => clauses.parseArrayFilters([{ L: 1 }]), { code: 'InvalidIdentifier' });
+	});
+});
+
+describe('modelClauses(): a filter deferring a part to another model', () => {
+	const account = z.object({ name: z.string(), quotas: z.record(z.string(), z.number()), seats: z.array(z.object({ level: z.number() })) });
+	const ticket = z.object({ account: z.string(), status: z.string() });
+	const raw = { 'account.name': { $regex: '^a' }, 'account.quotas.0': 1, 'account.seats.0.level': { $gte: 2 }, 'status': 'open' };
+
+	it('reads the deferred part, split off, as the other model reads it whole', () => {
+		const filter = modelClauses(ticket).parseFilter(raw, { defer: { match: modelClauses(ticket).pathMatcher(['account'], { relation: 'within' }) } });
+		const { deferred, rest } = split(filter, clause => clause.kind === 'deferred');
+		const [part] = deferred;
+
+		assert.deepEqual(serialize(rest), { status: 'open' });
+		assert.equal(part!.prefix.raw, 'account');
+		assert.deepEqual(modelClauses(account).parseFilter(part!.filter), modelClauses(account).parseFilter({ 'name': { $regex: '^a' }, 'quotas.0': 1, 'seats.0.level': { $gte: 2 } }));
+		assert.deepEqual(fieldConditions(modelClauses(account).parseFilter(part!.filter)).map(({ path }) => path.segments.map(({ kind }) => kind)), [['field'], ['field', 'key'], ['field', 'index', 'field']]);
 	});
 });

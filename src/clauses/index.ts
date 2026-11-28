@@ -2,7 +2,7 @@ import type { ObjFilter } from '../filter.js';
 import type { Update } from '../update.js';
 import type { DocumentTree } from './document/nodes.js';
 import type { ExpressionNode } from './expression/nodes.js';
-import type { FilterTree } from './filter/nodes.js';
+import type { FilterClause, FilterTree } from './filter/nodes.js';
 import type { FilterValueOptions } from './filter/transforms.js';
 import type { ProjectionTree } from './projection/nodes.js';
 import type { ValueSite } from './sites.js';
@@ -16,17 +16,21 @@ import { ClauseError } from './errors.js';
 import { parseExpression as parseExpressionNode, variablesInScope } from './expression/parse.js';
 import { serializeExpression } from './expression/serialize.js';
 import { andFilters, orFilters } from './filter/combine.js';
-import { parseFilterTree } from './filter/parse.js';
+import { FilterDefer, FilterScope, parseFilterTree, withoutDeferred } from './filter/parse.js';
 import { assertQueryPlan } from './filter/plan.js';
 import { serializeFilter } from './filter/serialize.js';
 import { mapFilterTree } from './filter/transforms.js';
 import { assertTransformMatch, PathMatch } from './matcher.js';
-import { SegmentResolver } from './path.js';
+import { FieldPath, SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
+import { branded, isBranded, kept } from './shared/brand.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { sourceOf } from './shared/raw.js';
 import { assertDense, assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
+import { withoutFilterOperator } from './structural/filters.js';
+import { projectionOfPaths } from './structural/projections.js';
+import { withoutUpdateOperator } from './structural/updates.js';
 import { parseOperatorUpdate, readArrayFilters } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { storedValues } from './update/queries.js';
@@ -42,6 +46,7 @@ export type * from './expression/nodes.js';
 export { reads } from './expression/reads.js';
 export type { ExpressionReads } from './expression/reads.js';
 export type * from './filter/nodes.js';
+export type { FilterDefer } from './filter/parse.js';
 export { equalityPins, pinnedId } from './filter/pins.js';
 export type { EqualityMode, EqualityPin } from './filter/pins.js';
 export { comparisons, conditionLeaves, fieldConditions, filterReads, opaqueNodes } from './filter/queries.js';
@@ -67,6 +72,13 @@ export type * from './projection/nodes.js';
 export type { BsonEquals } from './same-value.js';
 export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
+export { flatten, replaceClauses, split } from './structural/filters.js';
+export type { ClauseSite, DeferredPart, FieldClause, FilterSplit, SplitOptions } from './structural/filters.js';
+export { mapPaths } from './structural/paths.js';
+export type { PathMap, PathSite } from './structural/paths.js';
+export { mergeProjections, narrowProjection, removeFromProjection } from './structural/projections.js';
+export { moveEntry, removeEntries, setEntry } from './structural/updates.js';
+export type { EntryMatch } from './structural/updates.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
 export { storedValues, writes } from './update/queries.js';
@@ -83,8 +95,12 @@ export interface ExpressionParseOptions extends ParseOptions {
 	outerDepth?: number
 }
 
-/** How a filter is read: `outerDepth`, how many levels sit above it, as a `$lookup` pipeline's `$match` sits. */
+/**
+ * How a filter is read: `outerDepth`, how many levels sit above it, as a `$lookup` pipeline's `$match` sits; `defer`,
+ * the field clauses left for a later parse by another schema, each kept as a `DeferredNode` (see `FilterDefer`).
+ */
 export interface FilterParseOptions extends ParseOptions {
+	defer?: FilterDefer,
 	outerDepth?: number
 }
 
@@ -114,7 +130,7 @@ export interface UpdateParseOptions extends ParseOptions {
 
 /** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
 export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
-	return andFilters(...filters);
+	return kept(andFilters(...filters), ...filters);
 }
 
 /**
@@ -142,6 +158,10 @@ function assertUpsertDepth(update: Extract<UpdateTree, { form: 'operators' }>): 
 
 /** `tree` as the same clause in canonical form: every node rebuilt from its parts, `{ $eq: value }` alone read as `value`. */
 export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
+	return kept(canonicalOf(tree), tree);
+}
+
+function canonicalOf<TTree extends ClauseTree>(tree: TTree): TTree {
 	if ('identifier' in tree) return { filter: canonicalFilter(tree.filter), identifier: tree.identifier } as TTree;
 
 	switch (tree.kind) {
@@ -151,6 +171,45 @@ export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
 		case 'update': return canonicalUpdate(tree) as TTree;
 		default: return canonicalExpression(tree as ExpressionNode) as TTree;
 	}
+}
+
+/** Whether `value` is an array filter a parse made: one of `parseArrayFilters`', or one a parsed update holds. */
+export function isArrayFilterNode(value: unknown): value is ArrayFilterNode {
+	return isBranded(value) && 'identifier' in value;
+}
+
+/**
+ * Whether `value` is a tree this major of mongo-typed made: a parse's, or a transform's of one. Its root carries a
+ * non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`, which two copies of the library
+ * read alike; a tree built by hand, or spread from a parsed one, carries none.
+ */
+export function isClauseTree(value: unknown): value is ClauseTree {
+	return isBranded(value);
+}
+
+/** Whether `value` is a document tree a parse made (see {@link isClauseTree}). */
+export function isDocumentTree(value: unknown): value is DocumentTree {
+	return isBranded(value) && kindOf(value) === 'item';
+}
+
+/** Whether `value` is an expression a parse made: `parseExpression`'s root (see {@link isClauseTree}). */
+export function isExpressionTree(value: unknown): value is ExpressionNode {
+	return isBranded(value) && !('identifier' in value) && !treeKinds.has(kindOf(value));
+}
+
+/** Whether `value` is a filter tree a parse or transform made (see {@link isClauseTree}). */
+export function isFilterTree(value: unknown): value is FilterTree {
+	return isBranded(value) && !('identifier' in value) && kindOf(value) === 'filter';
+}
+
+/** Whether `value` is a projection tree a parse or transform made (see {@link isClauseTree}). */
+export function isProjectionTree(value: unknown): value is ProjectionTree {
+	return isBranded(value) && kindOf(value) === 'projection';
+}
+
+/** Whether `value` is an update tree a parse or transform made (see {@link isClauseTree}). */
+export function isUpdateTree(value: unknown): value is UpdateTree {
+	return isBranded(value) && kindOf(value) === 'update';
 }
 
 /**
@@ -174,9 +233,9 @@ export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(
 	assertTransformMatch(match);
 
 	switch (tree.kind) {
-		case 'filter': return mapFilterTree(tree, match, map, options) as TTree;
-		case 'item': return mapDocumentTree(tree, match, map) as TTree;
-		case 'update': return mapUpdateTree(tree, match, map) as TTree;
+		case 'filter': return kept(mapFilterTree(tree, match, map, options), tree) as TTree;
+		case 'item': return kept(mapDocumentTree(tree, match, map), tree) as TTree;
+		case 'update': return kept(mapUpdateTree(tree, match, map), tree) as TTree;
 	}
 }
 
@@ -200,9 +259,8 @@ export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | U
 
 /** `filters` as one that matches what any matches, refusing a fold mongod would refuse or might; see `orFilters`. */
 export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
-	return orFilters(...filters);
+	return kept(orFilters(...filters), ...filters);
 }
-
 /**
  * `raw` read as an update's `arrayFilters` on their own, with every refusal that needs no statement: a list of
  * objects without holes (`null` passed over, as mongod does), each nesting within an array filter's depth, each with one
@@ -218,14 +276,12 @@ export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
 	assertDense(raw, 'arrayFilters');
 	for (const [index, filter] of raw.entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
-	return readArrayFilters(raw);
+	return readArrayFilters(raw).map(entry => ('kind' in entry ? entry : branded(entry)));
 }
-
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
 export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
-	return parseDocumentTree(raw, options) as DocumentTree<TSchema>;
+	return branded(parseDocumentTree(raw, options) as DocumentTree<TSchema>);
 }
-
 /**
  * `raw` read as an aggregation expression. Alone, a parse can't know what it sits in: it counts it one level down, below
  * the field it computes, as in `$project` or `$set`. `outerDepth` says how many levels sit above it, where it is
@@ -234,43 +290,42 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
 export function parseExpression(raw: unknown, options: ExpressionParseOptions = {}): ExpressionNode {
 	assertDepth(raw, '', 'expression', options.outerDepth);
 
-	return parseExpressionNode(raw, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) });
+	return branded(parseExpressionNode(raw, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) }));
 }
-
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
-	assertDepth(raw, '', 'filter', options.outerDepth);
+	const scope: FilterScope = { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) };
 
-	const tree = parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
+	// A deferred value's depth is the later parse's to judge.
+	assertDepth(withoutDeferred(raw, scope), '', 'filter', options.outerDepth);
+
+	const tree = parseFilterTree(raw, scope) as FilterTree<TSchema>;
 
 	assertQueryPlan(tree);
 
-	return tree;
+	return branded(tree);
 }
-
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ProjectionParseOptions = {}): ProjectionTree {
 	assertDepth(raw, '', 'projection');
 
-	return parseProjectionTree(raw, options);
+	return branded(parseProjectionTree(raw, options));
 }
-
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
 	assertDepth(raw, '', 'update');
 	assertDense(options.arrayFilters ?? [], 'arrayFilters');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
-	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
+	if (Array.isArray(raw)) return branded(parsePipelineUpdate(raw, options) as UpdateTree<TSchema>);
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);
 
 	const tree = parseOperatorUpdate(raw, options);
 
 	if (options.upsert) assertUpsertDepth(tree);
 
-	return tree as UpdateTree<TSchema>;
+	return branded(tree as UpdateTree<TSchema>);
 }
-
 /** `tree` as the clause it stands for: exactly as given where untouched, built from its parts where a transform changed it. */
 export function serialize<TSchema extends object>(tree: FilterTree<TSchema>): ObjFilter<TSchema>;
 export function serialize<TSchema extends object>(tree: UpdateTree<TSchema>): readonly object[] | Update<TSchema>;
@@ -289,10 +344,50 @@ export function serialize(tree: ClauseTree): unknown {
 		default: return serializeExpression(tree as ExpressionNode);
 	}
 }
+
 /**
  * An update's `arrayFilters` written back as a list, each entry as given where untouched: a filter by `serialize`, a
  * skipped `null` or `undefined` as it was, in its place.
  */
 export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
 	return entries.map(entry => ('kind' in entry ? entry.value : serialize(entry)));
+}
+
+const treeKinds = new Set<unknown>(['filter', 'item', 'projection', 'update']);
+
+/** `raw` read as a filter: {@link parseFilter}, named as a builder beside the transforms. */
+export function filterOf<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
+	return parseFilter(raw, options);
+}
+
+function kindOf(value: object): unknown {
+	return (value as { kind?: unknown }).kind;
+}
+
+/**
+ * A projection keeping each of `paths` (one covering another keeps the outer), `_id` shown; or `raw` read as one
+ * ({@link parseProjection}). A find's, or with `grammar: 'aggregation'` a `$project` stage's.
+ */
+export function projectionOf(paths: readonly (FieldPath | string)[] | Record<string, unknown>, options: ProjectionParseOptions = {}): ProjectionTree {
+	return Array.isArray(paths) ? projectionOfPaths(paths as readonly (FieldPath | string)[], options) : parseProjection(paths, options);
+}
+
+/** `raw` read as an update: {@link parseUpdate}, named as a builder beside the transforms. */
+export function updateOf<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
+	return parseUpdate(raw, options);
+}
+
+/**
+ * `tree` without an operator's clauses, or those a predicate claims:
+ * - a filter's top-level operator (`$comment`, `$text`, `$where`, `$jsonSchema`, `$sampleRate`, `$expr`), through
+ *   logical arms and element filters, an arm left empty as `replaceClauses` leaves one; a predicate is given each clause;
+ * - an update's operator (`$set`, `$unset`, …), or a pipeline's stage (`$set`, `$unset`, …); a predicate is given the
+ *   name. An array filter no path names any longer is dropped (mongod refuses an unused one).
+ */
+export function withoutOperator<TFilter extends FilterTree>(tree: TFilter, op: ((clause: FilterClause) => boolean) | string): TFilter;
+export function withoutOperator<TUpdate extends UpdateTree>(tree: TUpdate, op: ((op: string) => boolean) | string): TUpdate;
+export function withoutOperator(tree: FilterTree | UpdateTree, op: ((value: never) => boolean) | string): FilterTree | UpdateTree {
+	return tree.kind === 'filter'
+		? withoutFilterOperator(tree, op as (clause: FilterClause) => boolean)
+		: withoutUpdateOperator(tree, op as (op: string) => boolean);
 }

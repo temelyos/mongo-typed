@@ -6,14 +6,17 @@ import { sourceOf } from '../shared/raw.js';
 
 function clauseKey(clause: FilterClause): string {
 	switch (clause.kind) {
+		case 'deferred':
+		case 'field':
+			return clause.path.raw;
 		case 'expr': return '$expr';
-		case 'field': return clause.path.raw;
 		default: return clause.op;
 	}
 }
 
 function serializeClause(clause: FilterClause): unknown {
 	switch (clause.kind) {
+		case 'deferred': return clause.value;
 		case 'expr': return serializeExpression(clause.expression);
 		case 'field': return serializeCondition(clause.condition);
 		case 'logical': return sourceOf(clause) ?? clause.arms.map(serializeFilter);

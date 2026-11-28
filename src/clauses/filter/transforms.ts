@@ -37,6 +37,8 @@ function mapAllItem(item: AllItemNode, path: FieldPath, match: PathMatch, take: 
 
 function mapClause(clause: FilterClause, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context, base?: FieldPath): FilterClause {
 	switch (clause.kind) {
+		// A deferred clause is a later parse's to read.
+		case 'deferred': return clause;
 		case 'expr': {
 			if (!options.expr) return clause;
 

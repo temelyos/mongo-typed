@@ -1,0 +1,212 @@
+/**
+ * The structural transforms' guarantees, fuzzed: each output parses (closure); a transform that changes nothing
+ * returns the tree given (identity); what it leaves alone serialises as given, and its input is never written to
+ * (exactness); and its output keeps the brand. What `split` and the projection algebra mean is checked against mongod
+ * in test/mongod/structural.spec.ts.
+ */
+import fc from 'fast-check';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import type { FilterTree, ProjectionTree, UpdateTree } from '../index.js';
+
+import { arbFilter, arbProjection, arbUpdate, cloneClause, isSameClause } from '../../testing/index.js';
+import { flatten, isClauseError, isClauseTree, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
+
+const NUM_RUNS = 300;
+
+type Tree = FilterTree | ProjectionTree | UpdateTree;
+
+/** `run()`, or `undefined` where it refuses (with a ClauseError, never anything else). */
+function accepted<T>(run: () => T): T | undefined {
+	try {
+		return run();
+	} catch (error) {
+		if (!isClauseError(error)) throw error;
+		return undefined;
+	}
+}
+
+/** Asserts `output` parses as its grammar does, carries the brand, and that `input` still serialises as `raw`. */
+function assertClosed(output: Tree, input: Tree, raw: unknown, extra?: unknown): void {
+	assert.ok(isClauseTree(output), 'keeps the brand');
+	assert.ok(isSameClause(serialize(input), raw), 'leaves its input as given');
+
+	switch (output.kind) {
+		case 'filter':
+			parseFilter(serialize(output));
+			break;
+		case 'projection':
+			parseProjection(serialize(output), { grammar: output.grammar });
+			break;
+		case 'update':
+			parseUpdate(serialize(output), { arrayFilters: extra as unknown[] });
+			break;
+	}
+}
+
+/** Each key `tree` and `output` share at the top whose clause `output` kept as it was: it serialises as given. */
+function assertKeptExact(output: FilterTree, input: FilterTree, raw: Record<string, unknown>): void {
+	const written = serialize(output) as Record<string, unknown>;
+
+	for (const clause of output.clauses) {
+		if (!input.clauses.includes(clause)) continue;
+
+		const key = clause.kind === 'field' || clause.kind === 'deferred' ? clause.path.raw : clause.kind === 'expr' ? '$expr' : clause.op;
+
+		assert.ok(isSameClause(written[key], raw[key]), `'${key}' serialises as given`);
+	}
+}
+
+/** A stable choice of half the strings it is given. */
+function isPicked(text: string, seed: number): boolean {
+	let hash = seed;
+
+	for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+
+	return (hash & 1) === 1;
+}
+
+const filters = arbFilter().filter(raw => accepted(() => parseFilter(raw)) !== undefined);
+
+describe('structural transforms of a filter', () => {
+	it('split: closed, exact, and the same tree when nothing is claimed', () => {
+		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+			const tree = parseFilter(raw);
+			const none = split(tree, () => false);
+
+			assert.equal(none.rest, tree);
+			assert.equal(none.matched.clauses.length, 0);
+
+			const parts = accepted(() => split(tree, clause => isPicked(JSON.stringify(serialize({ clauses: [clause], kind: 'filter' })), seed)));
+
+			if (!parts) return;
+			assertClosed(parts.matched, tree, raw);
+			assertClosed(parts.rest, tree, raw);
+			assertKeptExact(parts.rest, tree, raw);
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('flatten: closed, and the same tree when there is nothing to fold', () => {
+		fc.assert(fc.property(filters, (raw) => {
+			const tree = parseFilter(raw);
+			const flat = accepted(() => flatten(tree));
+
+			if (!flat) return;
+			assertClosed(flat, tree, raw);
+			assertKeptExact(flat, tree, raw);
+			assert.equal(flatten(flat), flat, 'a flat filter is its own flattening');
+			if (!tree.clauses.some(clause => clause.kind === 'logical')) assert.equal(flat, tree);
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('replaceClauses: closed, exact, and the same tree when each clause is kept', () => {
+		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+			const tree = parseFilter(raw);
+
+			assert.equal(replaceClauses(tree, () => true, () => undefined), tree);
+			assert.equal(replaceClauses(tree, () => true, clause => clause), tree);
+
+			const dropped = accepted(() => replaceClauses(tree, path => isPicked(path.raw, seed), () => null));
+
+			if (!dropped) return;
+			assertClosed(dropped, tree, raw);
+			assertKeptExact(dropped, tree, raw);
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('mapPaths: closed, exact, and the same tree when no path moves', () => {
+		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+			const tree = parseFilter(raw);
+
+			assert.equal(mapPaths(tree, () => undefined), tree);
+			assert.equal(mapPaths(tree, path => path.raw), tree);
+
+			const moved = accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)));
+
+			if (!moved) return;
+			assertClosed(moved, tree, raw);
+			assertKeptExact(moved, tree, raw);
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('withoutOperator: closed, and the same tree when the filter has none', () => {
+		fc.assert(fc.property(filters, fc.constantFrom('$comment', '$where', '$expr', '$jsonSchema', '$text', '$sampleRate'), (raw, op) => {
+			const tree = parseFilter(raw);
+			const without = accepted(() => withoutOperator(tree, op));
+
+			if (!without) return;
+			if (!JSON.stringify(serialize(tree)).includes(`"${op}"`)) assert.equal(without, tree);
+			assertClosed(without, tree, raw);
+			assert.ok(!JSON.stringify(serialize(without)).includes(`"${op}":`) || op === '$expr', `no ${op} is left`);
+		}), { numRuns: NUM_RUNS });
+	});
+});
+
+const updates = arbUpdate().filter(({ arrayFilters, update }) => accepted(() => parseUpdate(update, { arrayFilters })) !== undefined && !Array.isArray(update));
+
+describe('structural transforms of an update', () => {
+	it('removeEntries, setEntry, moveEntry, withoutOperator and mapPaths: closed, exact, the same tree on a no-op', () => {
+		fc.assert(fc.property(updates, fc.integer(), ({ arrayFilters, update }, seed) => {
+			const tree = parseUpdate(update, { arrayFilters }) as Extract<UpdateTree, { form: 'operators' }>;
+			const filtersOf = (output: UpdateTree) => (output.form === 'operators' ? serializeArrayFilters(output.arrayFilters) : []);
+
+			assert.equal(removeEntries(tree, () => false), tree);
+			assert.equal(withoutOperator(tree, '$notThere'), tree);
+			assert.equal(mapPaths(tree, () => undefined), tree);
+
+			const outputs = [
+				accepted(() => removeEntries(tree, pathMatcher(tree.clauses.flatMap(({ entries }) => entries.map(({ path }) => path)).filter(path => isPicked(path.raw, seed))))),
+				accepted(() => setEntry(tree, '$set', 'zz_added', seed)),
+				accepted(() => withoutOperator(tree, tree.clauses[0]?.op ?? '$set')),
+				accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)))
+			];
+			const first = tree.clauses[0]?.entries[0];
+
+			if (first && tree.clauses[0]!.op === '$set') outputs.push(accepted(() => moveEntry(tree, { op: '$set', path: first.path }, '$setOnInsert')));
+
+			for (const output of outputs) {
+				if (output) assertClosed(output, tree, update, filtersOf(output));
+			}
+		}), { numRuns: NUM_RUNS });
+	});
+});
+
+const projections = arbProjection().filter(raw => accepted(() => parseProjection(raw)) !== undefined);
+
+describe('the projection algebra', () => {
+	it('merge, narrow and remove: closed, and the same tree on a no-op', () => {
+		fc.assert(fc.property(projections, projections, fc.integer(), (rawA, rawB, seed) => {
+			const a = parseProjection(rawA);
+			const b = parseProjection(rawB);
+			const merged = accepted(() => mergeProjections(a, a));
+			const narrowed = accepted(() => narrowProjection(a, a));
+
+			if (merged) assert.equal(merged, a, 'merged with itself, the same tree');
+			if (narrowed) assert.equal(narrowed, a, 'narrowed by itself, the same tree');
+			if (accepted(() => removeFromProjection(a, [])) !== undefined) assert.equal(removeFromProjection(a, []), a);
+
+			const outputs: (ProjectionTree | undefined)[] = [
+				accepted(() => mergeProjections(a, b)),
+				accepted(() => narrowProjection(a, b)),
+				accepted(() => removeFromProjection(a, Object.keys(rawB).filter(key => isPicked(key, seed))))
+			];
+
+			for (const output of outputs) {
+				if (output) assertClosed(output, a, rawA);
+			}
+
+			assert.ok(isSameClause(serialize(b), rawB), 'leaves its other input as given');
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('leaves the clause trees it is given as they were', () => {
+		fc.assert(fc.property(projections, projections, (rawA, rawB) => {
+			const before = cloneClause([rawA, rawB]);
+
+			accepted(() => mergeProjections(parseProjection(rawA), parseProjection(rawB)));
+			accepted(() => narrowProjection(parseProjection(rawA), parseProjection(rawB)));
+			assert.ok(isSameClause([rawA, rawB], before));
+		}), { numRuns: 100 });
+	});
+});

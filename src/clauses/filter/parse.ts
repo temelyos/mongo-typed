@@ -1,19 +1,35 @@
-import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
+import type { AllItemNode, ConditionNode, DeferredNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
+import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
-import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
+import { bsonType, defineField, isPlainObject, joinPath, ownEntries, Plain } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
+import { MAX_DEPTH } from '../shared/walk.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
+
+/**
+ * Which field clauses a filter's parse leaves for a later one, by another schema: each whose path lies strictly below
+ * a path `match` matches (`customer.name` below `customer`; `customer` itself is read as ever). Only where every row
+ * must satisfy the clause: at the filter's top and in the arms of its `$and`s (`through: 'and'`, the default, where
+ * `split` reaches), or at its top alone (`through: 'top'`). Never inside `$or`, `$nor`, `$not` or `$elemMatch`.
+ */
+export interface FilterDefer {
+	/** The prefixes: `pathMatcher(prefixes, { relation: 'within' })` fits, or a test of a path. */
+	readonly match: PathMatch,
+	readonly through?: 'and' | 'top'
+}
 
 /** How a filter is read: by a schema's resolver, below an element's path (`$elemMatch`, `$pull`), in a grammar. */
 export interface FilterScope {
 	/** The dotted path the filter sits at, for errors. */
 	at: string,
+	/** The field clauses left for a later parse, where this scope still defers. */
+	defer?: FilterDefer | undefined,
 	grammar: Extract<PathGrammar, 'arrayFilter' | 'filter'>,
 	/** The segments of the array path an element filter is read below, positional ones left out. */
 	prefix: readonly string[],
@@ -30,6 +46,11 @@ const logical = new Set(['$and', '$nor', '$or']);
 const MAX_FILTER_PATH = 180;
 
 const NEAR_REFUSAL = '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.';
+
+/** The deferral an arm of `op` reads by: its filter's own in an `$and` it reaches through, none in another. */
+function armDefer(op: string, scope: FilterScope): FilterDefer | undefined {
+	return op === '$and' && scope.defer?.through !== 'top' ? scope.defer : undefined;
+}
 
 /**
  * Refuses `op` where mongod refuses it for the scope it sits in: `$near` in an array filter or a `$pull`, `$text` and
@@ -55,11 +76,42 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 	return { filter: parsedFrom({ clauses, kind: 'filter' }, value), kind: 'filter' };
 }
 
+/**
+ * The clause `key` holds left for a later parse, where a path strictly above it is one `scope` defers below: its key
+ * checked as a path alone (unsafe and `$`-prefixed segments, its length), read without the schema, which isn't its;
+ * `value` kept as given.
+ */
+function deferredClause(key: string, value: unknown, at: string, scope: FilterScope): DeferredNode | undefined {
+	const parts = key.split('.');
+
+	for (let length = 1; length < parts.length; length++) {
+		const prefix = keyPath(parts.slice(0, length).join('.'), at, scope);
+
+		if (!matches(scope.defer!.match, prefix)) continue;
+
+		const path = keyPath(key, at, { ...scope, resolve: undefined });
+
+		if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+
+		return { kind: 'deferred', path, prefix, value };
+	}
+
+	return undefined;
+}
+
 /** The scope a filter on the elements of the array at `path` is read in. */
 export function elementScope(scope: FilterScope, at: string, path: FieldPath): FilterScope {
 	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
 
-	return { ...scope, at, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
+	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
+}
+
+function isDeferred(key: string, scope: FilterScope): boolean {
+	try {
+		return deferredClause(key, undefined, '', scope) !== undefined;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -102,7 +154,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 			arms: value.map((arm, index) => {
 				if (!isPlainObject(arm)) throw new ClauseError('InvalidOperand', joinPath(at, String(index)), `${key} argument's entries must be objects`);
 
-				return parseFilterTree(arm, { ...scope, at: joinPath(at, String(index)) });
+				return parseFilterTree(arm, { ...scope, at: joinPath(at, String(index)), defer: armDefer(key, scope) });
 			}),
 			kind: 'logical',
 			op: key as '$and' | '$nor' | '$or' }, value
@@ -125,6 +177,10 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 		return { kind: 'operator', op: key as Extract<FilterClause, { kind: 'operator' }>['op'], value };
 	}
+
+	const deferred = scope.defer && deferredClause(key, value, at, scope);
+
+	if (deferred) return deferred;
 
 	const path = keyPath(key, at, scope);
 
@@ -228,4 +284,33 @@ function parseOperators(value: Record<string, unknown>, at: string, scope: Filte
 	assertConditionShape(entries, at, path.raw);
 
 	return parsedFrom({ kind: 'operators', ops: entries.map(([op, operand]) => parseOperator(op, operand, joinPath(at, op), scope, path)) }, value);
+}
+
+/**
+ * `raw` with each value its parse would defer set aside (as `null`), so a depth check leaves those to the later parse.
+ * Read as deep as a filter may nest; a key the parse would refuse is kept, for the parse to refuse.
+ */
+export function withoutDeferred(raw: unknown, scope: FilterScope, depth = 1): unknown {
+	if (!isPlainObject(raw) || !scope.defer || depth > MAX_DEPTH.filter) return raw;
+
+	let copy: Plain | undefined;
+
+	for (const [key, value] of ownEntries(raw)) {
+		let next = value;
+
+		if (key === '$and' && Array.isArray(value) && armDefer(key, scope)) {
+			const arms = value.map(arm => withoutDeferred(arm, scope, depth + 2));
+
+			if (arms.some((arm, index) => arm !== value[index])) next = arms;
+		} else if (!key.startsWith('$') && isDeferred(key, scope)) {
+			next = null;
+		}
+
+		if (next !== value) {
+			copy ??= { ...raw };
+			defineField(copy, key, next);
+		}
+	}
+
+	return copy ?? raw;
 }

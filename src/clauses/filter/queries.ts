@@ -44,7 +44,7 @@ export interface FieldCondition {
 
 /** Every stored path a match can depend on. */
 export interface FilterReads {
-	/** The clauses that read the row in ways no path names (`$where`, `$text`, `$jsonSchema`). */
+	/** The clauses that read the row in ways no path names (`$where`, `$text`, `$jsonSchema`), and deferred ones, at their paths. */
 	opaque: FilterClause[],
 	/** Each path a match reads; an empty one (`raw: ''`) for the whole row. */
 	paths: FieldPath[],
@@ -217,19 +217,27 @@ export function filterReads(filter: FilterTree): FilterReads {
 		} else if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') {
 			found.opaque.push(clause);
 			add(rowPath);
+		} else if (clause.kind === 'deferred') {
+			// Unread, it may read anything at or below its path.
+			found.opaque.push(clause);
+			add(joinFieldPaths(base, clause.path));
 		}
 	});
 
 	return found;
 }
 
-/** The clauses no path names what they read of: `$where`, `$text`, `$jsonSchema`, and an `$expr` whose reads can't be known. */
+/**
+ * The clauses no path names what they read of: `$where`, `$text`, `$jsonSchema`, an `$expr` whose reads can't be
+ * known, and a deferred clause, which reads at or below its path what a later parse will tell.
+ */
 export function opaqueNodes(filter: FilterTree): FilterClause[] {
 	const found: FilterClause[] = [];
 
 	walkClauses(filter, 'all', RootContext, undefined, (clause) => {
 		if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') found.push(clause);
 		if (clause.kind === 'expr' && reads(clause.expression).uncheckable) found.push(clause);
+		if (clause.kind === 'deferred') found.push(clause);
 	});
 
 	return found;

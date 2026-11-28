@@ -16,6 +16,7 @@ function canonicalArg(arg: ArgNode<any>): ArgNode<any> {
 
 function canonicalClause(clause: FilterClause): FilterClause {
 	switch (clause.kind) {
+		case 'deferred': return clause;
 		case 'expr': return { expression: canonicalExpression(clause.expression), kind: 'expr' };
 		case 'field': return { condition: canonicalCondition(clause.condition), kind: 'field', path: clause.path };
 		case 'logical': return { arms: clause.arms.map(canonicalFilter), kind: 'logical', op: clause.op };

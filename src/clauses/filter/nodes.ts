@@ -12,6 +12,9 @@ export type ConditionNode =
 	| { readonly kind: 'equals', readonly value: unknown }
 	| { readonly kind: 'operators', readonly ops: readonly FilterOperatorNode[] };
 
+/** A field clause left for a later parse: see `FilterParseOptions.defer`. */
+export type DeferredNode = Extract<FilterClause, { kind: 'deferred' }>;
+
 /** What `$elemMatch` and `$pull` match an element by: a filter on its fields, or a condition on the element itself. */
 export type ElementMatchNode =
 	| { readonly condition: ConditionNode, readonly kind: 'condition' }
@@ -21,7 +24,12 @@ export type ElementMatchNode =
 export type FilterClause =
 	| { readonly arms: readonly FilterTree[], readonly kind: 'logical', readonly op: '$and' | '$nor' | '$or' }
 	| { readonly condition: ConditionNode, readonly kind: 'field', readonly path: FieldPath }
+	/**
+	 * A field clause the parse was told to leave for a later one (`FilterParseOptions.defer`): its path, below `prefix`,
+	 * checked as a key alone, read without a schema; its value as given, unread.
+	 */
 	| { readonly expression: ExpressionNode, readonly kind: 'expr' }
+	| { readonly kind: 'deferred', readonly path: FieldPath, readonly prefix: FieldPath, readonly value: unknown }
 	/** `$comment`, `$jsonSchema`, `$sampleRate`, `$text`, `$where`: kept as given. */
 	| { readonly kind: 'operator', readonly op: '$comment' | '$jsonSchema' | '$sampleRate' | '$text' | '$where', readonly value: unknown };
 

@@ -1,23 +1,25 @@
 import { z } from 'zod';
 
+import type { FilterTree } from '../clauses/filter/nodes.js';
 import type { DotNotation } from '../dot-notation.js';
 import type { ObjFilter } from '../filter.js';
 
-import { filterPaths, mapFilterValues } from '../filter-values.js';
+import { isClauseError } from '../clauses/errors.js';
+import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/index.js';
+import { modelClauses } from './clauses.js';
+import { children, fieldsAt, unwrap } from './schema-paths.js';
 
 type Direction = 'decode' | 'encode';
 type EncodedFilter<TModel extends z.ZodType<object>> = ObjFilter<z.input<TModel> extends object ? z.input<TModel> : never>;
 
-type Issues = z.core.ParsePayload['issues'];
-
-export interface ObjFilterOptions<TModel extends z.ZodType<object>> {
+export interface FilterCodecOptions<TModel extends z.ZodType<object>> {
 	/**
 	 * Paths a decoded filter may not reference: at the path, below it, through `$elemMatch`, or
 	 * inside a parent compared whole. A parent with no field value (`$exists`, `$size`) stays allowed.
 	 * Operators that name fields where they can't be checked (`$expr`, `$where`, `$function`,
 	 * `$accumulator`, `$jsonSchema`) are refused whenever this is set, trusted or not.
 	 */
-	forbiddenFields?: readonly DotNotation<z.output<TModel> & object>[],
+	forbidden?: readonly DotNotation<z.output<TModel> & object>[],
 	/**
 	 * The filter comes from outside, e.g. a request. Decoding then refuses operators that run code or
 	 * pipelines, anything but plain data (`Date` and `RegExp` aside), and any object reached twice,
@@ -27,10 +29,12 @@ export interface ObjFilterOptions<TModel extends z.ZodType<object>> {
 }
 
 /** A filter on `TModel`: decoded, its values are the model's output (`Date`); encoded, its input (an ISO string). */
-export type ObjFilterSchema<TModel extends z.ZodType<object>> = z.ZodCodec<
+export type FilterCodecSchema<TModel extends z.ZodType<object>> = z.ZodCodec<
 	z.ZodType<EncodedFilter<TModel>, EncodedFilter<TModel>>,
 	z.ZodType<ObjFilter<z.output<TModel>>, ObjFilter<z.output<TModel>>>
 >;
+
+type Issues = z.core.ParsePayload['issues'];
 
 const isoDateTime = z.iso.datetime({ offset: true });
 
@@ -46,8 +50,18 @@ const codeOperators: ReadonlySet<string> = new Set([
 	'$where'
 ]);
 
-/** Operators that name fields inside code, expressions or schemas, where forbiddenFields can't see them. */
+/** Operators that name fields inside code, expressions or schemas, where `forbidden` can't see them. */
 const opaqueOperators: ReadonlySet<string> = new Set(['$accumulator', '$expr', '$function', '$jsonSchema', '$where']);
+
+/** How many arrays deep {@link convertValue} follows a single element; see there. */
+const MAX_ARRAY_DEPTH = 32;
+const numericSegment = /(?:^|\.)\d+(?:\.|$)/;
+
+/** The schema types whose plain-object values {@link convertValue} converts key by key. */
+const documentTypes: ReadonlySet<string> = new Set(['intersection', 'object', 'record', 'union']);
+
+/** {@link keepsScalars}' results, per schema. */
+const scalarsCache = new WeakMap<z.ZodType, boolean>();
 
 /** Whether `field` takes `value` as it stands on `direction`'s target side; an array field also takes one element. */
 function accepts(field: z.ZodType, value: unknown, direction: Direction): boolean {
@@ -58,44 +72,6 @@ function accepts(field: z.ZodType, value: unknown, direction: Direction): boolea
 	if (def.type === 'pipe' && 'reverseTransform' in def) return (direction === 'decode' ? def.out : def.in as z.ZodType).safeParse(value).success;
 
 	return field.safeParse(value).success;
-}
-
-/**
- * Stores what a key or path of a filter resolved to in one of the caches below, if it is the model's own:
- * it resolves, holds no numeric segment and is at most {@link CACHE_KEY_LENGTH} long, and the cache holds
- * fewer than {@link CACHE_LIMIT}. Keys come from the filter, which may be untrusted; anything else is
- * resolved afresh each time.
- *
- * A numeric segment is an array or tuple position (`tags.0`, `tags.1`, ...), which a filter may name
- * without end, or a numeric object key; a tuple's or an object's schema depends on the number, so it is
- * neither cached nor rewritten to share an entry.
- */
-function remember(cache: Map<string, z.ZodType[]>, key: string, found: z.ZodType[]): void {
-	if (found.length > 0 && cache.size < CACHE_LIMIT && key.length <= CACHE_KEY_LENGTH && !numericSegment.test(key)) cache.set(key, found);
-}
-
-const CACHE_LIMIT = 1000;
-
-/** How many arrays deep {@link convertValue} follows a single element; see there. */
-const MAX_ARRAY_DEPTH = 32;
-const CACHE_KEY_LENGTH = 256;
-const numericSegment = /(?:^|\.)\d+(?:\.|$)/;
-
-/** {@link children}' results, per schema and key: a model's schemas don't change, and filters name the same paths again and again. */
-const childrenCache = new WeakMap<z.ZodType, Map<string, z.ZodType[]>>();
-
-/** Every schema `key` may name below `schema`, unwrapped: one per union or intersection option that declares it. */
-function children(schema: z.ZodType, key: string): z.ZodType[] {
-	let byKey = childrenCache.get(schema);
-	if (!byKey) childrenCache.set(schema, byKey = new Map());
-
-	let found = byKey.get(key);
-	if (!found) {
-		const all = declared(schema, key).map(unwrap);
-		found = all.length > 1 ? [...new Set(all)] : all;
-		remember(byKey, key, found);
-	}
-	return found;
 }
 
 function convert(field: z.ZodType, value: unknown, direction: Direction): { error?: string, value?: unknown } {
@@ -135,13 +111,12 @@ function convertByAny(fields: z.ZodType[], value: unknown, path: string[], issue
 	return convertValue(fields[0]!, value, path, issues, direction);
 }
 
-/** `filter` with each value converted; `visit` sees each value first, with its path, as it stands. */
-function convertFilter(model: z.ZodType, filter: ObjFilter<object>, issues: Issues, direction: Direction, visit?: (path: string, value: unknown) => void): ObjFilter<object> {
-	return mapFilterValues(filter, ({ path, value }) => {
-		visit?.(path, value);
-		const fields = fieldsAt(model, path);
-		return keepsAsIs(fields, value) ? value : convertByAny(fields, value, path.split('.'), issues, direction);
-	});
+/** `filter` with each value converted by its field's schema. */
+function convertFilter(model: z.ZodType, filter: FilterTree, issues: Issues, direction: Direction): ObjFilter<object> {
+	return serialize(mapValues(filter as FilterTree<object>, () => true, ({ path, value }) => {
+		const fields = fieldsAt(model, path.raw);
+		return keepsAsIs(fields, value) ? value : convertByAny(fields, value, path.raw.split('.'), issues, direction);
+	}));
 }
 
 /**
@@ -171,53 +146,27 @@ function convertValue(field: z.ZodType, value: unknown, path: string[], issues: 
 	return result.error ? value : result.value;
 }
 
-/** The schemas `schema` declares for `key`, still wrapped; see `children`. */
-function declared(schema: z.ZodType, key: string): z.ZodType[] {
-	const def = unwrap(schema).def as z.core.$ZodTypeDef & Record<string, any>;
-	const isIndex = /^\d+$/.test(key);
-
-	switch (def.type) {
-		case 'array': return isIndex ? [def.element as z.ZodType] : declared(def.element as z.ZodType, key);
-		case 'intersection': return [...declared(def.left as z.ZodType, key), ...declared(def.right as z.ZodType, key)];
-		case 'object': {
-			const shape = def.shape as Record<string, z.ZodType>;
-			const catchall = def.catchall as undefined | z.ZodType;
-			if (Object.hasOwn(shape, key)) return [shape[key]!];
-			return catchall && catchall.def.type !== 'never' ? [catchall] : [];
-		}
-		case 'pipe': return 'reverseTransform' in def ? [] : declared(def.in as z.ZodType, key);
-		case 'record': return [def.valueType as z.ZodType];
-		case 'tuple': {
-			const item = isIndex ? (def.items as z.ZodType[])[Number(key)] ?? (def.rest as null | z.ZodType) : null;
-			return item ? [item] : [];
-		}
-		case 'union': return (def.options as z.ZodType[]).flatMap(option => declared(option, key));
-		default: return [];
-	}
-}
-
-/** {@link fieldsAt}' results, per model and path, as {@link remember} keeps them. */
-const fieldsCache = new WeakMap<z.ZodType, Map<string, z.ZodType[]>>();
-
 /**
  * `filter` decoded, with an issue for each path it references at or below a forbidden one, the keys of a
- * value compared whole included. One walk both converts the values and looks inside them; the issues come
- * in the same order as if each were its own walk: the forbidden paths first, then the conversions'.
+ * value compared whole included. The issues come in the order of the paths: the forbidden ones first,
+ * then the conversions'.
  */
-function decodeGuarded(model: z.ZodType, filter: ObjFilter<object>, forbidden: readonly string[], issues: Issues): ObjFilter<object> {
+function decodeGuarded(model: z.ZodType, filter: FilterTree, forbidden: readonly string[], issues: Issues): ObjFilter<object> {
 	const isForbidden = (path: string) => {
 		const field = withoutIndexes(path);
 		return forbidden.some(entry => field === entry || field.startsWith(`${entry}.`));
 	};
-	const found = new Set(filterPaths(filter).filter(isForbidden));
-	const conversions: Issues = [];
+	const found = new Set(fieldConditions(filter).map(({ path }) => path.raw).filter(isForbidden));
 
-	const decoded = convertFilter(model, filter, conversions, 'decode', (path, value) => {
-		if (value === null || typeof value !== 'object') return;
-		for (const nested of valuePaths(value, path)) {
+	for (const { path, value } of comparisons(filter)) {
+		if (value === null || typeof value !== 'object') continue;
+		for (const nested of valuePaths(value, path.raw)) {
 			if (isForbidden(nested)) found.add(nested);
 		}
-	});
+	}
+
+	const conversions: Issues = [];
+	const decoded = convertFilter(model, filter, conversions, 'decode');
 
 	for (const path of found) {
 		issues.push({ code: 'custom', input: filter, message: 'Filter references a forbidden field.', path: path.split('.') });
@@ -226,24 +175,57 @@ function decodeGuarded(model: z.ZodType, filter: ObjFilter<object>, forbidden: r
 	return decoded;
 }
 
-/** The schemas a dotted filter path may reach, unwrapped; more than one through a union or intersection. */
-function fieldsAt(model: z.ZodType, path: string): z.ZodType[] {
-	let byPath = fieldsCache.get(model);
-	if (!byPath) fieldsCache.set(model, byPath = new Map());
-
-	let schemas = byPath.get(path);
-	if (!schemas) {
-		schemas = [model];
-		for (const key of path.split('.')) {
-			schemas = schemas.length === 1 ? children(schemas[0]!, key) : [...new Set(schemas.flatMap(schema => children(schema, key)))];
+/**
+ * A Mongo filter on `model` as a Zod codec. Decoding parses the filter by the model ({@link modelClauses}), refusing
+ * what the parse refuses (a mixed operator object, an unsafe or `$`-prefixed segment, an unknown operator, ...), then
+ * turns each value that arrived as JSON back into what its field holds, by the field's own codec, or an ISO string
+ * into a `Date` for a `z.date()` field; `z.encode` goes the other way. Fields without either, nulls, paths the model
+ * doesn't declare and operators that don't take a field value pass through unchanged.
+ */
+export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, options: FilterCodecOptions<TModel> = {}): FilterCodecSchema<TModel> {
+	// A record, not a loose object: that would copy any object's own keys, and read a Map as `{}`, the filter
+	// that matches everything.
+	const shape = z.record(z.string(), z.unknown());
+	const forbidden = (options.forbidden ?? []).map(withoutIndexes);
+	const clauses = modelClauses(model);
+	const parse = (filter: Record<string, unknown>, payload: z.core.ParsePayload): FilterTree | undefined => {
+		try {
+			return clauses.parseFilter(filter);
+		} catch (error) {
+			if (!isClauseError(error)) throw error;
+			payload.issues.push({ code: 'custom', input: filter, message: error.message, path: error.path === '' ? [] : error.path.split('.') });
+			return undefined;
 		}
-		remember(byPath, path, schemas);
-	}
-	return schemas;
-}
+	};
 
-/** The schema types whose plain-object values {@link convertValue} converts key by key. */
-const documentTypes: ReadonlySet<string> = new Set(['intersection', 'object', 'record', 'union']);
+	return z.codec(shape, shape, {
+		decode: (filter, payload) => {
+			if (options.untrusted && !isPlainData(filter)) {
+				payload.issues.push({ code: 'custom', input: filter, message: 'Filter contains a forbidden operator or value.' });
+				return filter;
+			}
+
+			// An untrusted filter was just walked for these (they are all code operators), so only look for a trusted one.
+			if (!options.untrusted && forbidden.length > 0 && hasKey(filter, opaqueOperators)) {
+				payload.issues.push({ code: 'custom', input: filter, message: 'Filter references fields through an operator forbiddenFields cannot check.' });
+				return filter;
+			}
+
+			const tree = parse(filter, payload);
+
+			if (!tree) return filter;
+
+			return (forbidden.length > 0
+				? decodeGuarded(model, tree, forbidden, payload.issues)
+				: convertFilter(model, tree, payload.issues, 'decode')) as Record<string, unknown>;
+		},
+		encode: (filter, payload) => {
+			const tree = parse(filter, payload);
+
+			return tree ? convertFilter(model, tree, payload.issues, 'encode') as Record<string, unknown> : filter;
+		}
+	}) as unknown as FilterCodecSchema<TModel>;
+}
 
 function hasKey(value: unknown, keys: ReadonlySet<string>, seen = new Set<object>()): boolean {
 	if (value === null || typeof value !== 'object' || seen.has(value)) return false;
@@ -283,9 +265,6 @@ function keepsAsIs(fields: z.ZodType[], value: unknown): boolean {
 	return true;
 }
 
-/** {@link keepsScalars}' results, per schema. */
-const scalarsCache = new WeakMap<z.ZodType, boolean>();
-
 /**
  * Whether {@link convertValue} returns any value that isn't an object unchanged on `field`, with no issue:
  * it converts one only on a date or a codec, also as an array's element.
@@ -305,55 +284,6 @@ function keepsScalars(field: z.ZodType, depth = 0): boolean {
 	return isKept;
 }
 
-/**
- * A Mongo filter on `model` as a Zod codec. Parsing (decoding) a filter that arrived as JSON turns each
- * value back into what its field holds, by the field's own codec, or an ISO string into a `Date` for a
- * `z.date()` field; `z.encode` goes the other way. Fields without either, nulls, paths the model
- * doesn't declare and operators that don't take a field value pass through unchanged.
- */
-export function objFilter<TModel extends z.ZodType<object>>(model: TModel, options: ObjFilterOptions<TModel> = {}): ObjFilterSchema<TModel> {
-	// A record, not a loose object: that would copy any object's own keys, and read a Map as `{}`, the filter
-	// that matches everything.
-	const shape = z.record(z.string(), z.unknown());
-	const forbidden = (options.forbiddenFields ?? []).map(withoutIndexes);
-
-	return z.codec(shape, shape, {
-		decode: (filter, payload) => {
-			if (options.untrusted && !isPlainData(filter)) {
-				payload.issues.push({ code: 'custom', input: filter, message: 'Filter contains a forbidden operator or value.' });
-				return filter;
-			}
-
-			// An untrusted filter was just walked for these (they are all code operators), so only look for a trusted one.
-			if (!options.untrusted && forbidden.length > 0 && hasKey(filter, opaqueOperators)) {
-				payload.issues.push({ code: 'custom', input: filter, message: 'Filter references fields through an operator forbiddenFields cannot check.' });
-				return filter;
-			}
-
-			return (forbidden.length > 0
-				? decodeGuarded(model, filter, forbidden, payload.issues)
-				: convertFilter(model, filter, payload.issues, 'decode')) as Record<string, unknown>;
-		},
-		encode: (filter, payload) => convertFilter(model, filter, payload.issues, 'encode') as Record<string, unknown>
-	}) as unknown as ObjFilterSchema<TModel>;
-}
-
-function unwrap(schema: z.ZodType): z.ZodType {
-	let current = schema;
-
-	for (;;) {
-		const def = current.def as z.core.$ZodTypeDef & Record<string, any>;
-
-		if (wrapperTypes.has(def.type)) {
-			current = def.innerType as z.ZodType;
-		} else if (def.type === 'lazy') {
-			current = (def.getter as () => z.ZodType)();
-		} else {
-			return current;
-		}
-	}
-}
-
 /** The dotted paths of the keys inside `value`, under `path`; array items share their array's path. */
 function valuePaths(value: unknown, path: string): string[] {
 	if (Array.isArray(value)) return value.flatMap(item => valuePaths(item, path));
@@ -361,9 +291,6 @@ function valuePaths(value: unknown, path: string): string[] {
 
 	return Object.entries(value).flatMap(([key, item]) => [`${path}.${key}`, ...valuePaths(item, `${path}.${key}`)]);
 }
-
-/** The schema types {@link unwrap} sees through to their inner type. */
-const wrapperTypes: ReadonlySet<string> = new Set(['catch', 'default', 'nonoptional', 'nullable', 'optional', 'prefault', 'readonly']);
 
 function withoutIndexes(path: string): string {
 	if (!numericSegment.test(path)) return path;

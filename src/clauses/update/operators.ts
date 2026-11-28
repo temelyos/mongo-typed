@@ -261,6 +261,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			const to = parsePath(value, 'update', { resolve: options.resolve });
 
 			if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', at, `The destination field for $rename may not be dynamic: ${value}`);
+			if (to.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', at, "Field paths cannot contain more than 255 '.'");
 			if (value === key) throw new ClauseError('RenameTarget', at, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
 			if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', at, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
 

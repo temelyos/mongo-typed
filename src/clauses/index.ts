@@ -113,6 +113,22 @@ export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): Filter
 	return andFilters(...filters);
 }
 
+/**
+ * Refuses an upsert whose inserted row would nest past a document's depth, as mongod does: each path it stores at,
+ * with the value it stores there (a constant's levels; an expression's or a computed value's none of its own), and a
+ * level more for the list `$push` and `$addToSet` make.
+ */
+function assertUpsertDepth(update: UpdateTree): void {
+	for (const stored of storedValues(update)) {
+		// An upsert inserts no source for $rename to move.
+		if (stored.path.raw === '' || stored.kind === 'moved') continue;
+
+		const value = stored.kind === 'given' ? stored.value : undefined;
+
+		assertRowDepth(stored.path, stored.op === '$push' || stored.op === '$addToSet' ? [value] : value);
+	}
+}
+
 /** `tree` as the same clause in canonical form: every node rebuilt from its parts, `{ $eq: value }` alone read as `value`. */
 export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
 	if ('identifier' in tree) return { filter: canonicalFilter(tree.filter), identifier: tree.identifier } as TTree;
@@ -211,16 +227,18 @@ export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<
 	assertDepth(raw, '', 'update');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
-	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
+	if (Array.isArray(raw)) {
+		const pipeline = parsePipelineUpdate(raw, options);
+
+		if (options.upsert) assertUpsertDepth(pipeline);
+
+		return pipeline as UpdateTree<TSchema>;
+	}
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);
 
 	const tree = parseOperatorUpdate(raw, options);
 
-	if (options.upsert) {
-		for (const stored of storedValues(tree)) {
-			if (stored.kind === 'given') assertRowDepth(stored.path, stored.value);
-		}
-	}
+	if (options.upsert) assertUpsertDepth(tree);
 
 	return tree as UpdateTree<TSchema>;
 }

@@ -149,7 +149,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			if (number === undefined) throw invalid(`${path} takes an Array, a number, or a BinData but received: ${op}: ${bsonText(operand)}`);
 			if (!Number.isInteger(number)) throw invalid(`Expected an integer: ${op}: ${bsonText(operand)}`);
 			if (number < 0) throw invalid(`Expected a non-negative number in: ${op}: ${bsonText(operand)}`);
-			if (typeof operand === 'number' && number >= INT64_LIMIT) throw invalid(`Cannot represent as a 64-bit integer: ${op}: ${number}`);
+			if (!fitsInt64(operand)) throw invalid(`Cannot represent as a 64-bit integer: ${op}: ${bsonText(operand)}`);
 			return;
 		}
 		case 'distance':
@@ -285,7 +285,9 @@ function assertJsonSchema(schema: Record<string, unknown>, at: string): void {
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 
 	if (Object.hasOwn(schema, 'type') && Object.hasOwn(schema, 'bsonType')) throw invalid('Cannot specify both $jsonSchema keywords \'type\' and \'bsonType\'');
-	if (Object.hasOwn(schema, 'encrypt') && Object.hasOwn(schema, 'bsonType')) throw invalid('$jsonSchema keyword \'encrypt\' cannot be used in conjunction with \'bsonType\', \'encrypt\' implies type \'bsonType::BinData\'');
+	for (const typed of ['bsonType', 'type']) {
+		if (Object.hasOwn(schema, 'encrypt') && Object.hasOwn(schema, typed)) throw invalid(`$jsonSchema keyword 'encrypt' cannot be used in conjunction with '${typed}', 'encrypt' implies type 'bsonType::BinData'`);
+	}
 
 	for (const bound of ['maximum', 'minimum']) {
 		const exclusive = `exclusive${bound[0]!.toUpperCase()}${bound.slice(1)}`;
@@ -342,12 +344,18 @@ function assertKeywordValue(keyword: string, value: unknown, at: string): void {
 			for (const [name, dependency] of ownEntries(value)) {
 				if (!isPlainObject(dependency) && !Array.isArray(dependency)) throw invalid(`property '${name}' in $jsonSchema keyword '${keyword}' must be either an object or an array`);
 				if (Array.isArray(dependency) && dependency.length === 0) throw invalid(`property '${name}' in $jsonSchema keyword '${keyword}' cannot be an empty array`);
+
+				for (const [index, field] of (Array.isArray(dependency) ? dependency : []).entries()) {
+					if (typeof field !== 'string') throw invalid(`array '${name}' in $jsonSchema keyword '${keyword}' can only contain strings, but found element of type: ${bsonType(field)}`);
+					if ((dependency as unknown[]).indexOf(field) !== index) throw invalid(`array '${name}' in $jsonSchema keyword '${keyword}' contains duplicate element: ${field}`);
+				}
 			}
 			return;
 		case 'enum':
 			if (!Array.isArray(value)) throw mustBe('an array');
 			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' cannot be an empty array`);
-			if (value.some((item, index) => value.findIndex(other => isSameBson(other, item)) !== index)) throw invalid(`$jsonSchema keyword '${keyword}' array cannot contain duplicate values.`);
+			// mongod finds duplicates whatever the order of their keys.
+			if (value.some((item, index) => value.findIndex(other => isSameUnordered(other, item)) !== index)) throw invalid(`$jsonSchema keyword '${keyword}' array cannot contain duplicate values.`);
 			return;
 		case 'items':
 			if (!Array.isArray(value) && !isPlainObject(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array or an object, not ${bsonType(value)}`);
@@ -360,13 +368,14 @@ function assertKeywordValue(keyword: string, value: unknown, at: string): void {
 			const number = numericValue(value);
 
 			if (number === undefined) throw mustBe('a number');
+			if (!fitsInt64(value)) throw invalid(`Cannot represent as a 64-bit integer: ${keyword}: ${bsonText(value)}`);
 			if (!Number.isInteger(number)) throw invalid(`Expected an integer: ${keyword}: ${bsonText(value)}`);
 			if (number < 0) throw invalid(`Expected a non-negative number in: ${keyword}: ${bsonText(value)}`);
 			return;
 		}
 		case 'number':
 			if (numericValue(value) === undefined) throw mustBe('a number');
-			if (keyword === 'multipleOf' && !(numericValue(value)! > 0)) throw invalid(`$jsonSchema keyword '${keyword}' must have a positive value`);
+			if (keyword === 'multipleOf' && numericValue(value)! <= 0) throw invalid(`$jsonSchema keyword '${keyword}' must have a positive value`);
 			return;
 		case 'object':
 			if (!isPlainObject(value)) throw mustBe('an object');
@@ -457,4 +466,30 @@ export function assertTopOperand(rule: FilterOperandKind, op: string, operand: u
 		default:
 			return;
 	}
+}
+
+/** Whether a whole number fits a 64-bit integer: a Long always; a Decimal128 by its digits; any other by its value. */
+function fitsInt64(value: unknown): boolean {
+	if (bsonClass(value) === 'Long') return true;
+	if (bsonClass(value) === 'Decimal128' && /^[+-]?\d+$/.test(String(value))) {
+		const integer = BigInt(String(value));
+
+		return integer < 2n ** 63n && integer >= -(2n ** 63n);
+	}
+
+	const number = numericValue(value);
+
+	return number === undefined || Math.abs(number) < INT64_LIMIT;
+}
+
+/** Whether `a` and `b` are one value as mongod's `$jsonSchema` `enum` compares them: an object's keys in any order. */
+function isSameUnordered(a: unknown, b: unknown): boolean {
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, index) => isSameUnordered(item, b[index]));
+	if (isPlainObject(a) && isPlainObject(b)) {
+		const keys = Object.keys(a);
+
+		return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && isSameUnordered(a[key], b[key]));
+	}
+
+	return isSameBson(a, b);
 }

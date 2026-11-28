@@ -193,8 +193,9 @@ export function parseExpression(raw: unknown, scope: ExpressionScope = { at: '' 
 
 	const entries = documentEntries(raw);
 
-	// A DBRef is a value of its own, as mongod reads one.
-	if (!entries || (isPlainObject(raw) && isDbRef(raw))) return { kind: 'value', value: raw };
+	if (!entries) return { kind: 'value', value: raw };
+	// An expression reads a DBRef's keys as two operators, and mongod refuses it so.
+	if (isPlainObject(raw) && isDbRef(raw)) throw new ClauseError('MixedOperators', scope.at, `An object representing an expression must have exactly one field: ${bsonText(raw)}`);
 
 	const [first] = entries;
 

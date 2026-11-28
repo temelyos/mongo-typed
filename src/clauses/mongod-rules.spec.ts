@@ -261,9 +261,47 @@ describe('the last round\'s rules', () => {
 		assert.throws(() => parseFilter({ $text: { $language: 'Klingon', $search: 'x' } }), { code: 'InvalidOperand' });
 	});
 
-	it('refuses $not of a DBRef, and reads a DBRef expression as a value', () => {
-		assert.throws(() => parseFilter({ r: { $not: Object.fromEntries([['$ref', 'c'], ['$id', 1]]) } }), { message: 'unknown operator: $ref' });
-		assert.deepEqual(parseExpression(Object.fromEntries([['$ref', 'c'], ['$id', 1]])).kind, 'value');
+	it('refuses $not of a DBRef, and a DBRef in any expression, as mongod does', () => {
+		const ref = Object.fromEntries([['$ref', 'c'], ['$id', 1]]);
+		const refusal = { message: /^An object representing an expression must have exactly one field/ };
+
+		assert.throws(() => parseFilter({ r: { $not: ref } }), { message: 'unknown operator: $ref' });
+		assert.throws(() => parseExpression(ref), refusal);
+		assert.throws(() => parseFilter({ $expr: { $eq: ['$r', ref] } }), refusal);
+		assert.throws(() => parseUpdate([{ $replaceWith: { a: ref } }]), refusal);
+		assert.throws(() => parseProjection({ a: { $mergeObjects: [ref] } }, { grammar: 'aggregation' }), refusal);
+	});
+
+	it('reads $jsonSchema and $bits* operands as mongod does', () => {
+		const decimal = (text: string) => Object.assign(Object.create(Object.defineProperty({ toString: () => text }, '_bsontype', { value: 'Decimal128' })) as object, {});
+
+		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { multipleOf: Number.NaN } }));
+		assert.throws(() => parseFilter({ $jsonSchema: { enum: [{ a: 1, b: 2 }, Object.fromEntries([['b', 2], ['a', 1]])] } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ $jsonSchema: { dependencies: { a: ['b', 'b'] } } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ $jsonSchema: { properties: { a: { encrypt: {}, type: 'string' } } } }), { code: 'InvalidOperand' });
+		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { patternProperties: { '(': {} } } }));
+		assert.throws(() => parseFilter({ a: { $bitsAllSet: decimal('9223372036854775808') } }), { code: 'InvalidOperand' });
+		assert.doesNotThrow(() => parseFilter({ a: { $bitsAllSet: decimal('9223372036854775807') } }));
+	});
+
+	it('holds each operator\'s upserted row to 180 levels, as mongod does', () => {
+		const path = (count: number) => Array.from({ length: count }, () => 'a').join('.');
+		const upsert = (update: unknown) => () => parseUpdate(update, { upsert: true });
+
+		for (const [taken, refused] of [
+			[{ $push: { a: nest(178) } }, { $push: { a: nest(179) } }],
+			[{ $push: { a: { $each: [nest(178)] } } }, { $push: { a: { $each: [nest(179)] } } }],
+			[{ $addToSet: { a: nest(178) } }, { $addToSet: { a: nest(179) } }],
+			[{ $push: { [path(179)]: 1 } }, { $push: { [path(180)]: 1 } }],
+			[{ $inc: { [path(180)]: 1 } }, { $inc: { [path(181)]: 1 } }],
+			[{ $currentDate: { [path(180)]: true } }, { $currentDate: { [path(181)]: true } }],
+			[[{ $set: { a: nest(179) } }], [{ $set: { a: nest(180) } }]],
+			[[{ $set: { [path(180)]: 1 } }], [{ $set: { [path(181)]: 1 } }]]
+		]) {
+			assert.doesNotThrow(upsert(taken), JSON.stringify(taken).slice(0, 40));
+			assert.throws(upsert(refused), { code: 'NestingDepth' }, JSON.stringify(refused).slice(0, 40));
+		}
+		assert.throws(() => parseUpdate({ $rename: { a: path(256) } }), { message: 'Field paths cannot contain more than 255 \'.\'' });
 	});
 
 	it('holds an upsert\'s row to 180 levels, an update path to 255 segments, an expression to the depth it sits at', () => {

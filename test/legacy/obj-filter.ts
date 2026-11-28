@@ -1,9 +1,9 @@
 import { z } from 'zod';
 
-import type { DotNotation } from '../dot-notation.js';
-import type { ObjFilter } from '../filter.js';
+import type { DotNotation } from '../../src/dot-notation.js';
+import type { ObjFilter } from '../../src/filter.js';
 
-import { filterPaths, mapFilterValues } from '../filter-values.js';
+import { filterPaths, mapFilterValues } from './filter-values.js';
 
 type Direction = 'decode' | 'encode';
 type EncodedFilter<TModel extends z.ZodType<object>> = ObjFilter<z.input<TModel> extends object ? z.input<TModel> : never>;

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { ObjFilter } from '../filter.js';
 import type { Assert, Equals } from '../types.js';
 
-import { objFilter } from './obj-filter.js';
+import { filterCodec } from './filter-codec.js';
 
 const isoDate = z.codec(z.iso.datetime(), z.date(), {
 	decode: value => new Date(value),
@@ -26,7 +26,7 @@ const roster = z.object({
 	sub: z.object({ at: isoDate, checkedAt: z.date().optional(), label: z.string() }).optional()
 });
 
-const request = z.object({ where: objFilter(roster).optional() });
+const request = z.object({ where: filterCodec(roster).optional() });
 
 const oct1 = new Date('2026-10-01T00:00:00.000Z');
 const oct8 = new Date('2026-10-08T00:00:00.000Z');
@@ -36,7 +36,7 @@ function overJson<T>(value: T): unknown {
 	return JSON.parse(JSON.stringify(value));
 }
 
-describe('objFilter()', () => {
+describe('filterCodec()', () => {
 	it('decodes a codec field\'s operands inside a z.object parse', () => {
 		const { where } = request.parse({ where: overJson({ $or: [{ createdAt: { $gte: oct1, $lt: oct8 } }, { createdAt: oct1 }] }) });
 
@@ -156,20 +156,34 @@ describe('objFilter()', () => {
 	it('refuses a where that is an object but not a plain one, which would read as the empty filter', () => {
 		for (const where of [new Map([['name', 'x']]), new Date(), new (class Where { name = 'x'; })()]) {
 			assert.equal(request.safeParse({ where }).success, false, where.constructor.name);
-			assert.equal(objFilter(roster, { untrusted: true }).safeParse(where).success, false, where.constructor.name);
+			assert.equal(filterCodec(roster, { untrusted: true }).safeParse(where).success, false, where.constructor.name);
 		}
 		assert.equal(request.safeParse({ where: Object.assign(Object.create(null) as object, { name: 'x' }) }).success, true);
 	});
 
 	it('passes through a key named like an Object.prototype member instead of throwing', () => {
 		for (const where of [
-			{ constructor: 'x' },
 			{ toString: 1, valueOf: { $gt: 1 } },
 			{ 'sub.hasOwnProperty': 'x' },
-			{ sub: { constructor: 'x', label: 'a' } },
 			{ shifts: { $elemMatch: { isPrototypeOf: 'x' } } }
 		]) {
 			assert.deepEqual(request.parse({ where }), { where }, JSON.stringify(where));
+		}
+	});
+
+	it('refuses what the parse refuses, naming the key', () => {
+		for (const [where, path] of [
+			[{ constructor: 'x' }, ['where', 'constructor']],
+			[{ sub: { constructor: 'x', label: 'a' } }, ['where', 'sub', 'constructor']],
+			[{ owner: JSON.parse('{"__proto__": {"name": "x"}}') }, ['where', 'owner', '__proto__']],
+			[{ 'owner.$where': 'x' }, ['where', 'owner', '$where']],
+			[{ name: { $eq: 'a', label: 'b' } }, ['where', 'name']],
+			[{ name: { $like: 'a' } }, ['where', 'name', '$like']]
+		] as const) {
+			const result = request.safeParse({ where });
+
+			assert.equal(result.success, false, JSON.stringify(where));
+			assert.deepEqual(result.error.issues.map(issue => issue.path), [path], JSON.stringify(where));
 		}
 	});
 
@@ -183,7 +197,7 @@ describe('objFilter()', () => {
 		];
 
 		for (const [model, where, expected] of cases) {
-			assert.deepEqual(objFilter(model).parse(where), expected, JSON.stringify(where));
+			assert.deepEqual(filterCodec(model).parse(where), expected, JSON.stringify(where));
 		}
 	});
 
@@ -196,18 +210,18 @@ describe('objFilter()', () => {
 		});
 		const iso = oct1.toISOString();
 
-		assert.deepEqual(objFilter(event).parse({ 'ev.v': iso }), { 'ev.v': iso }, 'a string option keeps the string');
-		assert.deepEqual(objFilter(z.object({ ev: z.union([z.object({ v: z.number() }), z.object({ v: z.date() })]) })).parse({ 'ev.v': iso }), { 'ev.v': oct1 });
+		assert.deepEqual(filterCodec(event).parse({ 'ev.v': iso }), { 'ev.v': iso }, 'a string option keeps the string');
+		assert.deepEqual(filterCodec(z.object({ ev: z.union([z.object({ v: z.number() }), z.object({ v: z.date() })]) })).parse({ 'ev.v': iso }), { 'ev.v': oct1 });
 	});
 
 	it('types the parsed filter by the model\'s output and the accepted one by its input', () => {
-		type Output = Assert<Equals<z.output<ReturnType<typeof objFilter<typeof roster>>>, ObjFilter<z.output<typeof roster>>>>;
-		type Input = Assert<Equals<z.input<ReturnType<typeof objFilter<typeof roster>>>, ObjFilter<z.input<typeof roster>>>>;
+		type Output = Assert<Equals<z.output<ReturnType<typeof filterCodec<typeof roster>>>, ObjFilter<z.output<typeof roster>>>>;
+		type Input = Assert<Equals<z.input<ReturnType<typeof filterCodec<typeof roster>>>, ObjFilter<z.input<typeof roster>>>>;
 	});
 
 	it('still converts a path first seen after a model has seen many distinct ones', () => {
 		const model = z.object({ at: isoDate, holidays: z.array(isoDate) });
-		const schema = objFilter(model);
+		const schema = filterCodec(model);
 		for (let i = 0; i < 1500; i++) schema.parse({ [`holidays.${i}`]: '2026-10-01T00:00:00.000Z', [`unknown${i}`]: 1 });
 
 		assert.deepEqual(schema.parse({ 'at': '2026-10-08T00:00:00.000Z', 'holidays.2000': '2026-10-01T00:00:00.000Z' }), { 'at': oct8, 'holidays.2000': oct1 });
@@ -216,7 +230,7 @@ describe('objFilter()', () => {
 
 	it('resolves tuple positions and numeric object keys by their own schema, whichever was seen first', () => {
 		const iso = '2026-10-01T00:00:00.000Z';
-		const schema = objFilter(z.object({
+		const schema = filterCodec(z.object({
 			codes: z.object({ 0: z.string(), 1: isoDate }),
 			range: z.tuple([z.string(), isoDate], isoDate)
 		}));
@@ -230,12 +244,12 @@ describe('objFilter()', () => {
 		type Nested = Date | Nested[];
 		const nested: z.ZodType<Nested> = z.lazy(() => z.union([z.array(nested), z.date()]));
 		const deep: z.ZodType<unknown[]> = z.lazy(() => z.array(deep));
-		const schema = objFilter(z.object({ deep, nested }));
+		const schema = filterCodec(z.object({ deep, nested }));
 		assert.deepEqual(schema.parse({ deep: 'x', nested: 'y' }), { deep: 'x', nested: 'y' });
 	});
 
 	it('has a JSON Schema, as one where it is part of a request', () => {
-		assert.equal(z.toJSONSchema(objFilter(roster), { io: 'input' }).type, 'object');
+		assert.equal(z.toJSONSchema(filterCodec(roster), { io: 'input' }).type, 'object');
 		assert.equal(z.toJSONSchema(request, { io: 'input', unrepresentable: 'any' }).type, 'object');
 	});
 });
@@ -246,7 +260,7 @@ const account = z.object({
 	name: z.string()
 });
 
-const guarded = objFilter(account, { forbiddenFields: ['authorizations.hash', 'config.password'], untrusted: true });
+const guarded = filterCodec(account, { forbiddenPaths: ['authorizations.hash', 'config.password'], untrusted: true });
 
 function refused(schema: z.ZodType, filter: unknown): string[] {
 	const result = schema.safeParse(filter);
@@ -254,7 +268,7 @@ function refused(schema: z.ZodType, filter: unknown): string[] {
 	return result.error!.issues.map(issue => issue.message);
 }
 
-describe('objFilter() with untrusted', () => {
+describe('filterCodec() with untrusted', () => {
 	it('refuses an operator that runs code or a pipeline, at any depth', () => {
 		for (const filter of [
 			{ $where: 'this.name' },
@@ -288,18 +302,18 @@ describe('objFilter() with untrusted', () => {
 
 	it('accepts the same Date twice and equal objects built separately', () => {
 		const at = new Date('2026-10-01T00:00:00.000Z');
-		const schema = objFilter(roster, { untrusted: true });
+		const schema = filterCodec(roster, { untrusted: true });
 
 		assert.equal(schema.safeParse({ $or: [{ createdAt: at }, { reviewedAt: at }] }).success, true);
 		assert.equal(schema.safeParse({ $or: [{ name: 'a' }, { name: 'a' }] }).success, true);
 	});
 
 	it('leaves those operators to a trusted caller', () => {
-		assert.equal(objFilter(account).safeParse({ $expr: { $eq: ['$name', 'a'] } }).success, true);
+		assert.equal(filterCodec(account).safeParse({ $expr: { $eq: ['$name', 'a'] } }).success, true);
 	});
 });
 
-describe('objFilter() with forbiddenFields', () => {
+describe('filterCodec() with forbiddenPaths', () => {
 	it('refuses a forbidden path however the filter names it', () => {
 		for (const filter of [
 			{ 'authorizations.hash': 'x' },
@@ -323,7 +337,7 @@ describe('objFilter() with forbiddenFields', () => {
 	});
 
 	it('refuses what lies below a forbidden object', () => {
-		refused(objFilter(account, { forbiddenFields: ['config'] }), { 'config.theme': 'dark' });
+		refused(filterCodec(account, { forbiddenPaths: ['config'] }), { 'config.theme': 'dark' });
 	});
 
 	it('names the forbidden path in the issue', () => {
@@ -338,25 +352,142 @@ describe('objFilter() with forbiddenFields', () => {
 	});
 
 	it('refuses operators that name fields where they cannot be checked, even from a trusted caller', () => {
-		const schema = objFilter(account, { forbiddenFields: ['config.password'] });
+		const schema = filterCodec(account, { forbiddenPaths: ['config.password'] });
 
 		for (const filter of [
-			{ $expr: { $eq: ['$config.password', 'x'] } },
+			{ $expr: { $eq: [{ $getField: { field: { $concat: ['pass', 'word'] }, input: '$config' } }, 'x'] } },
 			{ $or: [{ $where: 'this.config.password === "x"' }] },
 			{ $jsonSchema: { properties: { config: { properties: { password: { enum: ['x'] } } } } } }
 		]) {
-			assert.deepEqual(refused(schema, filter), ['Filter references fields through an operator forbiddenFields cannot check.'], JSON.stringify(filter));
+			assert.deepEqual(refused(schema, filter), ['Filter references fields through an operator forbiddenPaths cannot check.'], JSON.stringify(filter));
 		}
 	});
 
+	it('refuses every $expr, as one reading an ancestor or the whole row reads the forbidden field too', () => {
+		const schema = filterCodec(account, { forbiddenPaths: ['config.password'] });
+		const message = 'Filter references fields through an operator forbiddenPaths cannot check.';
+
+		for (const filter of [
+			{ $expr: { $eq: ['$config.theme', 'x'] } },
+			{ $expr: { $eq: ['$config', { password: 'x' }] } },
+			{ $expr: { $eq: ['$$ROOT', {}] } },
+			{ $or: [{ name: 'a' }, { $expr: { $eq: [1, 1] } }] }
+		]) {
+			assert.deepEqual(refused(schema, filter), [message], JSON.stringify(filter));
+		}
+	});
+
+	it('takes $text, as 1.x did', () => {
+		assert.equal(filterCodec(account, { forbiddenPaths: ['config.password'] }).safeParse({ $text: { $search: 'x' } }).success, true);
+	});
+
+	it('refuses a __proto__ key at the top of the filter, which a record parse would drop', () => {
+		const result = filterCodec(account).safeParse(JSON.parse('{"__proto__": {"name": "x"}}'));
+
+		assert.equal(result.success, false);
+	});
+
+	it('refuses a forbidden record key spelled in digits, and no other key of the record', () => {
+		const schema = filterCodec(z.object({ prices: z.record(z.string(), z.number()) }), { forbiddenPaths: ['prices.2024' as never] });
+
+		assert.equal(schema.safeParse({ 'prices.2024': 1 }).success, false);
+		assert.equal(schema.safeParse({ 'prices.1999': 1 }).success, true);
+	});
+
+	it('reads a filter on a recursive schema without overflowing, and makes any failure an issue', () => {
+		const schema = filterCodec(z.object({ data: z.json() }));
+
+		assert.equal(schema.safeParse({ 'data.a.b.c.d': 1, 'data.x': { $gt: 1 } }).success, true);
+	});
+
+	it('refuses 5000 levels of $and as too deep, an issue, trusted or not', () => {
+		let filter: object = { name: 'x' };
+
+		for (let level = 0; level < 5000; level++) filter = { $and: [filter] };
+
+		for (const schema of [filterCodec(z.object({ name: z.string() })), filterCodec(z.object({ name: z.string() }), { untrusted: true })]) {
+			assert.deepEqual(schema.safeParse(filter).error?.issues.map(issue => issue.message), ['The clause nests more than 200 levels deep']);
+		}
+	});
+
+	it('reads a 10-segment path on z.json() and on a lazy union of itself in milliseconds', () => {
+		const node: z.ZodType = z.lazy(() => z.union([z.array(node), z.array(z.array(node)), z.record(z.string(), node), z.object({ left: node, right: node }), z.string()]));
+		const path = 'meta.k0.k1.k2.k3.k4.k5.k6.k7.k8';
+
+		for (const model of [z.object({ meta: z.json() }), z.object({ meta: node })]) {
+			const started = performance.now();
+
+			assert.equal(filterCodec(model).safeParse({ [`${path}.0.left`]: { $gt: 'a' }, [path]: 1 }).success, true);
+			assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+		}
+	});
+
+	it('reads an object holding $ref and $id and more as no DBRef, so its fields can\'t pass a forbidden path', () => {
+		const schema = filterCodec(z.object({ owner: z.object({ name: z.string(), secret: z.string() }) }), { forbiddenPaths: ['owner.secret'] });
+		const notRef = Object.fromEntries([['$ref', 'users'], ['$id', 'x'], ['secret', 's']]);
+
+		assert.equal(schema.safeParse({ owner: notRef }).success, false);
+		assert.equal(schema.safeParse({ owner: Object.fromEntries([['$ref', 'users'], ['$id', 'x'], ['$db', 'd']]) }).success, true);
+	});
+
+	it('leaves a DBRef on a date or codec field as it is', () => {
+		const ref = Object.fromEntries([['$ref', 'users'], ['$id', 'x']]);
+
+		assert.deepEqual(request.parse({ where: { createdAt: ref, reviewedAt: { $eq: ref } } }), { where: { createdAt: ref, reviewedAt: { $eq: ref } } });
+	});
+
 	it('reports a forbidden path before a value that fails to convert', () => {
-		const schema = objFilter(roster, { forbiddenFields: ['owner.name'] });
+		const schema = filterCodec(roster, { forbiddenPaths: ['owner.name'] });
 		const result = schema.safeParse({ 'createdAt': 'not a date', 'owner.name': 'x' });
 		assert.deepEqual(result.error?.issues.map(issue => issue.path), [['owner', 'name'], ['createdAt']]);
 	});
 
 	it('takes only paths of the model', () => {
 		// @ts-expect-error a misspelt path is not one of the model's
-		objFilter(account, { forbiddenFields: ['authorizations.hsah'] });
+		filterCodec(account, { forbiddenPaths: ['authorizations.hsah'] });
+	});
+});
+
+describe('filterCodec() and sparse lists', () => {
+	it('refuses a sparse list without walking its holes, trusted or not', () => {
+		const list: unknown[] = [];
+
+		list.length = 2 ** 32 - 1;
+
+		const started = performance.now();
+
+		for (const options of [{}, { untrusted: true }, { forbiddenPaths: ['name'] as never }]) {
+			assert.equal(filterCodec(z.object({ name: z.string(), tags: z.array(z.string()) }), options).safeParse({ tags: { $in: list } }).success, false);
+		}
+		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+});
+
+describe('filterCodec() issues from a refused clause', () => {
+	it('carry the ClauseError code and the path in the filter, for a consumer to map', () => {
+		const schema = z.object({ where: filterCodec(z.object({ name: z.string(), secret: z.string() }), { forbiddenPaths: ['secret'] }) });
+		const issue = (where: unknown) => schema.safeParse({ where }).error?.issues[0] as undefined | { params?: unknown, path: unknown[] };
+
+		assert.deepEqual(issue({ name: { $eq: 'a', b: 1 } }), { ...issue({ name: { $eq: 'a', b: 1 } }), params: { clauseCode: 'MixedOperators', clausePath: 'name' }, path: ['where', 'name'] });
+		assert.deepEqual(issue({ name: { $like: 'a' } })?.params, { clauseCode: 'UnknownOperator', clausePath: 'name.$like' });
+		assert.deepEqual(issue('name')?.params, { clauseCode: 'InvalidClause', clausePath: '' });
+		// A forbidden path is the codec's own refusal, not a clause's.
+		assert.equal(issue({ secret: 'x' })?.params, undefined);
+	});
+});
+
+describe('filterCodec() and a reference\'s refusal', () => {
+	it('reports it where the expression sits, not at a top-level __proto__', () => {
+		const result = filterCodec(z.object({ name: z.string() })).safeParse({ $expr: { $eq: ['$$ROOT.__proto__', 1] } });
+
+		assert.deepEqual(result.error?.issues.map(issue => ({ params: (issue as { params?: unknown }).params, path: issue.path })), [{ params: { clauseCode: 'UnsafeKey', clausePath: '$expr.$eq.0' }, path: ['$expr', '$eq', '0'] }]);
+	});
+});
+
+describe('filterCodec() clause paths', () => {
+	it('give a path code\'s position in the filter, $elemMatch included', () => {
+		const result = filterCodec(z.object({ items: z.array(z.object({ a: z.string() })) })).safeParse({ items: { $elemMatch: { 'a.constructor': 1 } } });
+
+		assert.deepEqual((result.error?.issues[0] as undefined | { params?: unknown })?.params, { clauseCode: 'UnsafeKey', clausePath: 'items.$elemMatch.a.constructor' });
 	});
 });

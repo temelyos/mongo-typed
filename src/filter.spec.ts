@@ -1007,8 +1007,8 @@ describe('Filter', () => {
 		it('should allow ObjFilter<Identifiable> to be assigned where ObjFilter<T extends Identifiable> is expected', () => {
 			// Regression for pattern used in consumers like:
 			//   const conditions: Filter<Identifiable> = { _id: { $in: ids } };
-			//   repository.find({ where: conditions });
-			// where repository.find accepts `where?: ObjFilter<z.infer<T>>`.
+			//   store.find({ where: conditions });
+			// where store.find accepts `where?: ObjFilter<z.infer<T>>`.
 			function test<T extends Identifiable>(): ObjFilter<T> {
 				const wider: ObjFilter<Identifiable> = { _id: { $in: [] } };
 
@@ -1018,17 +1018,17 @@ describe('Filter', () => {
 
 		it('should allow overload with ObjFilter<T> to have an implementation signature using ObjFilter<Identifiable>', () => {
 			// Regression for overload-compat pattern used in consumers like:
-			//   function processWhere<T extends RepositorySchema>(
-			//     fields: RepositoryField<T>[], where: ObjFilter<z.infer<T>>
+			//   function applyFilter<T extends Schema>(
+			//     fields: Field<T>[], where: ObjFilter<z.infer<T>>
 			//   ): ...;
-			//   function processWhere<T extends RepositorySchema>(
-			//     fields: RepositoryField<T>[], where?: ObjFilter<Identifiable>
+			//   function applyFilter<T extends Schema>(
+			//     fields: Field<T>[], where?: ObjFilter<Identifiable>
 			//   ) { ... }
 			// The implementation signature's ObjFilter<Identifiable> must accept
 			// the overload's ObjFilter<z.infer<T>>. TS2394 triggers if not.
-			function processWhere<T extends Identifiable>(where: ObjFilter<T>): void;
-			function processWhere<T extends Identifiable>(where?: ObjFilter<T>): undefined | void;
-			function processWhere<T extends Identifiable>(where?: ObjFilter<Identifiable>): undefined | void {
+			function applyFilter<T extends Identifiable>(where: ObjFilter<T>): void;
+			function applyFilter<T extends Identifiable>(where?: ObjFilter<T>): undefined | void;
+			function applyFilter<T extends Identifiable>(where?: ObjFilter<Identifiable>): undefined | void {
 				return undefined;
 			}
 		});

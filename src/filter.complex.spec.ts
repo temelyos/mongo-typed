@@ -3,10 +3,10 @@
  * Complex real-world schema coverage for `Filter` / `ObjFilter`.
  *
  * This spec is also the regression guard for type-checker performance. It
- * reconstructs Synergy's `PrivateUser` schema — many scalar fields,
+ * builds a large customer account schema — many scalar fields,
  * arrays-of-objects, deep nesting, a recursive `roles` field, a three-way
  * discriminated union (`LinkedAccount`), and `Record<string, ...>` localized
- * fields. That shape is what drives `ObjFilter<PrivateUser>` instantiation cost,
+ * fields. That shape is what drives `ObjFilter<CustomerAccount>` instantiation cost,
  * so exercising it in the normal `npm test` run means a refactor of `Filter`
  * that breaks behavior — or reintroduces the instantiation blow-up badly enough
  * to error — fails right here instead of silently.
@@ -34,8 +34,8 @@ interface AccessLevel extends Auditable {
 	description?: LocalizedStringInput,
 	isSystem: boolean,
 	name: string,
-	organization?: BasicOrganization,
 	position: number,
+	store?: BasicStore,
 	tags?: LocalizedStringArrayInput
 }
 interface Address {
@@ -56,14 +56,14 @@ interface Auditable {
 	updatedBy: BasicUser
 }
 
-interface BasicOrganization extends Auditable {
+interface BasicStore extends Auditable {
 	_id: string,
 	aliases?: string[],
 	deletedAt?: Date,
 	deletedBy?: BasicUser,
-	encryption: OrganizationEncryption,
+	encryption: StoreEncryption,
 	name: string,
-	settings?: OrganizationSettings,
+	settings?: StoreSettings,
 	slug?: string
 }
 
@@ -81,6 +81,33 @@ interface ContactMethod {
 	type?: string,
 	value?: string,
 	verifiedAt?: Date
+}
+
+interface CustomerAccount extends Auditable {
+	_id: string,
+	accessLevels?: AccessLevel[],
+	authorizations?: LinkedAccount[],
+	authorizationToken?: string,
+	authorizationTokenExpiration?: Date,
+	contactMethods?: ContactMethod[],
+	country: string,
+	deletedAt?: Date,
+	deletedBy?: BasicUser,
+	isGlobal?: boolean,
+	isSuperAdmin?: boolean,
+	languageCode: string,
+	lastLoginDate?: Date,
+	locations?: Address[],
+	mustChangePassword?: boolean,
+	name?: PersonNameInput,
+	permissions?: string,
+	profilePicture?: string,
+	removeAuthorizations?: LinkedAccount[],
+	roles?: Role[],
+	stores?: string[],
+	twoFactor?: UserTwoFactor,
+	type: 'User',
+	username: string
 }
 
 interface EncryptedField {
@@ -109,8 +136,8 @@ interface LinkedAccountWithHash {
 
 interface LinkedAccountWithPasskey {
 	backedUp?: boolean,
-	credentialId: string,
 	deviceType: 'multiDevice' | 'singleDevice',
+	keyId: string,
 	label?: string,
 	lastUsedAt?: Date,
 	publicKey: string,
@@ -124,16 +151,6 @@ type LocalizedStringArrayInput = Record<string, string[]> | string[];
 
 type LocalizedStringInput = Record<string, string> | string;
 
-interface OrganizationEncryption {
-	activeVersion: number,
-	keys: { createdAt: Date, version: number, wrappedDek: string }[]
-}
-
-interface OrganizationSettings {
-	defaultLanguage?: string,
-	theme?: string
-}
-
 interface PersonName {
 	first?: string,
 	last?: string,
@@ -144,49 +161,32 @@ interface PersonName {
 
 type PersonNameInput = PersonName;
 
-interface PrivateUser extends Auditable {
-	_id: string,
-	accessLevels?: AccessLevel[],
-	authorizations?: LinkedAccount[],
-	authorizationToken?: string,
-	authorizationTokenExpiration?: Date,
-	contactMethods?: ContactMethod[],
-	country: string,
-	deletedAt?: Date,
-	deletedBy?: BasicUser,
-	isGlobal?: boolean,
-	isSuperAdmin?: boolean,
-	languageCode: string,
-	lastLoginDate?: Date,
-	locations?: Address[],
-	mustChangePassword?: boolean,
-	name?: PersonNameInput,
-	organizations?: string[],
-	permissions?: string,
-	profilePicture?: string,
-	removeAuthorizations?: LinkedAccount[],
-	roles?: Role[],
-	twoFactor?: UserTwoFactor,
-	type: 'User',
-	username: string
-}
-
 interface Role extends Auditable {
 	_id: string,
 	accessLevels?: AccessLevel[],
 	description?: LocalizedStringInput,
 	isSystem?: boolean,
 	name: LocalizedStringInput,
-	organization?: BasicOrganization,
 	roles?: Role[],
+	store?: BasicStore,
 	tags?: LocalizedStringArrayInput
+}
+
+interface StoreEncryption {
+	activeVersion: number,
+	keys: { createdAt: Date, version: number, wrappedDek: string }[]
+}
+
+interface StoreSettings {
+	defaultLanguage?: string,
+	theme?: string
 }
 
 interface TwoFactorEnrollment {
 	backedUp?: boolean,
 	contactMethodId?: string,
-	credentialId?: string,
 	deviceType?: 'multiDevice' | 'singleDevice',
+	keyId?: string,
 	label?: string,
 	lastUsedAt?: Date,
 	method: string,
@@ -203,17 +203,17 @@ interface UserTwoFactor {
 	gracePeriodEndsAt?: Date
 }
 
-describe('Filter — complex PrivateUser schema', () => {
+describe('Filter — complex CustomerAccount schema', () => {
 	it('accepts a representative where clause (dot-notation, operators, $or)', () => {
-		const where: ObjFilter<PrivateUser> = {
+		const where: ObjFilter<CustomerAccount> = {
 			'$or': [
 				{ isSuperAdmin: true },
 				{ 'twoFactor.gracePeriodEndsAt': { $exists: true } }
 			],
 			'name.first': { $regex: /^a/ },
-			'organizations': { $in: ['64b2f0a1c3d4e5f6a7b8c9d0'] },
 			'roles': { $elemMatch: { isSystem: true } },
 			'roles.name': 'administrator',
+			'stores': { $in: ['64b2f0a1c3d4e5f6a7b8c9d0'] },
 			'username': { $in: ['alice', 'bob'] }
 		};
 
@@ -225,18 +225,18 @@ describe('Filter — complex PrivateUser schema', () => {
 			return value;
 		}
 
-		const where: ObjFilter<PrivateUser> = { username: { $in: ['alice', 'bob'] } };
-		const cloned: ObjFilter<PrivateUser> = clone(where);
+		const where: ObjFilter<CustomerAccount> = { username: { $in: ['alice', 'bob'] } };
+		const cloned: ObjFilter<CustomerAccount> = clone(where);
 
 		void cloned;
 	});
 
-	it('accepts a generic repository find({ where }) call-site', async () => {
+	it('accepts a generic data-store find({ where }) call-site', async () => {
 		async function find<T extends Identifiable>(options: { where?: ObjFilter<T> }): Promise<T[]> {
 			return [];
 		}
 
-		await find<PrivateUser>({
+		await find<CustomerAccount>({
 			where: {
 				'_id': { $in: ['64b2f0a1c3d4e5f6a7b8c9d0'] },
 				'authorizations': { $elemMatch: { service: 'passkey' } },
@@ -248,7 +248,7 @@ describe('Filter — complex PrivateUser schema', () => {
 	});
 
 	it('supports nested $and / $or / $nor recursion', () => {
-		const where: ObjFilter<PrivateUser> = {
+		const where: ObjFilter<CustomerAccount> = {
 			$and: [
 				{ $or: [{ isGlobal: true }, { 'name.last': 'smith' }] },
 				{ $nor: [{ isSuperAdmin: true }, { 'twoFactor.enrollments.method': 'totp' }] }
@@ -258,8 +258,8 @@ describe('Filter — complex PrivateUser schema', () => {
 		void where;
 	});
 
-	it('Filter<PrivateUser> top-level entry point parity', () => {
-		const where: Filter<PrivateUser> = {
+	it('Filter<CustomerAccount> top-level entry point parity', () => {
+		const where: Filter<CustomerAccount> = {
 			'accessLevels.position': { $gte: 0 },
 			'contactMethods.value': { $regex: /@/ },
 			'locations.country': 'US'
@@ -268,11 +268,11 @@ describe('Filter — complex PrivateUser schema', () => {
 		void where;
 	});
 
-	it('pins Filter<PrivateUser> value shapes (guards against a perf refactor changing behavior)', () => {
-		type Scalar = Assert<Includes<Filter<PrivateUser>['username'], string>>;
-		type Bool = Assert<Includes<Filter<PrivateUser>['isSuperAdmin'], { $exists: true }>>;
-		type DotNested = Assert<Includes<Filter<PrivateUser>['name.first'], string>>;
-		type ArrayElem = Assert<Includes<Filter<PrivateUser>['roles'], { $elemMatch: Filter<Role> }>>;
-		type BooleanRecursion = Assert<Includes<Filter<PrivateUser>['$and'], Filter<PrivateUser>[]>>;
+	it('pins Filter<CustomerAccount> value shapes (guards against a perf refactor changing behavior)', () => {
+		type Scalar = Assert<Includes<Filter<CustomerAccount>['username'], string>>;
+		type Bool = Assert<Includes<Filter<CustomerAccount>['isSuperAdmin'], { $exists: true }>>;
+		type DotNested = Assert<Includes<Filter<CustomerAccount>['name.first'], string>>;
+		type ArrayElem = Assert<Includes<Filter<CustomerAccount>['roles'], { $elemMatch: Filter<Role> }>>;
+		type BooleanRecursion = Assert<Includes<Filter<CustomerAccount>['$and'], Filter<CustomerAccount>[]>>;
 	});
 });

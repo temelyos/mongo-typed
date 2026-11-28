@@ -1,7 +1,7 @@
 {
 	"name": "mongo-typed",
-	"version": "1.9.0",
-	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data repository layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
+	"version": "2.0.0",
+	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
 	"author": "SecureDataSystems",
 	"license": "MIT",
 	"repository": {
@@ -27,6 +27,11 @@
 			"types": "./dist/zod/index.d.ts",
 			"import": "./dist/zod/index.js",
 			"default": "./dist/zod/index.js"
+		},
+		"./testing": {
+			"types": "./dist/testing/index.d.ts",
+			"import": "./dist/testing/index.js",
+			"default": "./dist/testing/index.js"
 		}
 	},
 	"scripts": {
@@ -35,12 +40,18 @@
 		"lint": "oxlint",
 		"lint:fix": "temelyos-oxlint-fix",
 		"prune": "node scripts/prune.mjs",
-		"test": "tsx --tsconfig ./tsconfig.build.json --test \"./src/**/*.{spec,test}.ts\" \"./test/**/*.{spec,test}.ts\""
+		"test": "npm run type-check && tsx --tsconfig ./tsconfig.build.json --test \"./src/**/*.{spec,test}.ts\" \"./test/**/*.{spec,test}.ts\"",
+		"test:mongod": "tsx --tsconfig ./tsconfig.build.json --test \"./test/mongod/*.spec.ts\"",
+		"type-check": "tsc -p tsconfig.json"
 	},
 	"peerDependencies": {
+		"fast-check": "^4.0.0",
 		"zod": "^4.1.0"
 	},
 	"peerDependenciesMeta": {
+		"fast-check": {
+			"optional": true
+		},
 		"zod": {
 			"optional": true
 		}
@@ -49,6 +60,7 @@
 		"@temelyos/oxlint-config": "^1.1.0",
 		"@temelyos/tsconfig": "^1.0.6",
 		"@types/node": "^25.6.0",
+		"fast-check": "^4.11.0",
 		"oxlint": "^1.88.0",
 		"oxlint-tsgolint": "^7.0.2004",
 		"tsx": "^4.21.0",

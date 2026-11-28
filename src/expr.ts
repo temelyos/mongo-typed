@@ -1,3 +1,5 @@
+import type { MetaKeyword } from './clauses/operators/projection.js';
+
 import { BsonType, BsonTypeNumeric } from './bson-types.js';
 import { DotNotation, DotPathValue } from './dot-notation.js';
 
@@ -9,11 +11,16 @@ export type ArrayExpr<TInput extends object> =
 	| { $concatArrays: ArrayExpr<TInput>[] }
 	| { $filter: { as?: string, cond: BooleanExpr<TInput>, input: ArrayExpr<TInput>, limit?: NumericExpr<TInput> } }
 	| { $first: ArrayExpr<TInput> }
+	| { $firstN: { input: ArrayExpr<TInput>, n: NumericExpr<TInput> } }
 	| { $indexOfArray: [ArrayExpr<TInput>, Expr<TInput>, NumericExpr<TInput>?, NumericExpr<TInput>?] }
 	| { $last: ArrayExpr<TInput> }
+	| { $lastN: { input: ArrayExpr<TInput>, n: NumericExpr<TInput> } }
 	| { $literal: Array<unknown> }
 	| { $map: { as?: string, in: Expr<TInput>, input: ArrayExpr<TInput> } }
+	| { $maxN: { input: ArrayExpr<TInput>, n: NumericExpr<TInput> } }
+	| { $minN: { input: ArrayExpr<TInput>, n: NumericExpr<TInput> } }
 	| { $objectToArray: Expr<TInput> }
+	| { $percentile: { input: Expr<TInput>, method: 'approximate', p: ArrayExpr<TInput> } }
 	| { $range: [NumericExpr<TInput>, NumericExpr<TInput>, NumericExpr<TInput>?] }
 	| { $reduce: { in: Expr<TInput>, initialValue: Expr<TInput>, input: ArrayExpr<TInput> } }
 	| { $reverseArray: ArrayExpr<TInput> }
@@ -52,6 +59,14 @@ export type ConditionalExpr<TInput extends object> =
 	| { $cond: [Expr<TInput>, Expr<TInput>, Expr<TInput>] | { else: Expr<TInput>, if: Expr<TInput>, then: Expr<TInput> } }
 	| { $ifNull: [Expr<TInput>, Expr<TInput>, ...Expr<TInput>[]] }
 	| { $switch: { branches: { case: Expr<TInput>, then: Expr<TInput> }[], default?: Expr<TInput> } };
+
+/** A custom operator's code: its source, or a function the driver sends as code. */
+export type CustomCode = ((...args: any[]) => unknown) | string;
+
+/** Operators that run JavaScript: what they read can't be known from the expression. */
+export interface CustomExpr<TInput extends object> {
+	$function: { args: Expr<TInput> | Expr<TInput>[], body: CustomCode, lang: 'js' }
+}
 
 export type DateExpr<TInput extends object> =
 	| Date
@@ -107,8 +122,10 @@ export type Expr<T extends object> =
 	| ArrayExpr<T>
 	| BooleanExpr<T>
 	| ConditionalExpr<T>
+	| CustomExpr<T>
 	| DateExpr<T>
 	| DatePartsExpr<T>
+	| MiscExpr<T>
 	| null
 	| NumericExpr<T>
 	| ObjectExpr<T>
@@ -205,6 +222,12 @@ type InferSystemVariable<TInput extends object, TName extends string> =
 		: TName extends 'CURRENT' | 'ROOT' ? TInput
 			: unknown;
 
+/** Operators whose type follows their operands' (`$max`, `$min`), and `$meta`. */
+export type MiscExpr<TInput extends object> =
+	| { $max: Expr<TInput> | Expr<TInput>[] }
+	| { $meta: MetaKeyword }
+	| { $min: Expr<TInput> | Expr<TInput>[] };
+
 export type NumericExpr<TInput extends object> =
 	| number
 	| NumericFieldRef<TInput>
@@ -217,9 +240,16 @@ export type NumericExpr<TInput extends object> =
 	| { $atan2: [NumericExpr<TInput>, NumericExpr<TInput>] }
 	| { $atan: NumericExpr<TInput> }
 	| { $atanh: NumericExpr<TInput> }
+	| { $avg: Expr<TInput> | Expr<TInput>[] }
+	| { $binarySize: Expr<TInput> }
+	| { $bitAnd: NumericExpr<TInput>[] }
+	| { $bitNot: NumericExpr<TInput> }
+	| { $bitOr: NumericExpr<TInput>[] }
+	| { $bitXor: NumericExpr<TInput>[] }
+	| { $bsonSize: Expr<TInput> }
 	| { $ceil: NumericExpr<TInput> }
 	| { $cmp: [Expr<TInput>, Expr<TInput>] }
-	| { $convert: { input: Expr<TInput>, onError?: Expr<TInput>, onNull?: Expr<TInput>, to: BsonType | BsonTypeNumeric } }
+	| { $convert: { format?: StringExpr<TInput>, input: Expr<TInput>, onError?: Expr<TInput>, onNull?: Expr<TInput>, to: BsonType | BsonTypeNumeric } }
 	| { $cos: NumericExpr<TInput> }
 	| { $cosh: NumericExpr<TInput> }
 	| { $dateDiff: { endDate: DateExpr<TInput>, startDate: DateExpr<TInput>, startOfWeek?: StringExpr<TInput>, timezone?: StringExpr<TInput>, unit: StringExpr<TInput> } }
@@ -240,6 +270,7 @@ export type NumericExpr<TInput extends object> =
 	| { $ln: NumericExpr<TInput> }
 	| { $log10: NumericExpr<TInput> }
 	| { $log: [NumericExpr<TInput>, NumericExpr<TInput>] } // [value, base]
+	| { $median: { input: Expr<TInput>, method: 'approximate' } }
 	| { $millisecond: DateExpr<TInput> | DateTimezoneExpr<TInput> }
 	| { $minute: DateExpr<TInput> | DateTimezoneExpr<TInput> }
 	| { $mod: [NumericExpr<TInput>, NumericExpr<TInput>] }
@@ -254,18 +285,24 @@ export type NumericExpr<TInput extends object> =
 	| { $sinh: NumericExpr<TInput> }
 	| { $size: ArrayExpr<TInput> }
 	| { $sqrt: NumericExpr<TInput> }
+	| { $stdDevPop: Expr<TInput> | Expr<TInput>[] }
+	| { $stdDevSamp: Expr<TInput> | Expr<TInput>[] }
 	| { $strcasecmp: [StringExpr<TInput>, StringExpr<TInput>] }
 	| { $strLenBytes: StringExpr<TInput> }
 	| { $strLenCP: StringExpr<TInput> }
 	| { $subtract: [DateExpr<TInput>, DateExpr<TInput>] }
 	| { $subtract: [DateExpr<TInput> | NumericExpr<TInput>, NumericExpr<TInput>] }
+	| { $sum: Expr<TInput> | Expr<TInput>[] }
 	| { $tan: NumericExpr<TInput> }
 	| { $tanh: NumericExpr<TInput> }
 	| { $toDecimal: Expr<TInput> }
 	| { $toDouble: Expr<TInput> }
+	| { $toHashedIndexKey: Expr<TInput> }
 	| { $toInt: Expr<TInput> }
 	| { $toLong: Expr<TInput> }
 	| { $trunc: [NumericExpr<TInput>, NumericExpr<TInput>] | NumericExpr<TInput> }
+	| { $tsIncrement: Expr<TInput> }
+	| { $tsSecond: Expr<TInput> }
 	| { $week: DateExpr<TInput> | DateTimezoneExpr<TInput> }
 	| { $year: DateExpr<TInput> | DateTimezoneExpr<TInput> };
 
@@ -290,7 +327,9 @@ export type ObjectExpr<TInput extends object> =
 	| { $getField: StringExpr<TInput> | { field: StringExpr<TInput>, input?: Expr<TInput> } }
 	| { $mergeObjects: ArrayExpr<TInput> }
 	| { $regexFind: { input: StringExpr<TInput>, options?: StringExpr<TInput>, regex: StringExpr<TInput> } }
-	| { $regexFindAll: { input: StringExpr<TInput>, options?: StringExpr<TInput>, regex: StringExpr<TInput> } };
+	| { $regexFindAll: { input: StringExpr<TInput>, options?: StringExpr<TInput>, regex: StringExpr<TInput> } }
+	| { $setField: { field: StringExpr<TInput>, input: Expr<TInput>, value: Expr<TInput> } }
+	| { $unsetField: { field: StringExpr<TInput>, input: Expr<TInput> } };
 
 export type StringExpr<TInput extends object> =
 	| FieldRef<TInput>
@@ -319,6 +358,7 @@ type TypedPaths<TInput extends object, TValue> = {
 
 export type TypeExpr<TInput extends object> =
 	| { $toObjectId: Expr<TInput> }
+	| { $toUUID: Expr<TInput> }
 	| { $type: Expr<TInput> };
 
 export type VariableExpr<TInput extends object> =

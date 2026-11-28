@@ -1,4 +1,4 @@
-import type { ObjFilter } from './filter.js';
+import type { ObjFilter } from '../../src/filter.js';
 
 export interface FilterOperand {
 	/** `$eq` for a value compared directly; each item of `$in`, `$nin` and `$all` is its own operand, as is a malformed one that isn't a list. */

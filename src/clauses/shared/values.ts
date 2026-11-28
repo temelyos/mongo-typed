@@ -1,0 +1,179 @@
+import { ClauseError } from '../errors.js';
+import { isUnsafeKey } from '../unsafe-keys.js';
+import { isPlainObject, joinPath, ownEntries } from './objects.js';
+import { sparseList } from './walk.js';
+
+/** How a value is read below its path: an object of keys, a list of elements, or a value of its own. */
+export type ValueKind = 'array' | 'leaf' | 'object';
+
+const numericTypes: ReadonlySet<string> = new Set(['Decimal128', 'Double', 'Int32', 'Long']);
+const dbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
+
+/** A number exactly, as a fraction, or one of the values no fraction is. */
+type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, numerator: bigint };
+
+/**
+ * Refuses a value a clause stores or compares whole where it names a key no field may have: `__proto__`,
+ * `constructor` or `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys the
+ * value's own top level may hold (a geospatial operand's `$geometry`), or `true` for any at any depth (a value an expression
+ * takes in `$literal`). `path` is where the value sits, for the error. A node the value holds more than once, as server
+ * code may share one, is checked once.
+ */
+export function assertLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> | true = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
+	if (valueKind(value) === 'leaf' && !(isPlainObject(value) && isDbRef(value))) return;
+	if (seen.includes(value as object)) throw new ClauseError('NotPlainData', path, `The value at '${path}' holds itself`);
+	if (checked.has(value as object)) return;
+
+	seen.push(value as object);
+
+	if (Array.isArray(value)) {
+		for (let index = 0; index < value.length; index++) {
+			if (!Object.hasOwn(value, index)) throw sparseList(path, index);
+			assertLiteral(value[index], joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
+		}
+	} else {
+		const isRef = isDbRef(value as object);
+
+		for (const [key, item] of ownEntries(value as object)) {
+			const at = joinPath(path, key);
+
+			if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `The value at '${path}' names '${key}', which no field may be named`);
+			if (key.startsWith('$') && !(isRef && dbRefKeys.has(key)) && operatorKeys !== true && !operatorKeys.has(key)) {
+				throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid in a value`);
+			}
+
+			assertLiteral(item, at, operatorKeys === true ? true : undefined, seen, checked);
+		}
+	}
+
+	seen.pop();
+	checked.add(value as object);
+}
+
+/** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */
+export function bsonClass(value: unknown): string | undefined {
+	if (value === null || typeof value !== 'object' || !isBsonValue(value)) return undefined;
+
+	const type = (value as { _bsontype?: unknown })._bsontype;
+
+	return typeof type === 'string' ? type : undefined;
+}
+
+function exactDecimal(text: string): ExactNumber | undefined {
+	if (/^[+-]?nan$/i.test(text)) return 'nan';
+	if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith('-') ? '-infinity' : 'infinity';
+
+	const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+
+	if (!match) return undefined;
+
+	const [, sign, whole = '', fraction = '', exponent = '0'] = match;
+	const scale = Number(exponent) - fraction.length;
+	const digits = BigInt(`${sign}${whole}${fraction}` === sign ? '0' : `${sign}${whole}${fraction}`);
+
+	return scale >= 0 ? { denominator: 1n, numerator: digits * 10n ** BigInt(scale) } : { denominator: 10n ** BigInt(-scale), numerator: digits };
+}
+
+function exactDouble(number: number): ExactNumber {
+	const view = new DataView(new ArrayBuffer(8));
+
+	view.setFloat64(0, number);
+
+	const bits = view.getBigUint64(0);
+	const sign = bits >> 63n === 1n ? -1n : 1n;
+	const biased = Number((bits >> 52n) & 0x7FFn);
+	const fraction = bits & 0xF_FFFF_FFFF_FFFFn;
+	const mantissa = biased === 0 ? fraction : fraction | (1n << 52n);
+	const exponent = (biased === 0 ? 1 : biased) - 1075;
+
+	return exponent >= 0
+		? { denominator: 1n, numerator: sign * mantissa * 2n ** BigInt(exponent) }
+		: { denominator: 2n ** BigInt(-exponent), numerator: sign * mantissa };
+}
+
+/**
+ * `value` as an exact number, when it is a number: a double by its binary fraction, a bigint or `Long` as the integer
+ * it is, a `Decimal128` by its decimal digits. Never through a double, which would make 2^53 + 1 and 2^53 one.
+ */
+function exactNumber(value: unknown): ExactNumber | undefined {
+	if (typeof value === 'bigint') return { denominator: 1n, numerator: value };
+
+	const type = typeof value === 'number' ? 'number' : bsonClass(value);
+
+	if (type === 'Long') return { denominator: 1n, numerator: BigInt(String(value)) };
+	if (type === 'Decimal128') return exactDecimal(String(value));
+	if (type !== 'number' && type !== 'Double' && type !== 'Int32') return undefined;
+
+	const number = type === 'number' ? value as number : Number((value as { valueOf(): unknown }).valueOf());
+
+	if (Number.isNaN(number)) return 'nan';
+	if (!Number.isFinite(number)) return number > 0 ? 'infinity' : '-infinity';
+
+	return exactDouble(number);
+}
+
+/** The whole number `value` is, when it is one: a number, a bigint, or a BSON `Int32`, `Long`, `Double` or `Decimal128`. */
+export function integerValue(value: unknown, options: { doubles?: boolean } = {}): number | undefined {
+	if (options.doubles === false && bsonClass(value) === 'Double') return undefined;
+
+	const number = numericValue(value);
+
+	return number !== undefined && Number.isInteger(number) ? number : undefined;
+}
+
+/** A BSON class's instance, which carries `_bsontype` from its prototype; a document holding that key itself is not one. */
+export function isBsonValue(value: object): boolean {
+	return '_bsontype' in value && !Object.hasOwn(value, '_bsontype');
+}
+
+/**
+ * A DBRef written as a document: `$ref` and `$id`, and `$db` beside them, nothing else. MongoDB reads one as a value;
+ * an object holding anything more is walked as any other, its `$` keys refused.
+ */
+export function isDbRef(value: object): boolean {
+	const keys = Object.keys(value);
+
+	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
+}
+
+/** A regular expression: a `RegExp` or a BSON `BSONRegExp`. */
+export function isRegex(value: unknown): boolean {
+	return value instanceof RegExp || bsonClass(value) === 'BSONRegExp';
+}
+
+/**
+ * Whether `a` and `b` are one number as mongod compares them, whatever their BSON width: exactly, so `Long(2^53 + 1)`
+ * and the double 2^53 differ, as do `Decimal128('0.1')` and the double 0.1; `-0` is `0`, and NaN is NaN. `undefined`
+ * when either isn't a number.
+ */
+export function isSameNumber(a: unknown, b: unknown): boolean | undefined {
+	const left = exactNumber(a);
+	const right = exactNumber(b);
+
+	if (left === undefined || right === undefined) return undefined;
+	if (typeof left === 'string' || typeof right === 'string') return left === right;
+
+	return left.numerator * right.denominator === right.numerator * left.denominator;
+}
+
+/** The number `value` is as MongoDB compares numbers: a number, a bigint, or a BSON numeric, whatever its width. */
+export function numericValue(value: unknown): number | undefined {
+	if (typeof value === 'number') return value;
+	if (typeof value === 'bigint') return Number(value);
+
+	const type = bsonClass(value);
+
+	if (type === undefined || !numericTypes.has(type)) return undefined;
+
+	const number = type === 'Long' || type === 'Decimal128' ? Number(String(value)) : Number((value as { valueOf(): unknown }).valueOf());
+
+	return Number.isNaN(number) && !/nan/i.test(String(value)) ? undefined : number;
+}
+
+/** How `value` is read below its path. A DBRef, a `Date`, a regex and every BSON value are values of their own. */
+export function valueKind(value: unknown): ValueKind {
+	if (Array.isArray(value)) return 'array';
+	if (isPlainObject(value) && !isDbRef(value) && !isBsonValue(value)) return 'object';
+
+	return 'leaf';
+}

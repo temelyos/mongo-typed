@@ -1,0 +1,198 @@
+/**
+ * What the structural transforms mean, asked of a mongod started for the run (see mongod.ts): a filter split in two
+ * matches, as `{ $and: [matched, rest] }`, the rows the filter matched; a merged projection shows what either shows,
+ * a narrowed one what both show. Skipped without a mongod, except under `npm run test:mongod`.
+ */
+import fc from 'fast-check';
+import assert from 'node:assert/strict';
+import { after, before, describe, it } from 'node:test';
+
+import type { ProjectionTree } from '../../src/clauses/index.js';
+import type { Mongod } from './mongod.js';
+
+import { isClauseError, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
+import { arbDocument, arbFilter } from '../../src/testing/index.js';
+import { startMongod } from './mongod.js';
+
+const MISSING = ['MONGOD_BIN', 'MONGODB_DRIVER'].filter(name => !process.env[name]);
+const SKIP = MISSING.length > 0 ? `needs a mongod: set ${MISSING.join(' and ')} (see test/mongod/mongod.ts)` : false;
+
+if (SKIP && process.env['npm_lifecycle_event'] === 'test:mongod') throw new Error(`npm run test:mongod ${SKIP}`);
+
+const SEED = 20_261_128;
+
+/** Values few enough that filters and rows meet. */
+const values = fc.oneof(fc.constantFrom(1, 2, 'a', 'b', null, true), fc.array(fc.constantFrom(1, 2, 'a'), { maxLength: 3 }), fc.constant({ name: 'a', qty: 1 }));
+
+/** The ids `filter` matches, sorted, or `undefined` where mongod refuses it. */
+async function idsOf(collection: any, filter: unknown): Promise<number[] | undefined> {
+	try {
+		const rows = await collection.find(filter, { projection: { _id: 1 } }).toArray();
+
+		return rows.map(({ _id }: { _id: number }) => _id).sort((a: number, b: number) => a - b);
+	} catch {
+		return undefined;
+	}
+}
+
+function isPicked(text: string, seed: number): boolean {
+	let hash = seed;
+
+	for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+
+	return (hash & 1) === 1;
+}
+
+/** `value` without what holds nothing: an empty object, or a list of only such, which a projection may leave or not. */
+function normal(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		const items = value.map(normal);
+
+		return items.every(item => item === EMPTY) ? EMPTY : items;
+	}
+	if (value === null || typeof value !== 'object' || value instanceof Date) return value;
+
+	const entries = Object.entries(value).map(([key, item]) => [key, normal(item)] as const).filter(([, item]) => item !== EMPTY);
+
+	return entries.length === 0 ? EMPTY : Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+const EMPTY = Symbol('empty');
+
+/** What two projected rows both show. */
+function intersection(a: unknown, b: unknown): unknown {
+	if (a === undefined || b === undefined) return undefined;
+	if (Array.isArray(a) && Array.isArray(b)) return Array.from({ length: Math.min(a.length, b.length) }, (_, index) => intersection(a[index], b[index]));
+	if (isObject(a) && isObject(b)) return Object.fromEntries(Object.keys(a).filter(key => key in b).map(key => [key, intersection(a[key], b[key])]).filter(([, item]) => item !== undefined));
+
+	return a;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+}
+
+/** What two projected rows show together: fields of either, merged below; lists item by item. */
+function union(a: unknown, b: unknown): unknown {
+	if (a === undefined) return b;
+	if (b === undefined) return a;
+	if (Array.isArray(a) && Array.isArray(b)) return Array.from({ length: Math.max(a.length, b.length) }, (_, index) => union(a[index], b[index]));
+	if (isObject(a) && isObject(b)) return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(key => [key, union(a[key], b[key])]));
+
+	return a;
+}
+
+/** Rows of objects and lists of objects, so a projection's lists line up item by item. */
+const row = fc.record({
+	a: fc.oneof(fc.record({ x: fc.integer({ max: 3, min: 0 }), y: fc.constantFrom('p', 'q') }, { requiredKeys: [] }), fc.constant(5)),
+	b: fc.integer({ max: 3, min: 0 }),
+	c: fc.record({ d: fc.record({ e: fc.integer({ max: 3, min: 0 }), f: fc.boolean() }, { requiredKeys: [] }) }, { requiredKeys: [] }),
+	lines: fc.array(fc.record({ qty: fc.integer({ max: 3, min: 0 }), sku: fc.constantFrom('s', 't') }, { requiredKeys: [] }), { maxLength: 3 })
+}, { requiredKeys: [] });
+
+/** A projection of flags: keeping or removing a few of the rows' paths, `_id` shown or hidden or left to its default. */
+const projection = fc.tuple(
+	fc.uniqueArray(fc.constantFrom('a', 'a.x', 'a.y', 'b', 'c', 'c.d', 'c.d.e', 'lines', 'lines.qty', 'lines.sku'), { maxLength: 3, minLength: 1 }),
+	fc.constantFrom(0, 1),
+	fc.constantFrom(undefined, 0, 1)
+).map(([paths, flag, id]) => ({ ...(id !== undefined && { _id: id }), ...Object.fromEntries(paths.map(path => [path, flag])) }));
+
+describe('mongod: the structural transforms', { skip: SKIP }, () => {
+	let mongod: Mongod;
+	let filterRows: any;
+	let projectionRows: any;
+
+	before(async () => {
+		mongod = await startMongod();
+		filterRows = mongod.db.collection('filter_rows');
+		projectionRows = mongod.db.collection('projection_rows');
+
+		const documents = fc.sample(arbDocument({ values }), { numRuns: 60, seed: SEED });
+
+		await filterRows.insertMany(documents.map((document, index) => ({ ...document, _id: index })));
+		await filterRows.createIndex({ loc: '2dsphere' });
+		await filterRows.createIndex({ name: 'text' });
+		await projectionRows.insertMany(fc.sample(row, { numRuns: 40, seed: SEED }).map((document, index) => ({ ...document, _id: index })));
+	});
+
+	after(async () => {
+		await mongod.stop();
+	});
+
+	it('split: matched and rest together match the rows the filter matched', async () => {
+		const filters = fc.sample(fc.tuple(arbFilter({ values }), fc.integer()), { numRuns: 400, seed: SEED });
+		let compared = 0;
+		let moved = 0;
+
+		for (const [raw, seed] of filters) {
+			// $sampleRate draws rows at random: no two finds agree.
+			if (JSON.stringify(raw).includes('$sampleRate')) continue;
+
+			let parts;
+
+			try {
+				parts = split(parseFilter(raw), clause => isPicked(JSON.stringify(serialize({ clauses: [clause], kind: 'filter' })), seed));
+			} catch (error) {
+				if (isClauseError(error)) continue;
+				throw error;
+			}
+
+			const expected = await idsOf(filterRows, raw);
+
+			if (!expected) continue;
+
+			const got = await idsOf(filterRows, { $and: [serialize(parts.matched), serialize(parts.rest)] });
+
+			assert.deepEqual(got, expected, `${JSON.stringify(raw)} split into ${JSON.stringify(serialize(parts.matched))} and ${JSON.stringify(serialize(parts.rest))}`);
+			compared++;
+			if (parts.matched.clauses.length > 0) moved++;
+		}
+
+		assert.ok(compared > 200, `${compared} filters compared`);
+		assert.ok(moved > 100, `${moved} with a clause moved`);
+	});
+
+	it('merge and narrow: a field either shows, a field both show', async () => {
+		const pairs = fc.sample(fc.tuple(projection, projection), { numRuns: 400, seed: SEED });
+		const found = async (raw: unknown) => (await projectionRows.find({}, { projection: raw, sort: { _id: 1 } }).toArray()) as unknown[];
+		let merges = 0;
+		let narrows = 0;
+
+		for (const [rawA, rawB] of pairs) {
+			let a;
+			let b;
+
+			try {
+				a = parseProjection(rawA);
+				b = parseProjection(rawB);
+			} catch (error) {
+				if (isClauseError(error)) continue;
+				throw error;
+			}
+
+			const left = await found(rawA);
+			const right = await found(rawB);
+
+			for (const [transform, combine] of [[mergeProjections, union], [narrowProjection, intersection]] as const) {
+				let combined: ProjectionTree;
+
+				try {
+					combined = transform(a, b);
+				} catch (error) {
+					if (isClauseError(error)) continue;
+					throw error;
+				}
+
+				const got: unknown[] = (await found(serialize(combined))).map(normal);
+				const expected = left.map((item: unknown, index: number) => normal(combine(item, right[index])));
+
+				assert.deepEqual(got, expected, `${transform.name}(${JSON.stringify(rawA)}, ${JSON.stringify(rawB)}) = ${JSON.stringify(serialize(combined))}`);
+				if (transform === mergeProjections) merges++;
+				else narrows++;
+			}
+		}
+
+		assert.ok(merges > 150, `${merges} merges compared`);
+		assert.ok(narrows > 100, `${narrows} narrowings compared`);
+	});
+});

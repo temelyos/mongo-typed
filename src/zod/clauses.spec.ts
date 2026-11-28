@@ -1,8 +1,10 @@
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
 import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serialize, writes } from '../clauses/index.js';
+import { arbUpdate } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
 const order = z.object({
@@ -95,5 +97,25 @@ describe('modelClauses()', () => {
 
 		assert.ok(paths.includes('tree.name') && paths.includes('tree.children.name'));
 		assert.ok(paths.every(path => path.split('.').length <= 3));
+	});
+});
+
+describe('arbUpdate() on a path space', () => {
+	it('draws its paths from the model, positional ones on its lists, and the parse takes them', () => {
+		const updates = fc.sample(arbUpdate({ paths: pathSpace(order) }), { numRuns: 500, seed: 3 });
+		const written = updates.flatMap(({ update }) => (Array.isArray(update) ? [] : Object.values(update).flatMap(fields => Object.keys(fields as object))));
+		const accepted = updates.filter(({ arrayFilters, update }) => {
+			try {
+				clauses.parseUpdate(update, { arrayFilters });
+				return true;
+			} catch {
+				return false;
+			}
+		});
+
+		assert.ok(written.some(path => path === 'lines.$[e].productId' || path === 'lines.$[e].qty'), 'a filtered positional path on lines');
+		assert.ok(written.some(path => path === 'lines.$.productId' || path === 'lines.$.qty'), 'a positional path on lines');
+		assert.ok(written.some(path => /^labels./.test(path)), 'a record key');
+		assert.ok(accepted.length >= 450, `${accepted.length} of 500 accepted`);
 	});
 });

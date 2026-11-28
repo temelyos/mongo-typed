@@ -284,7 +284,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 		$setOnInsert: values,
 		$unset: fc.constantFrom('', 1, true)
 	};
-	const names = options.paths ? fc.constantFrom(...options.paths.map(({ path }) => path)) : field;
+	const names = fieldPath(options.paths);
 	const entry = fc.constantFrom(...Object.keys(operand), '$rename').chain(op => (op === '$rename' ? fc.constant([op, 'renamed'] as const) : operand[op]!.map(value => [op, value] as const)));
 	const statement = fc.uniqueArray(fc.tuple(names, entry), { maxLength: 4, minLength: 1, selector: ([name]) => name.split('.')[0]! }).map((entries) => {
 		const update: Record<string, Record<string, unknown>> = {};
@@ -293,12 +293,14 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 
 		return { update };
 	});
-	const positional = fc.tuple(fc.constantFrom('$', '$[]', '$[e]'), scalar, fc.boolean()).map(([segment, value, isOr]): UpdateCase => {
-		const update = { $set: { [`lines.${segment}.qty`]: value } };
+	const positional = fc.tuple(arrayPath(options.paths), fc.constantFrom('$', '$[]', '$[e]'), scalar, fc.boolean()).map(([[list, child], segment, value, isOr]): UpdateCase => {
+		const update = { $set: { [child === undefined ? `${list}.${segment}` : `${list}.${segment}.${child}`]: value } };
 
 		if (segment !== '$[e]') return { update };
 
-		return { arrayFilters: [isOr ? { $or: [{ 'e.sku': 'a' }, { 'e.sku': 'b' }] } : { 'e.qty': { $gt: 1 } }], update };
+		const element = child === undefined ? 'e' : `e.${child}`;
+
+		return { arrayFilters: [isOr ? { $or: [{ [element]: 'a' }, { [element]: 'b' }] } : { [element]: { $gt: 1 } }], update };
 	});
 	const expression = arbExpression({ ...options, maxDepth: 2 });
 	const pipeline = fc.array(fc.oneof(
@@ -311,6 +313,22 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	return fc.oneof({ arbitrary: statement, weight: 4 }, { arbitrary: positional, weight: 1 }, { arbitrary: pipeline, weight: 2 }, {
 		arbitrary: fc.constantFrom(...VALID_SEEDS.filter(seed => seed.grammar === 'update').map(seed => ({ arrayFilters: seed.arrayFilters, update: seed.raw }) as UpdateCase)),
 		weight: 1
+	});
+}
+
+/**
+ * A list's path and, when its elements are documents, a field of theirs, for a positional update: from `space`'s
+ * lists when given, otherwise `lines` and its `qty`.
+ */
+function arrayPath(space?: PathSpace): fc.Arbitrary<readonly [string, string | undefined]> {
+	const lists = (space ?? []).filter(({ kind }) => kind === 'array').map(({ path }) => path);
+
+	if (lists.length === 0) return fc.constant(['lines', 'qty'] as const);
+
+	return fc.constantFrom(...lists).chain((list): fc.Arbitrary<readonly [string, string | undefined]> => {
+		const children = (space ?? []).filter(({ kind, path }) => kind !== 'array' && path.startsWith(`${list}.`) && !path.slice(list.length + 1).includes('.')).map(({ path }) => path.slice(list.length + 1));
+
+		return children.length > 0 ? fc.constantFrom(...children).map(child => [list, child] as const) : fc.constant([list, undefined] as const);
 	});
 }
 
@@ -351,6 +369,8 @@ function operand(op: ExprOperatorName, inner: fc.Arbitrary<unknown>): fc.Arbitra
 		case 'named': {
 			const names = Object.keys(spec.args);
 			const required = spec.required ?? [];
+			if (spec.rule === 'zip') return fc.tuple(fc.array(inner, { maxLength: 2, minLength: 1 }), fc.boolean()).map(([inputs, isLongest]) => ({ inputs, useLongestLength: isLongest }));
+
 			const calendar = spec.rule === 'calendar' ? fc.constantFrom(['year', 'month', 'day'], ['isoWeekYear', 'isoWeek']) : undefined;
 			const chosen = calendar ?? fc.subarray(names.filter(name => !required.includes(name)), { minLength: required.length > 0 ? 0 : 1 }).map(optional => [...required, ...optional]);
 

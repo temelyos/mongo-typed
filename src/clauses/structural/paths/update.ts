@@ -11,7 +11,7 @@ import { mapList } from '../../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, assertPushSort, assertRenameTarget, assertUpdatePathLength } from '../../update/operators.js';
 import { assertUpsertDepth } from '../../update/upsert.js';
 import { comparedValues, mapElementMatch, mapFilter } from './filter.js';
-import { elementSpace, offerKeys, refused, rootTranslate, texts } from './shared.js';
+import { elementSpace, refused, relativeKeys, rootTranslate, texts } from './shared.js';
 
 /** The operators storing the value they are given. */
 const storing: ReadonlySet<string> = new Set(['$addToSet', '$max', '$min', '$push', '$set', '$setOnInsert']);
@@ -45,23 +45,22 @@ function listsOf(clauses: readonly UpdateClause[], resolve: SegmentResolver | un
 }
 
 /**
- * An array filter's fields moved: `map` is given each as the lists it filters (`lines.$[l].qty` for `l.qty`), once
- * per list the update names it by; the new path's part after `$[l]` is the field, the same for every list, or refused.
+ * An array filter's fields renamed as the lists they filter (`lines.$[l].qty` for `l.qty`), once per list the update
+ * names it by; the new path's part after `$[l]` is the field, the same for every list, or refused.
  */
 function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, readonly string[]>, read: ReadonlyMap<string, SegmentResolver | undefined>, mapping: Mapping): ArrayFilterEntry {
 	if ('kind' in entry) return entry;
 
 	const { identifier } = entry;
 	const resolve = read.get(identifier);
+	const listTranslate = rootTranslate(mapping, 'update');
 	const translate: Translate = (path) => {
 		const rest = path.raw.slice(identifier.length + 1);
-		const pairs: { from: string, to: string }[] = [];
 		let found: string | undefined;
 
 		for (const list of lists.get(identifier) ?? []) {
 			const whole = parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.resolve });
-			const next = mapping.map(whole, { role: 'arrayFilter' });
-			const moved = next === undefined ? whole : typeof next === 'string' ? parsePath(next, 'update', { resolve: mapping.resolve }) : next;
+			const moved = listTranslate(whole) ?? whole;
 			const at = moved.segments.findIndex(segment => segment.kind === 'filtered' && segment.identifier === identifier);
 
 			if (at < 0) throw refused(moved.raw, `'${moved.raw}' no longer names $[${identifier}], whose array filter reads '${path.raw}'`);
@@ -70,11 +69,8 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 
 			if (found !== undefined && found !== field) throw refused(path.raw, `The lists $[${identifier}] filters move '${path.raw}' apart: '${found}' and '${field}'`);
 			found = field;
-			if (moved.raw !== whole.raw) pairs.push({ from: whole.raw, to: moved.raw });
 		}
 
-		// Moved as each list names it, whether or not its field changes: values below it are offered by those paths.
-		mapping.moved.push(...pairs);
 		if (found === undefined || found === path.raw) return undefined;
 
 		return parsePath(found, 'arrayFilter', { resolve });
@@ -119,8 +115,7 @@ function mapPushSort(entry: Extract<UpdateEntry, { form: 'each' }>, path: FieldP
 }
 
 export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): OperatorUpdateTree {
-	const entryTranslate = rootTranslate(mapping, 'entry', 'update');
-	const targetTranslate = rootTranslate(mapping, 'renameTarget', 'update');
+	const entryTranslate = rootTranslate(mapping, 'update');
 	const clauses = mapList(update.clauses, (clause): UpdateClause => {
 		const entries = mapList(clause.entries, (entry): UpdateEntry => {
 			const path = entryTranslate(entry.path) ?? entry.path;
@@ -130,14 +125,14 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 			switch (entry.op) {
 				case '$pull': {
 					// A condition on the elements themselves compares them whole, as an `$in` of objects does.
-					if (entry.match.kind === 'condition') for (const value of comparedValues(entry.match.condition)) offerKeys(mapping, entry.path.raw, value);
+					if (entry.match.kind === 'condition') for (const value of comparedValues(entry.match.condition)) relativeKeys(mapping, entry.path.raw, value);
 
 					const match = mapElementMatch(entry.match, elementSpace(mapping, entry.path, path, []), undefined, undefined, mapping);
 
 					return match === entry.match && path === entry.path ? entry : { match, op: '$pull', path };
 				}
 				case '$rename': {
-					const to = targetTranslate(entry.to) ?? entry.to;
+					const to = entryTranslate(entry.to) ?? entry.to;
 
 					if (path === entry.path && to === entry.to) return entry;
 					assertRenameTarget(path, to);
@@ -145,8 +140,8 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 					return { op: '$rename', path, to };
 				}
 				default:
-					// A value it stores, an object, is written whole: its keys name fields no move can rewrite, so each is offered.
-					for (const value of 'each' in entry ? entry.each : 'values' in entry ? entry.values : 'value' in entry && storing.has(entry.op) ? [entry.value] : []) offerKeys(mapping, entry.path.raw, value);
+					// A value it stores, an object, is written whole: its keys are read relative to the path.
+					for (const value of 'each' in entry ? entry.each : 'values' in entry ? entry.values : 'value' in entry && storing.has(entry.op) ? [entry.value] : []) relativeKeys(mapping, entry.path.raw, value);
 					if ('form' in entry && entry.form === 'each') return mapPushSort(entry, path, mapping);
 					return path === entry.path ? entry : { ...entry, path };
 			}

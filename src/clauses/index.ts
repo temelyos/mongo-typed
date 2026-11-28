@@ -77,7 +77,7 @@ export type { ValueSite } from './sites.js';
 export { deferredParts, flatten, replaceClauses, split } from './structural/filters.js';
 export type { ClauseSite, DeferredPart, FieldClause, FilterSplit, SplitOptions } from './structural/filters.js';
 export { mapPaths } from './structural/paths/index.js';
-export type { MapPathsOptions, PathMap, PathSite } from './structural/paths/index.js';
+export type { MapPathsOptions, PathRename } from './structural/paths/index.js';
 export { mergeProjections, narrowProjection, removeFromProjection } from './structural/projections.js';
 export { moveEntry, removeEntries, setEntry } from './structural/updates.js';
 export type { EntryTest, NewEntry } from './structural/updates.js';

@@ -8,9 +8,9 @@ import { isPlainObject } from '../../shared/objects.js';
 import { mapList } from '../../shared/walk.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { assertDistinct } from '../filters.js';
-import { gatherReads, offerKeys, referenceTranslate, refused, rootTranslate, texts } from './shared.js';
+import { gatherReads, referenceTranslate, refused, relativeKeys, rootTranslate, texts } from './shared.js';
 
-/** Whether `value` holds an object, whose keys name fields a move can't rewrite. */
+/** Whether `value` holds an object, whose keys name fields a rename can't rewrite. */
 function holdsObject(value: unknown): boolean {
 	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsObject));
 }
@@ -62,10 +62,10 @@ function mapCondition(condition: ConditionNode, space: Space, from: FieldPath | 
 	return ops === condition.ops ? condition : { kind: 'operators', ops };
 }
 
-/** A deferred clause's key moved whole, read without a schema (it isn't the filter's), its prefix moved alike; its value is the later parse's, its keys not offered. */
+/** A deferred clause's key moved whole, read without a schema (it isn't the filter's), its prefix moved alike; its value is the later parse's, its keys not read here. */
 function mapDeferred(clause: Extract<FilterClause, { kind: 'deferred' }>, mapping: Mapping): FilterClause {
-	const path = rootTranslate(mapping, 'field', 'filter', false)(clause.path) ?? clause.path;
-	const prefix = rootTranslate(mapping, 'field', 'filter')(clause.prefix) ?? clause.prefix;
+	const path = rootTranslate(mapping, 'filter', false)(clause.path) ?? clause.path;
+	const prefix = rootTranslate(mapping, 'filter')(clause.prefix) ?? clause.prefix;
 
 	if (path === clause.path && prefix === clause.prefix) return clause;
 	if (!path.raw.startsWith(`${prefix.raw}.`)) throw refused(path.raw, `The deferred clause at '${path.raw}' would leave its prefix '${prefix.raw}'`);
@@ -106,12 +106,12 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				const moved = space.translate(whole);
 				let path = clause.path;
 
-				// An object it compares with is read whole, and its keys name fields no move can rewrite: each is offered.
+				// An object it compares with is read whole, and its keys are read relative to it.
 				const objects = comparedValues(clause.condition).filter(holdsObject);
 
 				for (const row of objects.length > 0 ? space.rowsOf(whole) : []) {
 					mapping.reads.whole.push(row);
-					for (const value of objects) offerKeys(mapping, row, value);
+					for (const value of objects) relativeKeys(mapping, row, value);
 				}
 				if (moved) {
 					if (to && !moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
@@ -129,7 +129,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				return arms === clause.arms ? clause : { arms, kind: 'logical', op: clause.op };
 			}
 			case 'operator':
-				if (clause.op === '$where' || clause.op === '$jsonSchema') mapping.reads.unfollowable ??= `The filter reads fields by name (${clause.op})`;
+				if (clause.op === '$where' || clause.op === '$jsonSchema') mapping.reads.unknowable ??= `The filter reads fields by name (${clause.op})`;
 				return clause;
 		}
 	});
@@ -145,7 +145,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 
 /** `filter`, a whole filter, its paths moved from the row's root. */
 export function mapFilterTree<TFilter extends FilterTree>(filter: TFilter, mapping: Mapping): TFilter {
-	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowsOf: path => [path.raw], translate: rootTranslate(mapping, 'field', 'filter') };
+	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowsOf: path => [path.raw], translate: rootTranslate(mapping, 'filter') };
 
 	return mapFilter(filter, space, undefined, undefined, mapping);
 }

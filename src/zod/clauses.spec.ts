@@ -237,12 +237,12 @@ describe('modelClauses(): transforms read what they add by the model', () => {
 		assert.deepEqual(kindsOf(added!.path), ['field', 'key']);
 	});
 
-	it('reads a path mapPaths returns by the schema', () => {
-		const filter = mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), path => (path.raw === 'lines.0.qty' ? 'lines.1.qty' : undefined));
+	it('reads a path mapPaths renames by the schema', () => {
+		const filter = mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), [{ from: 'lines.0', to: 'lines.1' }]);
 
 		assert.deepEqual(fieldConditions(filter).map(({ path }) => kindsOf(path)), [['field', 'index', 'field']]);
 
-		const labels = mapPaths(clauses.parseUpdate({ $set: { 'labels.07': 'x' } }), () => 'labels.09');
+		const labels = mapPaths(clauses.parseUpdate({ $set: { 'labels.07': 'x' } }), [{ from: 'labels.07', to: 'labels.09' }]);
 
 		assert.deepEqual(labels.form === 'operators' && kindsOf(labels.clauses[0]!.entries[0]!.path), ['field', 'key']);
 	});

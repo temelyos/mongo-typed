@@ -34,7 +34,7 @@ function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: Fiel
 export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping): ProjectionTree {
 	const isStage = projection.grammar === 'aggregation';
 	// A stage's field paths are checked as the stage checks them, before they are read.
-	const translate = isStage ? rootTranslate(mapping, 'field', 'expression', true, raw => assertStageFieldPath('$project', raw)) : rootTranslate(mapping, 'field', 'projection');
+	const translate = isStage ? rootTranslate(mapping, 'expression', true, raw => assertStageFieldPath('$project', raw)) : rootTranslate(mapping, 'projection');
 	const leaves = (entry: ProjectionEntry): ProjectionEntry[] => (entry.kind === 'nested' ? entry.entries.flatMap(leaves) : [entry]);
 	const entries = projection.entries.flatMap((entry) => {
 		const each = leaves(entry);

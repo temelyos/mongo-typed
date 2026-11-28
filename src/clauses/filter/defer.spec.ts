@@ -91,7 +91,7 @@ describe('deferred clauses', () => {
 		const filter = parseFilter({ 'customer.name': 'a', 'status': 'open' }, { defer });
 
 		assert.deepEqual(written(mapValues(filter, () => true, () => 'changed')), { 'customer.name': 'a', 'status': 'changed' });
-		assert.deepEqual(written(mapPaths(filter, path => `moved.${path.raw}`)), { 'moved.customer.name': 'a', 'moved.status': 'open' });
+		assert.deepEqual(written(mapPaths(filter, [{ from: '', to: 'moved' }])), { 'moved.customer.name': 'a', 'moved.status': 'open' });
 		assert.deepEqual(written(replaceClauses(filter, () => true, () => null)), { 'customer.name': 'a' });
 	});
 
@@ -102,7 +102,7 @@ describe('deferred clauses', () => {
 
 		assert.deepEqual(deferredParts(replaced).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'a' }, { name: 'a' }] }]]);
 		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => ({ ...deferred, value: JSON.parse('{"__proto__": 1}') })), { code: 'UnsafeKey' });
-		assert.throws(() => mapPaths(filter, path => (path.raw === 'customer.name' ? `customer.${'x.'.repeat(180)}name` : undefined)), { code: 'InvalidClause' });
+		assert.throws(() => mapPaths(filter, [{ from: 'customer.name', to: `customer.${'x.'.repeat(180)}name` }]), { code: 'InvalidClause' });
 	});
 
 	it('are refused where deferral doesn\'t reach: inside $or, $nor, $not or $elemMatch', () => {

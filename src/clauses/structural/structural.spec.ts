@@ -59,6 +59,15 @@ function assertKeptExact(output: FilterTree, input: FilterTree, raw: Record<stri
 }
 
 /** A stable choice of half the strings it is given. */
+/** Renames to try on `raw`, a filter or update: one top-level field picked by `seed`, and the whole row prefixed. */
+function renamesOf(raw: unknown, seed: number): { from: string, to: string }[][] {
+	const keys = Object.entries(raw as object).flatMap(([key, value]) => (key.startsWith('$') ? (value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []) : [key]));
+	const fields = [...new Set(keys.map(key => key.split('.')[0]!).filter(field => field !== '' && !field.startsWith('$')))];
+	const picked = fields.find(field => isPicked(field, seed));
+
+	return [...(picked ? [[{ from: picked, to: `moved.${picked}` }]] : []), [{ from: '', to: 'moved' }]];
+}
+
 function isPicked(text: string, seed: number): boolean {
 	let hash = seed;
 
@@ -118,18 +127,19 @@ describe('structural transforms of a filter', () => {
 	it('mapPaths: closed, exact, and the same tree when no path moves', () => {
 		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
 			const tree = parseFilter(raw);
-			// A tree reading a field by name only is refused whatever moves; any other comes back as it was.
-			const same = accepted(() => mapPaths(tree, () => undefined));
+			assert.equal(mapPaths(tree, []), tree);
+			// A rename touching no path leaves the tree as it was, unless it reads what no path traces.
+			const absent = accepted(() => mapPaths(tree, [{ from: 'zz_absent', to: 'zz_other' }]));
 
-			if (!same) return;
-			assert.equal(same, tree);
-			assert.equal(mapPaths(tree, path => path.raw), tree);
+			if (absent) assert.equal(absent, tree);
 
-			const moved = accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)));
+			for (const renames of renamesOf(raw, seed)) {
+				const moved = accepted(() => mapPaths(tree, renames));
 
-			if (!moved) return;
-			assertClosed(moved, tree, raw);
-			assertKeptExact(moved, tree, raw);
+				if (!moved) continue;
+				assertClosed(moved, tree, raw);
+				assertKeptExact(moved, tree, raw);
+			}
 		}), { numRuns: NUM_RUNS });
 	});
 
@@ -156,13 +166,13 @@ describe('structural transforms of an update', () => {
 
 			assert.equal(removeEntries(tree, () => false), tree);
 			assert.equal(withoutOperator(tree, '$notThere'), tree);
-			assert.equal(mapPaths(tree, () => undefined), tree);
+			assert.equal(mapPaths(tree, []), tree);
 
 			const outputs = [
 				accepted(() => removeEntries(tree, pathMatcher(tree.clauses.flatMap(({ entries }) => entries.map(({ path }) => path)).filter(path => isPicked(path.raw, seed))))),
 				accepted(() => setEntry(tree, { op: '$set', path: 'zz_added', value: seed })),
 				accepted(() => withoutOperator(tree, tree.clauses[0]?.op ?? '$set')),
-				accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)))
+				...renamesOf(update, seed).map(renames => accepted(() => mapPaths(tree, renames)))
 			];
 			const first = tree.clauses[0]?.entries[0];
 

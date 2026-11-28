@@ -1,57 +1,50 @@
 /**
- * What every grammar's part of `mapPaths` shares: the map at work, the translation of paths from a filter's own root,
- * and the reads a move must not leave behind.
+ * What every grammar's part of `mapPaths` shares: the renames at work, the translation of paths from a filter's own
+ * root, and the reads a rename must not leave behind.
  */
 import type { ExpressionNode } from '../../expression/nodes.js';
 import type { TreeOptions } from '../../shared/raw.js';
 import type { Translate } from '../expressions.js';
 
-import { ClauseError, isClauseError } from '../../errors.js';
+import { ClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
 import { reads } from '../../expression/reads.js';
+import { serializeExpression } from '../../expression/serialize.js';
 import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
-import { isPathUnder, isPlainObject } from '../../shared/objects.js';
+import { isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
 
-/** What a path a `mapPaths` map is given is. Every path it is given is a path from the root. */
-export interface PathSite {
-	/**
-	 * `field` a filter's field (an element filter's, a deferred clause's key, a projection's), `entry` an update's path,
-	 * `renameTarget` a `$rename`'s target, `reference` a path an expression reads (`'$path'`, `'$$ROOT.path'`) or one
-	 * inside a value the tree holds, `arrayFilter` an array filter's field, written as the list it filters
-	 * (`lines.$[l].qty` for `l.qty`).
-	 */
-	readonly role: 'arrayFilter' | 'entry' | 'field' | 'reference' | 'renameTarget'
+/** A prefix rename: `from` and everything below it moved to `to`; `from: ''` prefixes the whole row. */
+export interface PathRename {
+	readonly from: string,
+	readonly to: string
 }
 
-/** What a map returns: a path, written or parsed, or `undefined` to keep the one given. */
-export type PathMap = (path: FieldPath, site: PathSite) => FieldPath | string | undefined;
-
-/** How `mapPaths` reads a path a map returns as a string: `resolve`, another schema's, for a move into it. */
+/** How `mapPaths` reads a renamed path: `resolve`, another schema's, for a move into it. */
 export interface MapPathsOptions {
 	readonly resolve?: SegmentResolver
 }
 
-/** What the tree reads that no rewrite of its paths reaches, gathered as the map walks it. */
+/** What the tree reads that no rewrite of its paths reaches, gathered as the renames walk it. */
 export interface Reads {
+	/** Paths read from the row by a name no rewrite reaches (a `$getField` of a plain name, with no input). */
+	readonly fixed: string[],
 	/**
-	 * Each path inside a value the tree holds (a key of an object it compares or stores): offered to the map, which may
-	 * move it only with its base.
+	 * Reads relative to a base the rewrite does reach: below a variable standing for a path (`$$this.sku` over
+	 * `$lines`), the keys of a value compared or stored at a path, a `$getField` of an input.
 	 */
-	readonly offered: { readonly base: string, readonly below: string }[],
-	/** Why no move can be followed, where the tree reads what only plain references would let a move rewrite. */
-	unfollowable?: string,
-	/** Each path read whole (a reference, an object compared whole): a move below one must keep its place below it. */
+	readonly relative: { readonly base: string, readonly below: string }[],
+	/** Why no rename can be followed, where the tree reads what no path traces. */
+	unknowable?: string,
+	/** Each path read whole (a reference, an object compared whole): a rename below one changes what is read. */
 	readonly whole: string[]
 }
 
-/** A map at work: the schema new paths are read by, the paths it moved, and what the tree reads that no rewrite reaches. */
+/** The renames at work: the schema renamed paths are read by, and what the tree reads that no rewrite reaches. */
 export interface Mapping {
-	readonly map: PathMap,
-	/** Each path moved, from where to where, both from the root. */
-	readonly moved: { readonly from: string, readonly to: string }[],
 	readonly options: TreeOptions,
 	readonly reads: Reads,
+	readonly renames: readonly PathRename[],
 	readonly resolve: SegmentResolver | undefined
 }
 
@@ -64,51 +57,47 @@ export interface Space {
 	readonly translate: Translate
 }
 
-/** The map's answer for `path`, a path from the root it may never have met in the tree: the new path, or `undefined`. */
-function ask(mapping: Mapping, path: string): string | undefined {
-	let parsed: FieldPath;
+const comparisons: ReadonlySet<string> = new Set(['$cmp', '$eq', '$gt', '$gte', '$lt', '$lte', '$ne']);
 
-	// A key no path spells (an empty one, one of a `$`) names no field a map moves.
-	try {
-		parsed = parsePath(path, 'update', { resolve: mapping.resolve });
-	} catch (error) {
-		if (isClauseError(error)) return undefined;
-		throw error;
+/** Refuses `renames` where two overlap (one `from` at or below another, a path two places to go) or one moves a field to the row itself. */
+export function assertRenames(renames: readonly PathRename[]): void {
+	for (const [index, { from, to }] of renames.entries()) {
+		if (to === '' && from !== '') throw refused(from, `The rename of '${from}' names no path to move it to`);
+		if (fieldOf(from) !== from || fieldOf(to) !== to) throw refused(from, `The rename of '${from}' to '${to}' names a positional segment: renames name fields alone`);
+
+		const other = renames.slice(index + 1).find(each => overlaps(each.from, from));
+
+		if (other) throw refused(from, `The renames of '${from || 'the row'}' and '${other.from || 'the row'}' overlap: one lies at or below the other`);
 	}
-
-	const answer = mapping.map(parsed, { role: 'reference' });
-
-	return answer === undefined ? undefined : typeof answer === 'string' ? answer : answer.raw;
 }
 
 /**
- * Refuses the map's moves where a read it can't rewrite would be left behind: any move, where the tree reads what only
- * a plain reference lets it rewrite; a key of a value the tree holds moved apart from its base (the map is offered
- * each); a path below one read whole moved out of its place below it.
+ * Refuses the renames where a read no rewrite reaches would be left behind: any rename, where the tree reads what no
+ * path traces; one moving part of what a relative read reaches but not its base; one at, above or below a path read
+ * from the row by name; one strictly below a path read whole.
  */
 export function assertFollowed(mapping: Mapping): void {
-	const { offered, unfollowable, whole } = mapping.reads;
-	const { moved } = mapping;
+	const { fixed, relative, unknowable, whole } = mapping.reads;
+	const froms = mapping.renames.map(({ from }) => from);
 
-	if (moved.length > 0 && unfollowable) throw refused(moved[0]!.from, `${unfollowable}: mapPaths follows plain references alone, so it moves nothing here`);
+	if (froms.length === 0) return;
+	if (unknowable) throw refused('', `${unknowable}: no rename can be followed`);
 
-	const placeOf = (path: string) => moved.find(({ from }) => from === path)?.to ?? path;
-	const offers = new Map<string, string>();
-
-	for (const { base, below } of offered) {
+	for (const { base, below } of relative) {
 		const path = joined(base, below);
-		const expected = joined(placeOf(base), below);
-		const at = ask(mapping, path) ?? (placeOf(base) === base ? path : expected);
+		const from = froms.find(each => isBelow(base, each) && overlaps(each, path));
 
-		if (at !== expected) throw refused(path, `'${path}' sits inside a value the tree holds, whose keys a move can't rewrite: it may move only with '${base}'`);
-		offers.set(path, expected);
+		if (from !== undefined) throw refused(path, `The rename of '${from}' moves part of '${path}', read relative to '${base}', but not '${base}' itself`);
 	}
+	for (const path of fixed) {
+		const from = froms.find(each => overlaps(each, path));
 
-	for (const path of [...whole, ...offers.keys()]) {
-		const to = offers.get(path) ?? placeOf(path);
-		const broken = moved.find(({ from, to: next }) => isPathUnder(path, from) && next !== `${to}${from.slice(path.length)}`);
+		if (from !== undefined) throw refused(path, `'${path}' is read from the row by name, which no rename rewrites: the rename of '${from || 'the row'}' would move it`);
+	}
+	for (const path of whole) {
+		const from = froms.find(each => isBelow(path, each));
 
-		if (broken) throw refused(broken.from, `'${path}' is read whole: moving '${broken.from}' out of its place below it changes what is read`);
+		if (from !== undefined) throw refused(from, `'${path}' is read whole: the rename of '${from}' changes what is read`);
 	}
 }
 
@@ -135,10 +124,34 @@ function childrenOf(node: ExpressionNode): ExpressionNode[] {
 	}
 }
 
-/** The space of the elements of the array at `from` (and, moved, at `to`): its paths read below them. */
+/** Each object an expression writes and compares directly with a plain reference (`$eq: ['$a', { b: 1 }]`): the node, the path, the value. */
+function comparedObjects(expression: ExpressionNode): { node: ExpressionNode, path: string, value: unknown }[] {
+	const found: { node: ExpressionNode, path: string, value: unknown }[] = [];
+	const stack = [expression];
+	const pathOf = (arg: ExpressionNode) => (arg.kind === 'fieldRef' ? arg.path.raw : arg.kind === 'variable' && (arg.name === 'ROOT' || arg.name === 'CURRENT') && arg.path ? arg.path.raw : undefined);
+
+	while (stack.length > 0) {
+		const node = stack.pop()!;
+
+		if (node.kind === 'operator' && node.form === 'list' && node.args.length === 2 && comparisons.has(node.op)) {
+			for (const [ref, other] of [[node.args[0]!, node.args[1]!], [node.args[1]!, node.args[0]!]] as const) {
+				const path = pathOf(ref);
+				const read = reads(other);
+
+				if (path === undefined || !isObjectLiteral(other) || read.paths.length > 0 || read.through.length > 0) continue;
+				found.push({ node: other, path, value: other.kind === 'value' || (other.kind === 'operator' && other.form === 'literal') ? (other as { value: unknown }).value : serializeExpression(other) });
+			}
+		}
+		stack.push(...childrenOf(node));
+	}
+
+	return found;
+}
+
+/** The space of the elements of the array at `from` (and, renamed, at `to`): its paths read below them. */
 export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, prefix: readonly string[]): Space {
 	// The array may sit below a positional segment (`xs.$.items`): its whole paths are read as an update's.
-	const translate = rootTranslate(mapping, 'field', 'update');
+	const translate = rootTranslate(mapping, 'update');
 
 	return {
 		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
@@ -154,21 +167,41 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 	};
 }
 
+/** The field a path names, its positional segments (`$`, `$[]`, `$[e]`) left out: what renames compare by. */
+function fieldOf(raw: string): string {
+	return raw === '' ? '' : raw.split('.').filter(segment => !/^\$(\[[^\]]*\])?$/.test(segment)).join('.');
+}
+
 /**
  * What `expression` reads, gathered into `mapping`'s reads. Plain references (`'$a'`, `'$$ROOT.a'`, `'$$CURRENT.a'`)
- * are rewritten; anything else a move would have to follow leaves the tree unfollowable, so any move is refused: a
- * variable the expression binds read, the row read whole, a system variable rebound, a read by name, an object written
- * (whose keys may name fields: which base they lie below, only a plain reference could say).
+ * are rewritten; reads below a variable standing for a path, a `$getField` of an input, and the keys of an object
+ * compared directly with a plain reference are relative to a base the rewrite reaches; a `$getField` of the row reads a
+ * fixed path. What no path traces leaves the tree unknowable, so any rename is refused: the row read whole or through
+ * an alias, a system variable rebound, a variable standing for a computed value, a read by a name no path traces, an
+ * object written anywhere else.
  */
 export function gatherReads(expression: ExpressionNode, mapping: Mapping): void {
 	const found = reads(expression);
 	const gathered = mapping.reads;
+	const compared = new Set<ExpressionNode>();
 
-	gathered.unfollowable ??= found.isByName ? 'An expression reads a field by a name it holds as data'
+	for (const { node, path, value } of comparedObjects(expression)) {
+		compared.add(node);
+		relativeKeys(mapping, path, value);
+	}
+	for (const { base, below } of found.through) {
+		if (base !== undefined && base !== '') gathered.relative.push({ base, below });
+	}
+	for (const { base, name } of found.named) {
+		if (base === '') gathered.fixed.push(name);
+		else if (base !== undefined) gathered.relative.push({ base, below: name });
+	}
+
+	gathered.unknowable ??= found.isNameUntraced ? 'An expression reads a field by a name no path traces'
 		: found.isRebound ? 'An expression rebinds a system variable'
-			: found.paths.includes('') ? 'An expression reads the row whole'
-				: found.through.length > 0 ? `An expression reads its own variable $$${found.through[0]!.variable}`
-					: holdsObject(expression) ? 'An expression writes an object, whose keys may name fields'
+			: found.paths.includes('') || found.through.some(({ base }) => base === '') ? 'An expression reads the row whole, or through an alias'
+				: found.through.some(({ base }) => base === undefined) || found.named.some(({ base }) => base === undefined) ? 'An expression reads below a value computed from the row'
+					: holdsObject(expression, compared) ? 'An expression writes an object, whose keys may name fields below no path it traces'
 						: undefined;
 
 	// What is read whole, less what is read for its shape alone (a size, a type).
@@ -182,13 +215,14 @@ export function gatherReads(expression: ExpressionNode, mapping: Mapping): void 
 	}
 }
 
-/** Whether `expression` writes an object anywhere. */
-function holdsObject(expression: ExpressionNode): boolean {
+/** Whether `expression` writes an object anywhere but where `compared` holds it. */
+function holdsObject(expression: ExpressionNode, compared: ReadonlySet<ExpressionNode>): boolean {
 	const stack = [expression];
 
 	while (stack.length > 0) {
 		const node = stack.pop()!;
 
+		if (compared.has(node)) continue;
 		if (isObjectLiteral(node)) return true;
 		stack.push(...childrenOf(node));
 	}
@@ -198,6 +232,13 @@ function holdsObject(expression: ExpressionNode): boolean {
 
 function holdsPlainObject(value: unknown): boolean {
 	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsPlainObject));
+}
+
+/** Whether field `path` lies strictly below `base` (`''` the row's), positional segments aside. */
+function isBelow(base: string, path: string): boolean {
+	const [above, below] = [fieldOf(base), fieldOf(path)];
+
+	return above === '' ? below !== '' : below.startsWith(`${above}.`);
 }
 
 /** Whether `node` writes an object: an expression document, or a constant holding one. */
@@ -231,17 +272,14 @@ function keyPaths(value: unknown, at = '', found = new Set<string>()): Set<strin
 	return found;
 }
 
-/**
- * Offers the map each key path inside `value`, a value the tree holds at `base`: it may move one only with `base`. A
- * dotted key (`{ 'a.b': 1 }`) is offered as the path it spells, so a move of its prefix is refused too.
- */
-export function offerKeys(mapping: Mapping, base: string, value: unknown): void {
-	for (const below of keyPaths(value)) mapping.reads.offered.push({ base, below });
+/** Whether one field path is the other, or lies below it. */
+function overlaps(a: string, b: string): boolean {
+	return fieldOf(a) === fieldOf(b) || isBelow(a, b) || isBelow(b, a);
 }
 
-/** `mapping`'s map for the paths an expression reads: each from the root, read in the expression grammar, held to its length. */
+/** `mapping`'s renames for the paths an expression reads: each from the root, read in the expression grammar, held to its length. */
 export function referenceTranslate(mapping: Mapping): Translate {
-	const translate = rootTranslate(mapping, 'reference', 'expression');
+	const translate = rootTranslate(mapping, 'expression');
 
 	return (path) => {
 		const moved = translate(path);
@@ -256,23 +294,59 @@ export function refused(path: string, detail: string): ClauseError {
 	return new ClauseError('TransformRefused', path, detail);
 }
 
-/** `mapping`'s map as a translation of paths from the root, a string it returns read in `grammar`, by the tree's schema or, `isSchemaRead` false, without. */
-export function rootTranslate(mapping: Mapping, role: PathSite['role'], grammar: PathGrammar, isSchemaRead = true, check?: (raw: string) => void): Translate {
+/**
+ * Each key path inside `value`, a value the tree compares or stores at `base`, as a read relative to `base`: no
+ * rewrite reaches inside a value. A dotted key (`{ 'a.b': 1 }`) is read as the path it spells.
+ */
+export function relativeKeys(mapping: Mapping, base: string, value: unknown): void {
+	for (const below of keyPaths(value)) mapping.reads.relative.push({ base, below });
+}
+
+/**
+ * `path` renamed: the rename whose `from` is at or above it, by field (positional segments aside, digits matched as
+ * written), its `from` part written as `to`; `undefined` where none is. A rename reaching through a positional segment
+ * (`xs.k` for `xs.$[e].k`) may rename only what lies below the last one; otherwise it is refused.
+ */
+function renamed(path: FieldPath, renames: readonly PathRename[]): string | undefined {
+	const fields = path.segments.flatMap((segment, index) => (isPositionalSegment(segment) ? [] : [{ index, text: segment.text }]));
+
+	for (const { from, to } of renames) {
+		if (from === '') return joined(to, path.raw);
+
+		const parts = from.split('.');
+
+		if (parts.length > fields.length || parts.some((part, index) => fields[index]!.text !== part)) continue;
+
+		const end = fields[parts.length - 1]!.index + 1;
+		const head = path.segments.slice(0, end);
+		const tail = path.segments.slice(end).map(({ text }) => text);
+
+		if (head.length === parts.length) return [to, ...tail].join('.');
+
+		// Through a positional segment, only what lies below the last one may be renamed: the list it names stays.
+		const last = head.length - 1 - [...head].reverse().findIndex(isPositionalSegment);
+		const kept = head.slice(0, last).filter(segment => !isPositionalSegment(segment)).length;
+		const targets = to.split('.');
+
+		if (targets.length <= kept || targets.slice(0, kept).some((target, index) => target !== parts[index])) throw refused(path.raw, `The rename of '${from}' to '${to}' reaches through a positional segment of '${path.raw}': it may rename only what lies below it`);
+
+		return [...head.slice(0, last + 1).map(({ text }) => text), ...targets.slice(kept), ...tail].join('.');
+	}
+
+	return undefined;
+}
+
+/** `mapping`'s renames as a translation of paths from the root, a path renamed read in `grammar`, by the tree's schema or, `isSchemaRead` false, without. */
+export function rootTranslate(mapping: Mapping, grammar: PathGrammar, isSchemaRead = true, check?: (raw: string) => void): Translate {
 	const resolve = isSchemaRead ? mapping.resolve : undefined;
 
 	return (path) => {
-		const next = mapping.map(path, { role });
+		const next = renamed(path, mapping.renames);
 
-		if (next === undefined) return undefined;
+		if (next === undefined || next === path.raw) return undefined;
+		check?.(next);
 
-		check?.(typeof next === 'string' ? next : next.raw);
-
-		const parsed = typeof next === 'string' ? parsePath(next, grammar, { resolve }) : next;
-
-		if (parsed.raw === path.raw) return undefined;
-		mapping.moved.push({ from: path.raw, to: parsed.raw });
-
-		return parsed;
+		return parsePath(next, grammar, { resolve });
 	};
 }
 

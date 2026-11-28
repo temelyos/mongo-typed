@@ -28,6 +28,11 @@ export interface ExpressionReads {
 	 * `$arrayToObject` (which turn keys into data and back), a `$sortArray` by its elements' fields, or a script.
 	 */
 	isByName: boolean,
+	/**
+	 * Whether it reads a field by a name it holds as data that no path traces: all of `isByName` but a `$getField` of a
+	 * plain name, which `named` traces.
+	 */
+	isNameUntraced: boolean,
 	/** Whether it rebinds a system variable (`ROOT`, `CURRENT`, …), which MongoDB honours. */
 	isRebound: boolean,
 	/**
@@ -36,6 +41,11 @@ export interface ExpressionReads {
 	 * of a plain name reads that path, and is checkable.
 	 */
 	isUncheckable: boolean,
+	/**
+	 * Each `$getField` of a plain name: the name, and what it reads it from, the input's stored path (`''` the row's, with
+	 * no input), `undefined` for a computed input. Its path is in `paths` too.
+	 */
+	named: { readonly base: string | undefined, readonly name: string }[],
 	/** Each stored path whose whole value it reads, `''` for the row itself. */
 	paths: string[],
 	/**
@@ -43,7 +53,10 @@ export interface ExpressionReads {
 	 * `$type`). Still read (a size or a type tells something of it), but no field below it. Listed once per such read.
 	 */
 	shapeOnlyPaths: string[],
-	/** Each read of a variable the expression binds itself. */
+	/**
+	 * Each read of a variable the expression binds itself: precision on top of `paths`, which already holds what such a
+	 * read reaches (the list a `$map` iterates, the path a `$let` variable stands for), never needed for soundness.
+	 */
 	through: VariableRead[]
 }
 
@@ -101,11 +114,14 @@ function fieldPath(field: ExpressionNode | undefined, input: ExpressionNode | un
 
 	if (name === undefined) {
 		found.isUncheckable = true;
+		found.isNameUntraced = true;
 		if (field) read(field, bindings, found);
 		if (base !== undefined) found.paths.push(base);
 
 		return undefined;
 	}
+
+	found.named.push({ base, name });
 
 	return base === undefined ? undefined : storedPath(base, name);
 }
@@ -119,13 +135,21 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 	if ('isOpaque' in EXPR_OPERATORS[node.op]) {
 		found.isUncheckable = true;
 		found.isByName = true;
+		found.isNameUntraced = true;
 	}
-	if (byName.has(node.op)) found.isByName = true;
+	if (byName.has(node.op)) {
+		found.isByName = true;
+		// A $getField of a plain name is traced where it is read; every other read by name, not.
+		if (node.op !== '$getField') found.isNameUntraced = true;
+	}
 	// A $sortArray by its elements' fields names them as data.
 	if (node.op === '$sortArray' && node.form === 'named') {
 		const sortBy = (node.args as Record<string, ArgNode<any> | undefined>)['sortBy'];
 
-		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') found.isByName = true;
+		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') {
+			found.isByName = true;
+			found.isNameUntraced = true;
+		}
 	}
 
 	if (node.form === 'literal') return undefined;
@@ -226,7 +250,7 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 
 /** What `expression` reads: `'$path'` operands, and paths through `$$ROOT`, `$$CURRENT`, `$getField` and `$let` variables. */
 export function reads(expression: ExpressionNode): ExpressionReads {
-	const found: ExpressionReads = { isByName: false, isRebound: false, isUncheckable: false, paths: [], shapeOnlyPaths: [], through: [] };
+	const found: ExpressionReads = { isByName: false, isNameUntraced: false, isRebound: false, isUncheckable: false, named: [], paths: [], shapeOnlyPaths: [], through: [] };
 
 	read(expression, rowBindings, found);
 

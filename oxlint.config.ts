@@ -8,8 +8,8 @@ export default defineConfig({
 	overrides: [
 		{
 			// The operator tables are named as MongoDB's are, in capitals: EXPR_OPERATORS, FILTER_OPERATORS, STAGES; so is
-			// MAX_DEPTH, a table of limits by grammar.
-			files: ['src/clauses/operators/*.ts', 'src/clauses/shared/walk.ts'],
+			// MAX_DEPTH, a table of limits by grammar, and PARSE_REFUSAL_SEEDS, beside VALID_SEEDS and INVALID_SEEDS.
+			files: ['src/clauses/operators/*.ts', 'src/clauses/shared/walk.ts', 'src/testing/refusals.ts'],
 			rules: { '@temelyos/naming-convention': 'off' }
 		},
 		{

@@ -18,6 +18,7 @@ export type ClauseErrorCode =
 	| 'PathConflict'
 	| 'PipelineField'
 	| 'PipelineStage'
+	| 'PositionalCount'
 	| 'PositionalInFilter'
 	| 'RenameTarget'
 	| 'SparseArray'
@@ -43,6 +44,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'PathConflict',
 	'PipelineField',
 	'PipelineStage',
+	'PositionalCount',
 	'PositionalInFilter',
 	'RenameTarget',
 	'SparseArray',
@@ -52,8 +54,12 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'UnusedArrayFilter'
 ];
 
+/** What marks a `ClauseError`, the same in every copy of mongo-typed a program loads (a bundled one included). */
+const CLAUSE_ERROR = Symbol.for('mongo-typed.ClauseError');
+
+/** Whether `error` is a `ClauseError`, from this copy of mongo-typed or any other: it checks the brand, not the class. */
 export function isClauseError(error: unknown): error is ClauseError {
-	return error instanceof ClauseError;
+	return typeof error === 'object' && error !== null && (error as Record<symbol, unknown>)[CLAUSE_ERROR] === true;
 }
 
 /** A clause refused while parsing or querying it. `detail` is the message, in MongoDB's wording where MongoDB refuses it too. */
@@ -69,5 +75,6 @@ export class ClauseError extends Error {
 		this.code = code;
 		this.path = path;
 		this.detail = detail;
+		Object.defineProperty(this, CLAUSE_ERROR, { value: true });
 	}
 }

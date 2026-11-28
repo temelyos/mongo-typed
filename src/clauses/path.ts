@@ -95,7 +95,7 @@ export function parsePath(raw: string, grammar: PathGrammar, options: { prefix?:
 		if (!isPositionalSegment(segment.segment)) read.push(text);
 	}
 
-	if (segments.filter(segment => segment.kind === 'positional').length > 1) throw new ClauseError('InvalidClause', raw, `Too many positional (i.e. '$') elements found in path '${raw}'`);
+	if (segments.filter(segment => segment.kind === 'positional').length > 1) throw new ClauseError('PositionalCount', raw, `Too many positional (i.e. '$') elements found in path '${raw}'`);
 
 	return withDeclared({ field: fieldOfSegments(segments), raw, segments }, isDeclared);
 }

@@ -255,7 +255,7 @@ matches by `exact` or `within` only, and visits a node a value shares once per p
 
 ### Errors
 
-Every refusal is a `ClauseError` (`isClauseError(error)`), with a `code`, the `path` it sits at and a `detail`, in
+Every refusal is a `ClauseError` (`isClauseError(error)`, true across copies of mongo-typed), with a `code`, the `path` it sits at and a `detail`, in
 mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 
 | Code | Refused |
@@ -263,7 +263,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `DuplicateArrayFilter`, `MissingArrayFilter`, `UnusedArrayFilter` | array filters that repeat, are missing, or go unused |
 | `EmptySegment` | an empty path segment outside a filter |
 | `InvalidClause` | a clause mongod refuses whole (its planner, top-level-only operators, path length) |
-| `InvalidIdentifier` | an array filter or variable name mongod refuses |
+| `InvalidIdentifier` | an array filter identifier in a path (`$[Bad]`), or a variable name, mongod refuses |
 | `InvalidOperand` | an operand of the wrong shape, type, arity or range |
 | `MalformedIndex` | a zero-led position where a schema calls the segment an index |
 | `MatchedTwice` | an upsert seeding one path twice, or a path and one below it |
@@ -273,6 +273,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `OperatorSegment` | a `$`-prefixed segment or value key |
 | `PathConflict` | two update paths that conflict |
 | `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
+| `PositionalCount` | more than one `$` in an update path |
 | `PositionalInFilter` | a positional segment outside an update |
 | `RenameTarget` | a `$rename` target mongod refuses |
 | `SparseArray` | a list with holes, which BSON can't hold |
@@ -315,6 +316,9 @@ Needs `fast-check` (an optional peer).
   given; `arbInvalid()` draws clauses a parse must refuse, with their codes.
 - `differential(oldFn, newFn, arbitrary, options)` and `differentialAsync(...)`: run two implementations on the same
   inputs and report each difference not allowed by name.
+- `parseRefusals(names?)`: the decided refusals a parse makes (mixed operators, unsafe keys and `$` segments,
+  unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
+  `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
 ### Breaking changes from 1.x

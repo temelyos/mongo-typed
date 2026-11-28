@@ -170,3 +170,24 @@ describe('the nesting cap', () => {
 		assert.throws(() => parseUpdate({ $set: { ...set, f19999: 1 } }), { message: 'Updating the path \'f19999\' would create a conflict at \'f19999\'' });
 	});
 });
+
+describe('mapped filter values keep their meaning', () => {
+	const toPattern = () => /x/;
+
+	it('keeps a bare equality an equality when its value becomes a regular expression', () => {
+		const mapped = serialize(mapValues(parseFilter({ a: 'x' }), pathMatcher(['a']), toPattern));
+
+		assert.deepEqual(mapped, { a: { $eq: /x/ } });
+		assert.deepEqual(serialize(mapValues(parseFilter({ a: { $eq: 'x' } }), pathMatcher(['a']), toPattern)), { a: { $eq: /x/ } });
+	});
+
+	it('refuses a regular expression where it would be a pattern or mongod refuses it', () => {
+		for (const filter of [{ a: { $in: ['x'] } }, { a: { $nin: ['x'] } }, { a: { $all: ['x'] } }, { a: { $ne: 'x' } }, { a: { $gt: 'x' } }]) {
+			assert.throws(() => mapValues(parseFilter(filter), pathMatcher(['a']), toPattern), { code: 'InvalidOperand' }, JSON.stringify(filter));
+		}
+	});
+
+	it('keeps a pattern a pattern', () => {
+		assert.deepEqual(serialize(mapValues(parseFilter({ a: { $in: [/x/] } }), pathMatcher(['a']), () => /y/)), { a: { $in: [/y/] } });
+	});
+});

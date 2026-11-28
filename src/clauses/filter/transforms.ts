@@ -3,6 +3,7 @@ import type { ValueTake } from '../sites.js';
 import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { Context, RootContext, within } from '../context.js';
+import { ClauseError } from '../errors.js';
 import { constantNode } from '../expression/constant.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
@@ -15,6 +16,25 @@ export interface FilterValueOptions {
 
 const exprComparisons = new Set(['$cmp', '$eq', '$gt', '$gte', '$lt', '$lte', '$ne']);
 
+function isPattern(value: unknown): boolean {
+	return value instanceof RegExp || (value !== null && typeof value === 'object' && (value as { _bsontype?: unknown })._bsontype === 'BSONRegExp');
+}
+
+/**
+ * The operand `take` maps `site`'s to. A regular expression where a value was would match as a pattern, or be refused,
+ * anywhere but under `$eq`; refused, so the mapped filter keeps its operator's meaning. A bare equality is rewritten
+ * to `$eq` by its caller.
+ */
+function takeOperand(take: ValueTake, site: Parameters<ValueTake>[0]): unknown {
+	const value = takeValue(take, site);
+
+	if (site.op !== '$eq' && isPattern(value) && !isPattern(site.value)) {
+		throw new ClauseError('InvalidOperand', site.path.raw, `A value mapped to a regular expression at '${site.path.raw}' would no longer be a value under ${site.op}`);
+	}
+
+	return value;
+}
+
 function mapAllItem(item: AllItemNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): AllItemNode {
 	if (item.kind === 'elemMatch') {
 		const mapped = mapElementMatch(item.match, path, match, take, options, context);
@@ -24,7 +44,7 @@ function mapAllItem(item: AllItemNode, path: FieldPath, match: PathMatch, take: 
 
 	if (!matches(match, path)) return item;
 
-	const value = takeValue(take, { context, op: '$all', path, role: 'operand', value: item.value });
+	const value = takeOperand(take, { context, op: '$all', path, role: 'operand', value: item.value });
 
 	return Object.is(value, item.value) ? item : { kind: 'value', value };
 }
@@ -60,7 +80,10 @@ function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatc
 
 		const value = takeValue(take, { context, op: '$eq', path, role: 'operand', value: condition.value });
 
-		return Object.is(value, condition.value) ? condition : { kind: 'equals', value };
+		if (Object.is(value, condition.value)) return condition;
+
+		// A regular expression alone is a pattern: `$eq` keeps it an equality.
+		return isPattern(value) && !isPattern(condition.value) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
 	}
 
 	const ops = mapList(condition.ops, node => mapOperator(node, path, match, take, options, context));
@@ -171,7 +194,7 @@ function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch
 		case '$ne': {
 			if (!matches(match, path)) return node;
 
-			const value = takeValue(take, { context, op: node.op, path, role: 'operand', value: node.value });
+			const value = takeOperand(take, { context, op: node.op, path, role: 'operand', value: node.value });
 
 			return Object.is(value, node.value) ? node : { op: node.op, value };
 		}
@@ -179,7 +202,7 @@ function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch
 		case '$nin': {
 			if (!matches(match, path)) return node;
 
-			const values = mapList(node.values, value => takeValue(take, { context, op: node.op, path, role: 'operand', value }));
+			const values = mapList(node.values, value => takeOperand(take, { context, op: node.op, path, role: 'operand', value }));
 
 			return values === node.values ? node : { op: node.op, values };
 		}

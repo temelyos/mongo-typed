@@ -32,7 +32,7 @@ export interface ModelClauses<TModel extends z.ZodType<object>> {
 const cache = new WeakMap<z.ZodType, ModelClauses<any>>();
 
 /**
- * The parsers of every grammar for `model`, the repository's find or stored schema: each path is read by the
+ * The parsers of every grammar for `model`, a zod schema of the documents the clauses run against: each path is read by the
  * schema, so digits are told apart as an array index or a record key, and a path says whether the model declares it.
  */
 export function modelClauses<TModel extends z.ZodType<object>>(model: TModel): ModelClauses<TModel> {

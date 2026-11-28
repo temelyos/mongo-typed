@@ -1,6 +1,5 @@
 /**
- * Probes added after the first recording, appended so the earlier ones keep their places in recorded.json; all of
- * them are asked again by `record-mongod.ts --later`.
+ * More probes, beside cases.ts and more-cases.ts: the rules checked after the first ones, each group by what it probes.
  */
 import type { ProbeCase } from './cases.js';
 

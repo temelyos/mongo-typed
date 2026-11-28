@@ -1,7 +1,7 @@
 {
 	"name": "mongo-typed",
 	"version": "2.0.0",
-	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data repository layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
+	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
 	"author": "SecureDataSystems",
 	"license": "MIT",
 	"repository": {
@@ -41,6 +41,7 @@
 		"lint:fix": "temelyos-oxlint-fix",
 		"prune": "node scripts/prune.mjs",
 		"test": "npm run type-check && tsx --tsconfig ./tsconfig.build.json --test \"./src/**/*.{spec,test}.ts\" \"./test/**/*.{spec,test}.ts\"",
+		"test:mongod": "tsx --tsconfig ./tsconfig.build.json --test \"./test/mongod/*.spec.ts\"",
 		"type-check": "tsc -p tsconfig.json"
 	},
 	"peerDependencies": {

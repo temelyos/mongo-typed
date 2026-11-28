@@ -4,7 +4,7 @@ TypeScript utility types for building strongly-typed MongoDB filters, updates, a
 
 ## Overview
 
-`mongo-typed` provides type-safe MongoDB-style query, update, and aggregation utilities in TypeScript. It is designed to assist with building fully-typed data repository layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.
+`mongo-typed` provides type-safe MongoDB-style query, update, and aggregation utilities in TypeScript. It is designed to assist with building fully-typed data layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.
 
 Whether you're working with an actual MongoDB database or implementing similar patterns in your application logic, `mongo-typed` gives you strong typing for common Mongo operations like filters, updates, and aggregation pipelines.
 
@@ -144,8 +144,8 @@ class MyFindById<TInput extends object, TOutput extends object = TInput>
   build() { return { ...this.options }; }
 }
 
-// Usage in a repository
-class UserRepository {
+// Usage in a data layer
+class UserStore {
   find(filter?: Filter<User>) {
     return new MyFind<User>(this.collection, filter ? { filter } : {});
   }

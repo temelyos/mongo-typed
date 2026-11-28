@@ -1,6 +1,6 @@
 /**
- * Clauses to ask mongod about: each is sent as it is, and mongod's answer (accepted, or its error) is recorded by
- * record-mongod.ts. `build` makes values JSON can't hold (BSON classes), from the driver's `bson`.
+ * Clauses to ask mongod about: each is sent as it is (ask.ts), and mongod's answer (accepted, or its error) compared
+ * with the parse's by mongod.spec.ts. BSON values come from the driver's `bson`, passed in.
  */
 
 export type ProbeCase =

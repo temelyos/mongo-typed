@@ -1,5 +1,5 @@
 /**
- * Starts a throwaway mongod for the recorders here: `MONGOD_BIN` is a mongod binary, `MONGODB_DRIVER` the directory of
+ * Starts a throwaway mongod for the probe spec here: `MONGOD_BIN` is a mongod binary, `MONGODB_DRIVER` the directory of
  * a `mongodb` driver package (with its `bson`). Neither is a dependency of mongo-typed. Its dbpath is removed on stop.
  */
 import { spawn } from 'node:child_process';

@@ -1,3 +1,7 @@
 coverage/
 dist/
 node_modules/
+
+# Local probe and parity recordings: the probes run live against mongod (npm run test:mongod).
+test/mongod/recorded*.json
+test/parity/

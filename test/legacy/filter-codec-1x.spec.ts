@@ -38,7 +38,7 @@ const FORBIDDEN = ['config.password', 'owner'] as const;
 
 const OPTIONS = [{}, { untrusted: true }, { forbidden: true }, { forbidden: true, untrusted: true }] as const;
 
-/** The parse refusals decided beyond mongod's (Q1–Q2). */
+/** The parse refusals decided beyond mongod's: mixed operator objects, unsafe and `$`-prefixed keys and segments, unknown operators. */
 const DECIDED: readonly ClauseErrorCode[] = ['EmptySegment', 'MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnknownOperator', 'UnsafeKey'];
 
 /** mongod 8.0's operand, arity, depth and variable rules, from the tables. */
@@ -164,7 +164,7 @@ const differences: Readonly<Record<string, (filter: unknown, old: Outcome, next:
 	'a BSON value read as one value': bsonPropertiesOnly,
 	// A11: a DBRef is a reference, which no field's codec converts; 1.x converted it and reported where it couldn't.
 	'a DBRef left unconverted (A11)': dbRefIssuesOnly,
-	'a decided parse refusal (Q1–Q2)': parseRefuses(DECIDED),
+	'a decided parse refusal': parseRefuses(DECIDED),
 	'a table check (mongod 8.0)': parseRefuses(TABLE_CHECKS, clauseRefusals),
 	'the forbiddenFields option renamed forbiddenPaths': (_, old, next) => !old.ok && !next.ok
 		&& isSameClause(old.messages.map(message => message.replace('forbiddenFields', 'forbiddenPaths')), next.messages)

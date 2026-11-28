@@ -13,8 +13,8 @@ export default defineConfig({
 			rules: { '@temelyos/naming-convention': 'off' }
 		},
 		{
-			// The recorders name the BSON classes and the driver's client as the driver does, and their inputs in lower case.
-			files: ['test/mongod/*.ts', 'test/parity/record-parity.ts'],
+			// The probe harness names the BSON classes and the driver's client as the driver does, and its inputs in lower case.
+			files: ['test/mongod/*.ts'],
 			rules: { '@temelyos/naming-convention': 'off' }
 		}
 	]

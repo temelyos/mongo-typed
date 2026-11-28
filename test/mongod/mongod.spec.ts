@@ -1,50 +1,49 @@
 /**
- * Each clause of cases.ts and more-cases.ts is read as mongod 8.0.17 read it (recorded by record-mongod.ts): accepted
- * or refused alike, and an upsert seeding the same row. Every other case falls under a named difference, and a named
- * difference no case falls under fails, so none outlives its cause.
+ * Each probe of cases.ts, more-cases.ts and later-cases.ts is sent to a mongod started for the run (see mongod.ts), and
+ * read as mongod reads it: accepted or refused alike, an upsert seeding the same row, a pipeline leaving the same row.
+ * Every other probe falls under a named difference, and a named difference no probe falls under fails, so none
+ * outlives its cause. Without a mongod (MONGOD_BIN and MONGODB_DRIVER), the spec is skipped, except under
+ * `npm run test:mongod`, which requires one.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../../src/clauses/errors.js';
-import type { Recorded } from '../fixture-codec.js';
+import type { AskedProbe, MongodAnswer } from './ask.js';
 
 import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, writes } from '../../src/clauses/index.js';
-import { bsonStandIn, isSameClause } from '../../src/testing/index.js';
-import { decodeFixture, encodeFixture, standIn } from '../fixture-codec.js';
-import { probeCases } from './cases.js';
-import { laterProbes } from './later-cases.js';
-import { moreProbes } from './more-cases.js';
+import { isSameClause } from '../../src/testing/index.js';
+import { askAll } from './ask.js';
+import { startMongod } from './mongod.js';
 
 type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
 
-interface Probe {
-	arrayFilters?: readonly object[],
-	grammar: 'applied' | 'document' | 'expression' | 'filter' | 'projection' | 'seed' | 'update' | 'upsert',
-	input: unknown,
-	name: string,
-	outcome: Recorded
-}
+type Probe = AskedProbe & { outcome: MongodAnswer };
 
-/** The refusals decided for the parse, beyond mongod's: mixed operator objects (Q1), unsafe and `$` keys and segments (Q2). */
+const MISSING = ['MONGOD_BIN', 'MONGODB_DRIVER'].filter(name => !process.env[name]);
+const SKIP = MISSING.length > 0 ? `needs a mongod: set ${MISSING.join(' and ')} (see test/mongod/mongod.ts)` : false;
+
+if (SKIP && process.env['npm_lifecycle_event'] === 'test:mongod') throw new Error(`npm run test:mongod ${SKIP}`);
+
+/** The refusals decided for the parse, beyond mongod's: mixed operator objects, unsafe and `$`-prefixed keys and segments. */
 const DECIDED: readonly ClauseErrorCode[] = ['MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
 
-const { cases, version } = decodeFixture(readFileSync(new URL('recorded.json', import.meta.url), 'utf8')) as { cases: Probe[], version: string };
+let cases: Probe[] = [];
+let version = '';
 
 /** A difference from what mongod answered, by name: whether it explains one probe. */
 const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boolean>> = {
 	// $fill is refused in an update though mongod takes it: no update documents it.
 	'$fill kept out of updates': ({ input }, next) => JSON.stringify(input).includes('$fill') && 'code' in next && next.code === 'PipelineStage',
-	// The recorder sends an expression as a $project field, where mongod reads an object as a projection: a DBRef
+	// ask.ts sends an expression as a $project field, where mongod reads an object as a projection: a DBRef
 	// there is taken, and in any expression refused, as the parse refuses it.
 	'a DBRef $project reads as a projection': ({ grammar, outcome }, next) => grammar === 'expression' && 'ok' in outcome && 'code' in next && /^An object representing an expression must have exactly one field/.test(next.error),
 	// A pattern ($regex's, $jsonSchema's patternProperties') is mongod's (PCRE2's) to judge: the parse takes any string.
 	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
 	// A pipeline's upserted row depth is left to mongod: a later stage or arm may drop what an earlier one built.
 	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
-	// Q1 and Q2: refused at parse though mongod takes them.
-	'decided refusals (Q1–Q2)': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
+	// Refused at parse though mongod takes them.
+	'decided refusals: mixed operator objects, unsafe and $-prefixed keys and segments': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
 	'needs a context the clause has no part in': ({ input, outcome }, next) => 'error' in outcome && 'ok' in next
 		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
@@ -80,6 +79,19 @@ function answer(probe: Probe): Answer {
 		if (!isClauseError(error)) throw error;
 		return { code: error.code, error: error.message };
 	}
+}
+
+/** The strings `value` holds as values (not keys, operators or references), of four characters or more. */
+function heldStrings(value: unknown, found: string[] = []): string[] {
+	if (typeof value === 'string') {
+		if (value.length >= 4 && !value.startsWith('$')) found.push(value);
+	} else if (Array.isArray(value)) {
+		for (const item of value) heldStrings(item, found);
+	} else if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+		for (const item of Object.values(value)) heldStrings(item, found);
+	}
+
+	return found;
 }
 
 function isSame(probe: Probe, next: Answer): boolean {
@@ -120,70 +132,22 @@ function seededRow(filter: unknown): Record<string, unknown> {
 	return row;
 }
 
-/** The driver's `bson` as cases.ts uses it, building stand-ins spelled as the recorder spells the real classes. */
-const standInBson = {
-	Binary: class {
-		constructor(buffer: Buffer) {
-			return bsonStandIn('Binary', buffer.toString('base64'));
-		}
-	},
-	BSONRegExp: class {
-		constructor(pattern: string, options: string) {
-			return standIn('BSONRegExp', JSON.stringify([pattern, options]));
-		}
-	},
-	Decimal128: { fromString: (text: string) => bsonStandIn('Decimal128', text) },
-	Double: class {
-		constructor(value: number) {
-			return bsonStandIn('Double', String(value));
-		}
-	},
-	Int32: class {
-		constructor(value: number) {
-			return bsonStandIn('Int32', String(value));
-		}
-	},
-	Long: { fromNumber: (value: number) => bsonStandIn('Long', String(value)), fromString: (text: string) => bsonStandIn('Long', text) },
-	ObjectId: class {
-		constructor() {
-			return bsonStandIn('ObjectId', '');
-		}
-	}
-};
+describe('mongod: the probes', { skip: SKIP }, () => {
+	before(async () => {
+		const mongod = await startMongod();
 
-/** `value` as the fixture spells it, key order included, with an ObjectId's random hex left out. */
-function spelled(value: unknown): string {
-	return encodeFixture(value).replace(/("bsontype": "ObjectId",\s*"\\u0000type": "bson",\s*"value": )"[0-9a-f]*"/g, '$1""');
-}
-
-describe(`mongod ${version}: the probes`, () => {
-	it('sends each probe as recorded, key order included', () => {
-		const probes = [...probeCases(standInBson), ...moreProbes(standInBson), ...laterProbes(standInBson)];
-		const changed = probes.flatMap((probe, at) => {
-			const recorded = cases[at];
-
-			return recorded?.name === probe.name && spelled(recorded.input) === spelled(probe.raw) ? [] : [`${probe.grammar}: ${probe.name}`];
-		});
-
-		assert.equal(probes.length, cases.length);
-		assert.deepEqual(changed, []);
+		try {
+			({ probes: cases, version } = await askAll(mongod));
+		} finally {
+			await mongod.stop();
+		}
 	});
-});
 
-/** The strings `value` holds as values (not keys, operators or references), of four characters or more. */
-function heldStrings(value: unknown, found: string[] = []): string[] {
-	if (typeof value === 'string') {
-		if (value.length >= 4 && !value.startsWith('$')) found.push(value);
-	} else if (Array.isArray(value)) {
-		for (const item of value) heldStrings(item, found);
-	} else if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-		for (const item of Object.values(value)) heldStrings(item, found);
-	}
+	it('sends each probe as built, key order included', () => {
+		assert.ok(cases.length > 0);
+		assert.deepEqual(cases.filter(({ isUnchanged }) => !isUnchanged).map(({ grammar, name }) => `${grammar}: ${name}`), []);
+	});
 
-	return found;
-}
-
-describe(`mongod ${version}: the words of a refusal`, () => {
 	it('print a value the clause holds only where mongod\'s words print it too', () => {
 		const printed: string[] = [];
 
@@ -201,10 +165,8 @@ describe(`mongod ${version}: the words of a refusal`, () => {
 
 		assert.deepEqual(printed, []);
 	});
-});
 
-describe(`mongod ${version}: what the parsers accept and refuse`, () => {
-	it('reads each probe as mongod does, or by a named difference', () => {
+	it('reads each probe as mongod does, or by a named difference', (context) => {
 		const explained: Record<string, string[]> = Object.fromEntries(Object.keys(differences).map(name => [name, []]));
 		const unexplained: string[] = [];
 
@@ -222,5 +184,9 @@ describe(`mongod ${version}: what the parsers accept and refuse`, () => {
 		assert.deepEqual(unexplained, [], unexplained.join('\n'));
 
 		for (const [name, probes] of Object.entries(explained)) assert.ok(probes.length > 0, `the difference '${name}' explains no probe`);
+
+		const counts = Object.entries(explained).map(([name, probes]) => `${name} ${probes.length}`).join(', ');
+
+		context.diagnostic(`mongod ${version}: ${cases.length} probes, ${cases.filter(({ outcome }) => 'error' in outcome).length} refused; differences: ${counts}`);
 	});
 });

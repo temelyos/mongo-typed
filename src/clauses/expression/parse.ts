@@ -23,6 +23,8 @@ export const SystemVariables: ReadonlySet<string> = new Set(['CLUSTER_TIME', 'CU
 
 const NATURAL_PARTS = ['day', 'month', 'year'];
 const ISO_PARTS = ['isoDayOfWeek', 'isoWeek', 'isoWeekYear'];
+/** The most segments mongod takes in an expression's field path. */
+const MAX_FIELD_PATH = 199;
 
 function arityText(op: string, [min, max]: readonly [number, null | number], count: number): string {
 	if (min === max) return `Expression ${op} takes exactly ${min} arguments. ${count} were passed in.`;
@@ -64,6 +66,24 @@ function assertUserVariableName(name: string, at: string): void {
 	const bad = [...name].find(char => !/[A-Za-z0-9_]/.test(char) && !isNonAscii(char));
 
 	if (bad !== undefined) throw new ClauseError('InvalidIdentifier', at, `'${name}' contains an invalid character for a variable name: '${bad}'`);
+}
+
+/**
+ * Named arguments, each by its kind, kept in the order given. The variables an operator binds are read first, so the
+ * arguments that see them (`$let`'s `in`; `$map`'s `in` and `$filter`'s `cond`, by their `as`; `$reduce`'s `in`) are
+ * read in a scope holding them, and the rest in the scope outside.
+ */
+/** `$zip`'s arguments, as mongod checks them. */
+function assertZip(given: ReadonlyMap<string, unknown>, at: string): void {
+	const isLongest = given.get('useLongestLength');
+	const inputs = given.get('inputs');
+	const defaults = given.get('defaults');
+
+	if (given.has('useLongestLength') && typeof isLongest !== 'boolean') throw new ClauseError('InvalidOperand', at, `useLongestLength must be a bool, found ${bsonType(isLongest)}`);
+	if (!given.has('defaults')) return;
+	if (isLongest !== true) throw new ClauseError('InvalidOperand', at, 'cannot specify defaults unless useLongestLength is true');
+	if (!Array.isArray(defaults)) throw new ClauseError('InvalidOperand', at, `defaults must be an array of expressions, found ${bsonType(defaults)}`);
+	if (Array.isArray(inputs) && inputs.length !== defaults.length) throw new ClauseError('InvalidOperand', at, 'defaults and inputs must have the same length');
 }
 
 /** The entries of an object an expression reads as a document or operator, `undefined` for a value. */
@@ -204,12 +224,7 @@ function parseList(op: string, operand: unknown, raw: object, scope: ExpressionS
 		: { args: [parseExpression(operand, scope)], form: 'single', kind: 'operator', op, raw } as ExprOperatorNode;
 }
 
-/**
- * Named arguments, each by its kind, kept in the order given. The variables an operator binds are read first, so the
- * arguments that see them (`$let`'s `in`; `$map`'s `in` and `$filter`'s `cond`, by their `as`; `$reduce`'s `in`) are
- * read in a scope holding them, and the rest in the scope outside.
- */
-function parseNamed(op: string, operand: unknown, spec: { args: Readonly<Record<string, ArgKind>>, required?: readonly string[], rule?: 'calendar' }, scope: ExpressionScope): NamedArgsNode<Record<string, ArgKind>> {
+function parseNamed(op: string, operand: unknown, spec: { args: Readonly<Record<string, ArgKind>>, required?: readonly string[], rule?: 'calendar' | 'zip' }, scope: ExpressionScope): NamedArgsNode<Record<string, ArgKind>> {
 	const entries = documentEntries(operand);
 
 	if (!entries) throw new ClauseError('InvalidOperand', scope.at, `${op} only supports an object as its argument`);
@@ -223,6 +238,7 @@ function parseNamed(op: string, operand: unknown, spec: { args: Readonly<Record<
 
 	if (missing !== undefined) throw new ClauseError('InvalidOperand', scope.at, `${op} requires '${missing}' to be specified`);
 	if (spec.rule === 'calendar') assertCalendar(op, entries.map(([name]) => name), scope.at);
+	if (spec.rule === 'zip') assertZip(given, scope.at);
 
 	const parsed = new Map<string, ArgNode<ArgKind>>();
 	const read = (name: string, inScope: ExpressionScope) => {
@@ -308,7 +324,11 @@ function parseString(raw: string, scope: ExpressionScope): ExpressionNode {
 			: { kind: 'variable', name, raw };
 	}
 
-	return { kind: 'fieldRef', path: parsePath(raw.slice(1), 'expression', { resolve: scope.resolve }), raw };
+	const path = parsePath(raw.slice(1), 'expression', { resolve: scope.resolve });
+
+	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', scope.at, 'FieldPath is too long');
+
+	return { kind: 'fieldRef', path, raw };
 }
 
 function parseVars(value: unknown, scope: ExpressionScope): VarsArgNode {

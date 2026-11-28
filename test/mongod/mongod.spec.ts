@@ -12,7 +12,7 @@ import type { Recorded } from '../fixture-codec.js';
 
 import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../../src/clauses/index.js';
 import { bsonStandIn, isSameClause } from '../../src/testing/index.js';
-import { decodeFixture, encodeFixture } from '../fixture-codec.js';
+import { decodeFixture, encodeFixture, standIn } from '../fixture-codec.js';
 import { probeCases } from './cases.js';
 import { laterProbes } from './later-cases.js';
 import { moreProbes } from './more-cases.js';
@@ -28,7 +28,7 @@ interface Probe {
 }
 
 /** The refusals decided for the parse, beyond mongod's: mixed operator objects (Q1), unsafe and `$` keys and segments (Q2). */
-const DECIDED: readonly ClauseErrorCode[] = ['EmptySegment', 'MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
+const DECIDED: readonly ClauseErrorCode[] = ['MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
 
 const { cases, version } = decodeFixture(readFileSync(new URL('recorded.json', import.meta.url), 'utf8')) as { cases: Probe[], version: string };
 
@@ -105,6 +105,11 @@ const standInBson = {
 	Binary: class {
 		constructor(buffer: Buffer) {
 			return bsonStandIn('Binary', buffer.toString('base64'));
+		}
+	},
+	BSONRegExp: class {
+		constructor(pattern: string, options: string) {
+			return standIn('BSONRegExp', JSON.stringify([pattern, options]));
 		}
 	},
 	Decimal128: { fromString: (text: string) => bsonStandIn('Decimal128', text) },

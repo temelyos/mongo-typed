@@ -53,6 +53,11 @@ function assertPushSort(sort: unknown, invalid: (detail: string) => ClauseError)
 		const directions = Object.values(sort);
 
 		if (directions.length === 0) throw invalid('The sort pattern is empty when it should be a set of fields.');
+
+		for (const key of Object.keys(sort)) {
+			if (key === '') throw invalid('The sort field cannot be empty');
+			if (key.split('.').includes('')) throw invalid(`The sort field is a dotted field but has an empty part: ${key}`);
+		}
 		if (!directions.every(isSortDirection)) throw invalid('The sort element value must be either 1 or -1');
 		return;
 	}
@@ -227,7 +232,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			return { op, path, value };
 		}
 		case '$pull': {
-			const scope = { at, grammar: 'filter' as const, prefix: [], resolve: options.resolve };
+			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve };
 
 			if (isPlainObject(value) && !isDbRef(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
 

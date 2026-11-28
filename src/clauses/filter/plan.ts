@@ -38,9 +38,10 @@ export function assertQueryPlan(filter: FilterTree, options: { textUnderOr?: boo
 function collect(filter: FilterTree, under: Placement['under'], found: Placement[]): void {
 	for (const clause of filter.clauses) {
 		if (clause.kind === 'logical') {
-			const isSame = clause.op === '$and' || (clause.op === '$or' && clause.arms.length === 1);
+			const { op } = clause;
+			const below = op === '$and' || (op === '$or' && clause.arms.length === 1) ? under : [...under, op];
 
-			for (const arm of clause.arms) collect(arm, isSame ? under : [...under, clause.op], found);
+			for (const arm of clause.arms) collect(arm, below, found);
 		} else if (clause.kind === 'operator' && clause.op === '$text') {
 			found.push({ op: '$text', under });
 		} else if (clause.kind === 'field') {

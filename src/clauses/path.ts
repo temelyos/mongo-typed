@@ -50,6 +50,13 @@ export function childPath(parent: FieldPath, segment: Segment): FieldPath {
 	return withDeclared({ field: fieldOfSegments(segments), raw: parent.raw ? `${parent.raw}.${segment.text}` : segment.text, segments }, parent.isDeclared);
 }
 
+function emptySegmentRefusal(raw: string, grammar: PathGrammar): string {
+	if (grammar === 'update') return raw === '' ? 'An empty update path is not valid.' : `The update path '${raw}' contains an empty field name, which is not allowed.`;
+	if (grammar === 'projection' && raw === '') return 'FieldPath cannot be constructed with empty string';
+
+	return `The path '${raw}' has an empty segment`;
+}
+
 /** The field `segments` name: fields and keys, positions, indexes and unread digits left out. */
 export function fieldOfSegments(segments: readonly Segment[]): string {
 	return segments.filter(segment => segment.kind === 'field' || segment.kind === 'key').map(segment => segment.text).join('.');
@@ -67,7 +74,7 @@ export function joinFieldPaths(base: FieldPath | undefined, path: FieldPath): Fi
 }
 
 /**
- * `raw` read as a path of `grammar`. Refuses an empty segment, a `__proto__`, `constructor` or `prototype` segment, a
+ * `raw` read as a path of `grammar`. Refuses an empty segment outside a filter, a `__proto__`, `constructor` or `prototype` segment, a
  * `$`-prefixed one other than the grammar's positional forms, more than one `$` in an update path, and a zero-led index
  * a schema calls a position. `resolve` reads each segment by a schema; without one, digits stay `digits`. `prefix` is
  * what the path is read below, e.g. an `$elemMatch`'s array.
@@ -123,7 +130,8 @@ function positionalSegment(raw: string, text: string, index: number, isLast: boo
 }
 
 function readSegment(raw: string, text: string, index: number, isLast: boolean, grammar: PathGrammar, prefix: readonly string[], resolve?: SegmentResolver): { isDeclared?: boolean, segment: Segment } {
-	if (text === '') throw new ClauseError('EmptySegment', raw, `The path '${raw}' has an empty segment`);
+	// A filter names an empty segment as any other, as mongod reads it; the other grammars refuse one, as mongod does.
+	if (text === '' && grammar !== 'filter') throw new ClauseError('EmptySegment', raw, emptySegmentRefusal(raw, grammar));
 	if (isUnsafeKey(text)) throw new ClauseError('UnsafeKey', raw, `The path '${raw}' names '${text}', which no field may be named`);
 
 	if (text.startsWith('$')) return { segment: positionalSegment(raw, text, index, isLast, grammar) };

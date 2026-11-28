@@ -50,7 +50,7 @@ export type { PathMatch, PathMatcher, PathMatcherOptions, PathRelation } from '.
 export { EXPR_META_KEYWORDS, EXPR_OPERATORS } from './operators/expression.js';
 export type { ArgKind, ExprCategory, ExprOperatorName, ExprOperatorSpec } from './operators/expression.js';
 export { FILTER_OPERATORS } from './operators/filter.js';
-export type { FilterOperand, FilterOperatorName, FilterOperatorSpec } from './operators/filter.js';
+export type { FilterOperandKind, FilterOperatorName, FilterOperatorSpec } from './operators/filter.js';
 export { META_KEYWORDS, PROJECTION_OPERATORS } from './operators/projection.js';
 export type { MetaKeyword, ProjectionOperatorName } from './operators/projection.js';
 export { STAGES, UPDATE_STAGES } from './operators/stage.js';

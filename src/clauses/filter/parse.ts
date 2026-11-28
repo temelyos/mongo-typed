@@ -6,7 +6,7 @@ import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } 
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonText, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral, isDbRef } from '../shared/values.js';
+import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /** How a filter is read: by a schema's resolver, below an element's path (`$elemMatch`, `$pull`), in a grammar. */
@@ -16,14 +16,43 @@ export interface FilterScope {
 	grammar: Extract<PathGrammar, 'arrayFilter' | 'filter'>,
 	/** The segments of the array path an element filter is read below, positional ones left out. */
 	prefix: readonly string[],
+	/** Under a `$pull`: `top` for its own condition, which takes `$sampleRate`; `below` inside an `$elemMatch` of it. */
+	pull?: 'below' | 'top',
 	resolve?: SegmentResolver
 }
 
 const logical = new Set(['$and', '$nor', '$or']);
 
+/** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
+const MAX_FILTER_PATH = 180;
+
+const NEAR_REFUSAL = '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.';
+
+/** Refuses `op` where mongod refuses it for the scope it sits in: `$near` in an array filter or a `$pull`, `$jsonSchema` in a `$pull`. */
+function assertInScope(op: string, at: string, scope: FilterScope): void {
+	const isNear = op === '$near' || op === '$nearSphere';
+
+	if (isNear && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${NEAR_REFUSAL}`);
+	if (isNear && scope.pull) throw new ClauseError('InvalidClause', at, NEAR_REFUSAL);
+	if (op === '$jsonSchema' && scope.pull) throw new ClauseError('InvalidClause', at, '$jsonSchema is not allowed in this context');
+}
+
+/** A DBRef `$elemMatch` takes: a filter on the element's `$ref`, `$id` and `$db`, which name fields of a DBRef. */
+function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
+	const clauses: FilterClause[] = ownEntries(value).map(([key, item]) => ({
+		condition: { kind: 'equals', value: item },
+		kind: 'field',
+		path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] }
+	}));
+
+	return { filter: { clauses, kind: 'filter', raw: value }, kind: 'filter' };
+}
+
 /** The scope a filter on the elements of the array at `path` is read in. */
 export function elementScope(scope: FilterScope, at: string, path: FieldPath): FilterScope {
-	return { ...scope, at, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)] };
+	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
+
+	return { ...scope, at, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
 }
 
 function parseAllItems(operand: readonly unknown[], at: string, scope: FilterScope, path: FieldPath): AllItemNode[] {
@@ -65,7 +94,10 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 		const spec = FILTER_OPERATORS[key];
 
-		if (scope.prefix.length > 0 && 'isTopLevelOnly' in spec) throw new ClauseError('InvalidClause', at, `${key} can only be applied to the top-level document`);
+		if (scope.prefix.length > 0 && 'isTopLevelOnly' in spec && !(key === '$sampleRate' && scope.pull === 'top')) {
+			throw new ClauseError('InvalidClause', at, `${key} can only be applied to the top-level document`);
+		}
+		assertInScope(key, at, scope);
 		if (scope.grammar === 'arrayFilter' && key === '$expr') throw new ClauseError('InvalidClause', at, 'Error parsing array filter :: caused by :: $expr is not allowed in this context');
 		if (key === '$expr') return { expression: parseExpression(value, { at, resolve: scope.resolve }), kind: 'expr' };
 
@@ -75,6 +107,8 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 	}
 
 	const path = parsePath(key, scope.grammar, { prefix: scope.prefix, resolve: scope.resolve });
+
+	if (scope.prefix.length + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
 
 	return { condition: parseCondition(value, at, scope, path), kind: 'field', path };
 }
@@ -103,6 +137,10 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
  */
 export function parseElementMatch(value: unknown, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
 	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonText(value)}`);
+	if (isDbRef(value)) {
+		assertLiteral(value, at);
+		return dbRefMatch(value);
+	}
 
 	const keys = Object.keys(value);
 	const fieldOperators = keys.filter(isFieldOperator).length;
@@ -130,6 +168,7 @@ export function parseFilterTree(raw: unknown, scope: FilterScope = { at: '', gra
 function parseOperator(op: string, operand: unknown, at: string, scope: FilterScope, path: FieldPath): FilterOperatorNode {
 	if (!isFieldOperator(op)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${op}`);
 
+	assertInScope(op, at, scope);
 	assertFieldOperand(FILTER_OPERATORS[op as FilterOperatorName].operand, op, operand, at, path.raw);
 
 	switch (op) {
@@ -142,7 +181,7 @@ function parseOperator(op: string, operand: unknown, at: string, scope: FilterSc
 		case '$nin':
 			return { op, raw: operand as unknown[], values: operand as unknown[] };
 		case '$not':
-			if (operand instanceof RegExp) return { condition: { kind: 'equals', value: operand }, op };
+			if (isRegex(operand)) return { condition: { kind: 'equals', value: operand }, op };
 			if (isPlainObject(operand) && Object.keys(operand).length === 0) throw new ClauseError('InvalidOperand', at, '$not argument must be a non-empty object');
 			if (isPlainObject(operand) && Object.keys(operand).every(key => key.startsWith('$'))) return { condition: parseCondition(operand, at, scope, path), op };
 			if (isPlainObject(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand).find(key => !key.startsWith('$'))}`);

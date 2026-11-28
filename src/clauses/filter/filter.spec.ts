@@ -35,12 +35,12 @@ describe('parseFilter()', () => {
 		refuses({ a: { $elemMatch: { $gt: 2, b: 1 } } }, 'MixedOperators');
 	});
 
-	it('refuses unsafe and $-prefixed segments, and positional ones', () => {
+	it('refuses unsafe and $-prefixed segments, and positional ones; takes empty ones, as mongod does', () => {
 		refuses(JSON.parse('{"__proto__": {"name": "x"}}'), 'UnsafeKey');
 		refuses({ 'owner.constructor': 'x' }, 'UnsafeKey');
 		refuses({ 'author.$where': 'x' }, 'OperatorSegment');
 		refuses({ 'lines.$.qty': 1 }, 'PositionalInFilter');
-		refuses({ 'a..b': 1 }, 'EmptySegment');
+		assert.deepEqual(serialize(parseFilter({ '': 3, 'a.': 2, 'a..b': 1 })), { '': 3, 'a.': 2, 'a..b': 1 });
 	});
 
 	it('refuses an unsafe or $-prefixed key inside a value compared whole', () => {

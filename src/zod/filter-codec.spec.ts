@@ -401,8 +401,7 @@ describe('filterCodec() with forbiddenPaths', () => {
 	});
 
 	it('reads a 10-segment path on z.json() and on a lazy union of itself in milliseconds', () => {
-		type Node = Node[] | Record<string, Node> | string | { left: Node, right: Node };
-		const node: z.ZodType<Node> = z.lazy(() => z.union([z.array(node), z.array(z.array(node)), z.record(z.string(), node), z.object({ left: node, right: node }), z.string()]));
+		const node: z.ZodType = z.lazy(() => z.union([z.array(node), z.array(z.array(node)), z.record(z.string(), node), z.object({ left: node, right: node }), z.string()]));
 		const path = 'meta.k0.k1.k2.k3.k4.k5.k6.k7.k8';
 
 		for (const model of [z.object({ meta: z.json() }), z.object({ meta: node })]) {

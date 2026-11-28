@@ -46,8 +46,11 @@ export type ExprOperatorSpec =
 		category: ExprCategory,
 		isOpaque?: true,
 		required?: readonly string[],
-		/** `calendar`: either `year` or `isoWeekYear`, and no natural part beside an ISO one. */
-		rule?: 'calendar',
+		/**
+		 * `calendar`: either `year` or `isoWeekYear`, and no natural part beside an ISO one; `zip`: `useLongestLength` a
+		 * boolean, `defaults` only with it, a list as long as `inputs`.
+		 */
+		rule?: 'calendar' | 'zip',
 		shape: 'either' | 'named'
 	}
 	| { arity: readonly [number, null | number], category: ExprCategory, shape: 'args' }
@@ -223,7 +226,7 @@ export const EXPR_OPERATORS = {
 	$unsetField: { args: { field: 'fieldName', input: 'expr' }, category: 'object', required: ['field', 'input'], shape: 'named' },
 	$week: datePart,
 	$year: datePart,
-	$zip: { args: { defaults: 'expr', inputs: 'exprs', useLongestLength: 'literal' }, category: 'array', required: ['inputs'], shape: 'named' }
+	$zip: { args: { defaults: 'expr', inputs: 'exprs', useLongestLength: 'literal' }, category: 'array', required: ['inputs'], rule: 'zip', shape: 'named' }
 } as const satisfies Record<`$${string}`, ExprOperatorSpec>;
 
 export type ExprOperatorName = keyof typeof EXPR_OPERATORS;

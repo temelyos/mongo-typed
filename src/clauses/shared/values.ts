@@ -129,6 +129,11 @@ export function isDbRef(value: object): boolean {
 	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
 }
 
+/** A regular expression: a `RegExp` or a BSON `BSONRegExp`. */
+export function isRegex(value: unknown): boolean {
+	return value instanceof RegExp || bsonClass(value) === 'BSONRegExp';
+}
+
 /**
  * Whether `a` and `b` are one number as mongod compares them, whatever their BSON width: exactly, so `Long(2^53 + 1)`
  * and the double 2^53 differ, as do `Decimal128('0.1')` and the double 0.1; `-0` is `0`, and NaN is NaN. `undefined`

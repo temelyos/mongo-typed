@@ -1,4 +1,7 @@
-/** Probes added after the first recording, appended so the earlier ones keep their places in recorded.json. */
+/**
+ * Probes added after the first recording, appended so the earlier ones keep their places in recorded.json; all of
+ * them are asked again by `record-mongod.ts --later`.
+ */
 import type { ProbeCase } from './cases.js';
 
 import { ordered } from './cases.js';
@@ -6,33 +9,134 @@ import { ordered } from './cases.js';
 const point = { $geometry: { coordinates: [1, 2], type: 'Point' } };
 const refWithField = () => ordered(['$ref', 'c'], ['$id', 1], ['x', 1]);
 const refWithDb = () => ordered(['$ref', 'c'], ['$id', 1], ['$db', 'd']);
+/** A dotted path of `count` segments. */
+const segments = (count: number) => Array.from({ length: count }, () => 'a').join('.');
 
 export function laterProbes(bson: any): ProbeCase[] {
+	const { BSONRegExp, Decimal128, Long } = bson;
 	const filters: [string, unknown][] = [
 		['$near under a $or of one arm', { $or: [{ loc: { $near: point } }] }],
 		['$near under $and of a $or of one arm', { $and: [{ $or: [{ loc: { $near: point } }] }] }],
 		['$text under a $or of one arm', { $or: [{ $or: [{ $text: { $search: 'x' } }] }] }],
 		['$near under $nor of one arm', { $nor: [{ loc: { $near: point } }] }],
 		['DBRef with a field of its own', { ref: refWithField() }],
-		['DBRef with $db', { ref: refWithDb() }]
+		['DBRef with $db', { ref: refWithDb() }],
+		// What mongod takes.
+		['BSONRegExp in $regex', { a: { $regex: new BSONRegExp('x', 'i') } }],
+		['BSONRegExp under $not', { a: { $not: new BSONRegExp('x', 'i') } }],
+		['BSONRegExp equality', { a: new BSONRegExp('x', 'i') }],
+		['$jsonSchema encrypt', { $jsonSchema: { properties: { a: { encrypt: { bsonType: 'string' } } } } }],
+		['$near legacy { x, y } point', { pt: { $near: { x: 1, y: 2 } } }],
+		['$elemMatch of a DBRef', { a: { $elemMatch: ordered(['$ref', 'c'], ['$id', 1]) } }],
+		['empty segment inside', { 'a..b': 1 }],
+		['empty last segment', { 'a.': 1 }],
+		['empty path', { '': 1 }],
+		['empty segment under $elemMatch', { a: { $elemMatch: { 'b..c': 1 } } }],
+		// What mongod refuses.
+		['BSONRegExp under $ne', { a: { $ne: new BSONRegExp('x', '') } }],
+		['BSONRegExp under $gt', { a: { $gt: new BSONRegExp('x', '') } }],
+		['BSONRegExp in $in', { a: { $in: [new BSONRegExp('x', '')] } }],
+		['$size -1', { a: { $size: -1 } }],
+		['$size 2^31', { a: { $size: 2 ** 31 } }],
+		['$size Long 2^40', { a: { $size: Long.fromNumber(2 ** 40) } }],
+		['$mod divisor 0', { a: { $mod: [0, 1] } }],
+		['$mod divisor NaN', { a: { $mod: [Number.NaN, 1] } }],
+		['$mod divisor Infinity', { a: { $mod: [Number.POSITIVE_INFINITY, 1] } }],
+		['$mod divisor 1e20', { a: { $mod: [1e20, 1] } }],
+		['$mod remainder 1e20', { a: { $mod: [2, 1e20] } }],
+		['$mod divisor 2.5', { a: { $mod: [2.5, 1] } }],
+		['$regex unbalanced (', { a: { $regex: '(' } }],
+		['$regex unbalanced [', { a: { $regex: '[' } }],
+		['$regex lookbehind', { a: { $regex: '(?<=a)b' } }],
+		['RegExp of a pattern JS takes', { a: /\p{L}/u }],
+		['$text unknown $language', { $text: { $language: 'klingon', $search: 'x' } }],
+		['$text $language none', { $text: { $language: 'none', $search: 'x' } }],
+		['$text $language es', { $text: { $language: 'es', $search: 'x' } }],
+		['$jsonSchema required a string', { $jsonSchema: { required: 'a' } }],
+		['$jsonSchema properties a number', { $jsonSchema: { properties: 1 } }],
+		['$jsonSchema minimum a string', { $jsonSchema: { minimum: 'x' } }],
+		['$jsonSchema unknown bsonType', { $jsonSchema: { bsonType: 'nope' } }],
+		['$jsonSchema type integer', { $jsonSchema: { type: 'integer' } }],
+		['$jsonSchema type array of two', { $jsonSchema: { type: ['string', 'null'] } }],
+		['$jsonSchema items a number', { $jsonSchema: { items: 1 } }],
+		['$jsonSchema enum empty', { $jsonSchema: { enum: [] } }],
+		['$jsonSchema pattern bad', { $jsonSchema: { pattern: '(' } }],
+		['$jsonSchema maxLength -1', { $jsonSchema: { maxLength: -1 } }],
+		['$near []', { loc: { $near: [] } }],
+		['$near a string', { loc: { $near: 'x' } }],
+		['$near a LineString', { loc: { $near: { $geometry: { coordinates: [[0, 0], [1, 1]], type: 'LineString' } } } }],
+		['GeoJSON $near with a sibling $maxDistance', { loc: ordered(['$near', point], ['$maxDistance', 5]) }],
+		['$near legacy with a sibling $maxDistance', { pt: ordered(['$near', [1, 2]], ['$maxDistance', 5]) }],
+		['$geoWithin $box 5', { pt: { $geoWithin: { $box: 5 } } }],
+		['$geoWithin $center a string', { pt: { $geoWithin: { $center: 'x' } } }],
+		['$geoWithin $polygon of two', { pt: { $geoWithin: { $polygon: [[0, 0], [1, 1]] } } }],
+		['path of 100 segments', { [segments(100)]: 1 }],
+		['path of 101 segments', { [segments(101)]: 1 }],
+		['path of 150 segments', { [segments(150)]: 1 }],
+		['path of 180 segments', { [segments(180)]: 1 }],
+		['path of 190 segments', { [segments(190)]: 1 }],
+		['path of 182 segments', { [segments(182)]: 1 }],
+		['path of 184 segments', { [segments(184)]: 1 }],
+		['path of 186 segments', { [segments(186)]: 1 }],
+		['path of 188 segments', { [segments(188)]: 1 }],
+		['path of 181 segments', { [segments(181)]: 1 }],
+		['path of 183 segments', { [segments(183)]: 1 }],
+		['path of 185 segments', { [segments(185)]: 1 }],
+		['path of 187 segments', { [segments(187)]: 1 }],
+		['path of 189 segments', { [segments(189)]: 1 }],
+		['path of 198 segments', { [segments(198)]: 1 }],
+		['path of 199 segments', { [segments(199)]: 1 }],
+		['path of 199 segments, on an absent field', { [`z.${segments(198)}`]: 1 }],
+		['path of 200 segments under $elemMatch', { b: { $elemMatch: { [segments(200)]: 1 } } }],
+		['path of 200 segments', { [segments(200)]: 1 }]
 	];
-	const expressions: [string, unknown][] = [];
+	const expressions: [string, unknown][] = [
+		['$zip useLongestLength a number', { $zip: { inputs: ['$a'], useLongestLength: 1 } }],
+		['$zip defaults without useLongestLength', { $zip: { defaults: [1], inputs: ['$a'] } }],
+		['$zip inputs a string', { $zip: { inputs: 'x' } }],
+		['$zip defaults a string', { $zip: { defaults: 'x', inputs: ['$a'], useLongestLength: true } }],
+		['$zip defaults of another length', { $zip: { defaults: [1, 2], inputs: ['$a'], useLongestLength: true } }],
+		['$zip inputs a literal list', { $zip: { inputs: [[1, 2]] } }],
+		['$zip unknown argument', { $zip: { inputs: ['$a'], x: 1 } }],
+		['field path of 199 segments', `$${segments(199)}`],
+		['field path of 200 segments', `$${segments(200)}`]
+	];
 	const updates: [string, unknown, object[]?][] = [
 		['$set DBRef with a field of its own', { $set: { ref: refWithField() } }],
-		['$set DBRef with $db', { $set: { ref: refWithDb() } }]
+		['$set DBRef with $db', { $set: { ref: refWithDb() } }],
+		['$pull $sampleRate', { $pull: { a: { $sampleRate: 0.5 } } }],
+		['$pull $near', { $pull: { a: { $near: [1, 2] } } }],
+		['$pull $jsonSchema', { $pull: { a: { $jsonSchema: {} } } }],
+		['$pull $elemMatch of a DBRef', { $pull: { a: { $elemMatch: ordered(['$ref', 'c'], ['$id', 1]) } } }],
+		['$near in an array filter', { $set: { 'a.$[e]': 1 } }, [{ e: { $near: [1, 2] } }]],
+		['$text in an array filter', { $set: { 'a.$[e]': 1 } }, [{ $text: { $search: 'x' } }]],
+		['$push $sort by an empty key', { $push: { a: { $each: [1], $sort: { '': 1 } } } }],
+		['$push $sort by an empty segment', { $push: { a: { $each: [1], $sort: { 'b..c': 1 } } } }],
+		['$push $sort {}', { $push: { a: { $each: [1], $sort: {} } } }],
+		['$set an empty segment', { $set: { 'a..b': 1 } }],
+		['$set an empty last segment', { $set: { 'a.': 1 } }],
+		['$set an empty path', { $set: { '': 1 } }],
+		['$set a value with an empty key', { $set: { a: { '': 1 } } }],
+		['$set a path of 199 segments', { $set: { [segments(199)]: 1 } }],
+		['$set a path of 200 segments', { $set: { [segments(200)]: 1 } }]
 	];
-	const projections: [string, unknown][] = [];
+	const projections: [string, unknown][] = [
+		['an empty segment', { 'a..b': 1 }],
+		['an empty path', { '': 1 }],
+		['a path of 200 segments', { [segments(200)]: 1 }]
+	];
 	const documents: [string, unknown][] = [
 		['DBRef with a field of its own', { ref: refWithField() }],
-		['DBRef with $db', { ref: refWithDb() }]
+		['DBRef with $db', { ref: refWithDb() }],
+		['a nested empty key', { a: { '': 1 } }]
 	];
-	const { Decimal128, Long } = bson;
 	const seeds: [string, unknown][] = [
 		['$in of Long 2^53 + 1 and the double 2^53', { n: { $in: [Long.fromString('9007199254740993'), 9_007_199_254_740_992] } }],
 		['$in of Decimal128 0.1 and the double 0.1', { n: { $in: [Decimal128.fromString('0.1'), 0.1] } }],
 		['$or of Decimal128 2^53 + 1 and Long 2^53', { $or: [{ n: Decimal128.fromString('9007199254740993') }, { n: Long.fromString('9007199254740992') }] }],
 		['$in of Decimal128 1.0, Long 1 and 1', { n: { $in: [Decimal128.fromString('1.0'), Long.fromString('1'), 1] } }],
-		['$in of Decimal128 0.5, 0.5 and Decimal128 0.50', { n: { $in: [Decimal128.fromString('0.5'), 0.5, Decimal128.fromString('0.50')] } }]
+		['$in of Decimal128 0.5, 0.5 and Decimal128 0.50', { n: { $in: [Decimal128.fromString('0.5'), 0.5, Decimal128.fromString('0.50')] } }],
+		['an empty segment', { 'a..b': 1 }]
 	];
 
 	return [

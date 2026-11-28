@@ -10,7 +10,7 @@
  */
 
 /** The rules a filter operator's operand is checked by. */
-export type FilterOperand =
+export type FilterOperandKind =
 	| 'all'
 	| 'bits'
 	| 'comment'
@@ -42,7 +42,7 @@ export interface FilterOperatorSpec {
 	isAlone?: true,
 	isFieldValue?: true,
 	isTopLevelOnly?: true,
-	operand: FilterOperand,
+	operand: FilterOperandKind,
 	place: 'field' | 'geometry' | 'top'
 }
 

@@ -50,7 +50,7 @@ export const INVALID_SEEDS: readonly InvalidClause[] = [
 	{ code: 'OperatorSegment', grammar: 'filter', raw: { 'author.$where': 'this.email.length > 3' } },
 	{ code: 'OperatorSegment', grammar: 'filter', raw: { 'a.$expr': 1 } },
 	{ code: 'UnsafeKey', grammar: 'filter', raw: JSON.parse('{"__proto__": {"name": "x"}}') },
-	{ code: 'EmptySegment', grammar: 'filter', raw: { 'sealed.': 'x' } },
+	{ code: 'EmptySegment', grammar: 'update', raw: { $set: { 'sealed.': 'x' } } },
 	{ code: 'OperatorSegment', grammar: 'update', raw: { $set: { 'a.$where': 1 } } },
 	{ code: 'UnsafeKey', grammar: 'update', raw: { $set: { constructor: 'x', name: 'After' } } },
 	{ code: 'PathConflict', grammar: 'update', raw: { $set: { region: 'e' }, $setOnInsert: { region: 'w' } } },

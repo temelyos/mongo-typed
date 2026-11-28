@@ -2,13 +2,17 @@
  * The checks a filter operator's operand passes, by its rule in `FILTER_OPERATORS`, as mongod 8.0.17 reads them, with
  * its words. Each throws a `ClauseError`; none returns a node.
  */
-import type { FilterOperand } from '../operators/filter.js';
+import type { FilterOperandKind } from '../operators/filter.js';
 
 import { BsonType, BsonTypeNumeric } from '../../bson-types.js';
 import { ClauseError } from '../errors.js';
 import { FILTER_OPERATORS, GEO_WITHIN_SHAPES, REGEX_FLAGS } from '../operators/filter.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
-import { assertLiteral, bsonClass, integerValue, numericValue } from '../shared/values.js';
+import { assertLiteral, bsonClass, integerValue, isRegex, numericValue } from '../shared/values.js';
+import { assertPattern } from './regex.js';
+
+/** A JSON Schema keyword's value, as mongod checks it. */
+type KeywordValue = 'boolean' | 'boolOrSchema' | 'bsonType' | 'enum' | 'items' | 'nonNegative' | 'number' | 'object' | 'required' | 'schema' | 'schemas' | 'string' | 'type';
 
 const typeAliases: ReadonlySet<string> = new Set([...Object.keys(BsonType), 'number']);
 const typeCodes: ReadonlySet<number> = new Set(Object.values(BsonTypeNumeric));
@@ -16,11 +20,58 @@ const geometryKeys: ReadonlySet<string> = new Set(Object.entries(FILTER_OPERATOR
 const distanceKeys: ReadonlySet<string> = new Set(['$maxDistance', '$minDistance']);
 const textKeys: Readonly<Record<string, 'boolean' | 'string'>> = { $caseSensitive: 'boolean', $diacriticSensitive: 'boolean', $language: 'string', $search: 'string' };
 
-/** The keywords mongod's `$jsonSchema` takes (https://www.mongodb.com/docs/v8.0/reference/operator/query/jsonSchema/). */
-const jsonSchemaKeywords: ReadonlySet<string> = new Set([
-	'additionalItems', 'additionalProperties', 'allOf', 'anyOf', 'bsonType', 'dependencies', 'description', 'enum', 'exclusiveMaximum', 'exclusiveMinimum', 'items', 'maximum', 'maxItems',
-	'maxLength', 'maxProperties', 'minimum', 'minItems', 'minLength', 'minProperties', 'multipleOf', 'not', 'oneOf', 'pattern', 'patternProperties', 'properties', 'required', 'title', 'type', 'uniqueItems'
+/**
+ * The keywords mongod's `$jsonSchema` takes (https://www.mongodb.com/docs/v8.0/reference/operator/query/jsonSchema/),
+ * with `encrypt` and `encryptMetadata` of queryable encryption, each by the value it takes.
+ */
+const jsonSchemaKeywords: Readonly<Record<string, KeywordValue>> = {
+	additionalItems: 'boolOrSchema',
+	additionalProperties: 'boolOrSchema',
+	allOf: 'schemas',
+	anyOf: 'schemas',
+	bsonType: 'bsonType',
+	dependencies: 'object',
+	description: 'string',
+	encrypt: 'object',
+	encryptMetadata: 'object',
+	enum: 'enum',
+	exclusiveMaximum: 'boolean',
+	exclusiveMinimum: 'boolean',
+	items: 'items',
+	maximum: 'number',
+	maxItems: 'nonNegative',
+	maxLength: 'nonNegative',
+	maxProperties: 'nonNegative',
+	minimum: 'number',
+	minItems: 'nonNegative',
+	minLength: 'nonNegative',
+	minProperties: 'nonNegative',
+	multipleOf: 'number',
+	not: 'schema',
+	oneOf: 'schemas',
+	pattern: 'string',
+	patternProperties: 'object',
+	properties: 'object',
+	required: 'required',
+	title: 'string',
+	type: 'type',
+	uniqueItems: 'boolean'
+};
+
+/** The JSON types `$jsonSchema`'s `type` takes; `integer` it names as unsupported. */
+const jsonTypes: ReadonlySet<string> = new Set(['array', 'boolean', 'null', 'number', 'object', 'string']);
+
+/** The languages a version 3 text index stems (https://www.mongodb.com/docs/v8.0/reference/text-search-languages/), by name and code. */
+const textLanguages: ReadonlySet<string> = new Set([
+	'da', 'danish', 'de', 'dutch', 'en', 'english', 'es', 'fi', 'finnish', 'fr', 'french', 'german', 'hu', 'hungarian', 'it', 'italian', 'nb', 'nl', 'none', 'norwegian', 'portuguese',
+	'pt', 'ro', 'romanian', 'ru', 'russian', 'spanish', 'sv', 'swedish', 'tr', 'turkish'
 ]);
+
+/** The specifiers of `$geoWithin` a list of points spells, and the least number of points each takes. */
+const legacyShapes: Readonly<Record<string, number>> = { $box: 2, $center: 2, $centerSphere: 2, $polygon: 3 };
+
+/** 2^63: an integer mongod coerces to a 64-bit one is below it. */
+const INT64_LIMIT = 2 ** 63;
 
 /** Refuses the operators of one condition where they don't go together, as mongod refuses them. */
 export function assertConditionShape(entries: readonly [string, unknown][], at: string, path: string): void {
@@ -31,7 +82,9 @@ export function assertConditionShape(entries: readonly [string, unknown][], at: 
 
 	const regex = entries.find(([op]) => op === '$regex')?.[1];
 
-	if (regex instanceof RegExp && regex.flags !== '' && ops.includes('$options')) throw new ClauseError('InvalidOperand', at, 'options set in both $regex and $options');
+	const flags = regex instanceof RegExp ? regex.flags : isRegex(regex) ? String((regex as { options?: unknown }).options ?? '') : '';
+
+	if (flags !== '' && ops.includes('$options')) throw new ClauseError('InvalidOperand', at, 'options set in both $regex and $options');
 
 	if (near.length > 0) {
 		if (ops[0] !== near[0]) throw new ClauseError('InvalidOperand', at, `near must be first in: ${bsonText(Object.fromEntries(entries))}`);
@@ -40,6 +93,14 @@ export function assertConditionShape(entries: readonly [string, unknown][], at: 
 		const extra = ops.slice(1).find(op => !distanceKeys.has(op));
 
 		if (extra !== undefined) throw new ClauseError('InvalidOperand', at, `can't parse extra field: ${extra}`);
+
+		const [, point] = entries[0]!;
+		const sibling = entries[1];
+
+		// A GeoJSON point takes its distances inside the operand; a legacy one beside it.
+		if (sibling && isPlainObject(point) && Object.hasOwn(point, '$geometry')) {
+			throw new ClauseError('InvalidOperand', at, `geo near accepts just one argument when querying for a GeoJSON point. Extra field found: ${sibling[0]}: ${bsonText(sibling[1])}`);
+		}
 	} else {
 		const distance = ops.find(op => distanceKeys.has(op));
 
@@ -52,7 +113,7 @@ export function assertConditionShape(entries: readonly [string, unknown][], at: 
 }
 
 /** Refuses `operand` of field operator `op` where mongod refuses it. */
-export function assertFieldOperand(rule: FilterOperand, op: string, operand: unknown, at: string, path: string): void {
+export function assertFieldOperand(rule: FilterOperandKind, op: string, operand: unknown, at: string, path: string): void {
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 
 	switch (rule) {
@@ -99,24 +160,36 @@ export function assertFieldOperand(rule: FilterOperand, op: string, operand: unk
 
 			if (divisor === undefined) throw invalid('malformed mod, divisor not a number');
 			if (!Number.isFinite(divisor)) throw invalid('malformed mod, divisor value is invalid :: caused by :: Unable to coerce NaN/Inf to integral type');
+			if (Math.abs(divisor) >= INT64_LIMIT) throw invalid('malformed mod, divisor value is invalid :: caused by :: Out of bounds coercing to integral value');
 			if (Math.trunc(divisor) === 0) throw invalid('divisor cannot be 0');
 			if (remainder === undefined) throw invalid('malformed mod, remainder not a number');
 			if (!Number.isFinite(remainder)) throw invalid('malformed mod, remainder value is invalid :: caused by :: Unable to coerce NaN/Inf to integral type');
+			if (Math.abs(remainder) >= INT64_LIMIT) throw invalid('malformed mod, remainder value is invalid :: caused by :: Out of bounds coercing to integral value');
 			return;
 		}
-		case 'near':
-			if (Array.isArray(operand)) {
+		case 'near': {
+			// A legacy point: a list or an object of two numbers first, `[x, y]` or `{ x, y }`.
+			const legacy = Array.isArray(operand) ? operand : isPlainObject(operand) && !Object.hasOwn(operand, '$geometry') ? Object.values(operand) : undefined;
+
+			if (legacy) {
+				if (legacy.length < 2 || numericValue(legacy[0]) === undefined || numericValue(legacy[1]) === undefined) throw invalid('$geometry is required for geo near query');
 				assertLiteral(operand, at);
 				return;
 			}
-			if (!isPlainObject(operand) || !Object.hasOwn(operand, '$geometry')) throw invalid(`${op} needs a legacy point or a $geometry`);
+			if (!isPlainObject(operand)) throw invalid(`${op} needs a legacy point or a $geometry`);
 
 			for (const [key, value] of ownEntries(operand)) {
 				if (key !== '$geometry' && !distanceKeys.has(key)) throw invalid(`geo near accepts just one argument when querying for a GeoJSON point. Extra field found: ${key}`);
 				if (distanceKeys.has(key) && numericValue(value) === undefined) throw invalid(`${key} must be a number`);
 			}
-			assertLiteral(operand['$geometry'], joinPath(at, '$geometry'));
+
+			const geometry = operand['$geometry'];
+			const type = isPlainObject(geometry) ? geometry['type'] : undefined;
+
+			if (type !== 'Point') throw invalid(`invalid point in geo near query $geometry argument: ${bsonText(geometry)}  Expected geojson geometry with type Point, but got type ${String(type)}`);
+			assertLiteral(geometry, joinPath(at, '$geometry'));
 			return;
+		}
 		case 'options':
 			if (typeof operand !== 'string') throw invalid('$options has to be a string');
 
@@ -125,17 +198,20 @@ export function assertFieldOperand(rule: FilterOperand, op: string, operand: unk
 			}
 			return;
 		case 'range':
-			if (operand instanceof RegExp) throw invalid(op === '$ne' ? 'Can\'t have regex as arg to $ne.' : `Can't have RegEx as arg to non-equality predicate over field '${path}'.`);
+			if (isRegex(operand)) throw invalid(op === '$ne' ? 'Can\'t have regex as arg to $ne.' : `Can't have RegEx as arg to non-equality predicate over field '${path}'.`);
 			assertLiteral(operand, at);
 			return;
 		case 'regex':
-			if (typeof operand !== 'string' && !(operand instanceof RegExp)) throw invalid('$regex has to be a string');
+			if (typeof operand === 'string') assertPattern(operand, at);
+			else if (bsonClass(operand) === 'BSONRegExp') assertPattern(String((operand as { pattern?: unknown }).pattern ?? ''), at);
+			else if (!(operand instanceof RegExp)) throw invalid('$regex has to be a string');
 			return;
 		case 'size': {
 			const number = numericValue(operand);
 
 			if (number === undefined) throw invalid(`Failed to parse $size. Expected a number in: $size: ${bsonText(operand)}`);
 			if (!Number.isInteger(number)) throw invalid(`Failed to parse $size. Expected an integer: $size: ${bsonText(operand)}`);
+			if (Math.abs(number) > 2 ** 31 - 1) throw invalid(`Failed to parse $size. Cannot represent $size: ${typeof operand === 'number' ? `${number}.0` : bsonText(operand)} in an int`);
 			if (number < 0) throw invalid(`Failed to parse $size. Expected a non-negative number in: $size: ${bsonText(operand)}`);
 			return;
 		}
@@ -178,13 +254,21 @@ function assertGeometry(op: string, operand: unknown, at: string, shapes: readon
 	if (!geometryKeys.has(shape)) throw new ClauseError('InvalidOperand', at, `unknown geo specifier: ${shape}: ${bsonText(operand[shape])}`);
 	if (!shapes.includes(shape)) throw new ClauseError('InvalidOperand', at, `${op} not supported with provided geometry: ${bsonText({ [op]: operand })}`);
 
-	assertLiteral(operand[shape], joinPath(at, shape));
+	const points = legacyShapes[shape];
+	const value = operand[shape];
+
+	if (points !== undefined && !Array.isArray(value)) throw new ClauseError('InvalidOperand', at, `unknown geo specifier: ${shape}: ${bsonText(value)}`);
+	if (shape === '$polygon' && (value as unknown[]).length < points!) throw new ClauseError('InvalidOperand', at, `Polygon must have at least 3 points, instead got ${(value as unknown[]).length} vertices`);
+
+	assertLiteral(value, joinPath(at, shape));
 }
 
-/** A `$jsonSchema` and every schema below it hold only the keywords mongod takes. */
+/** A `$jsonSchema` and every schema below it hold only the keywords mongod takes, each with a value it takes. */
 function assertJsonSchema(schema: Record<string, unknown>, at: string): void {
 	for (const [keyword, value] of ownEntries(schema)) {
-		if (!jsonSchemaKeywords.has(keyword)) throw new ClauseError('InvalidOperand', joinPath(at, keyword), `Unknown $jsonSchema keyword: ${keyword}`);
+		if (!Object.hasOwn(jsonSchemaKeywords, keyword)) throw new ClauseError('InvalidOperand', joinPath(at, keyword), `Unknown $jsonSchema keyword: ${keyword}`);
+
+		assertKeywordValue(keyword, value, joinPath(at, keyword));
 
 		const below = keyword === 'properties' || keyword === 'patternProperties' || keyword === 'dependencies'
 			? isPlainObject(value) ? Object.values(value).filter(isPlainObject) : []
@@ -196,8 +280,71 @@ function assertJsonSchema(schema: Record<string, unknown>, at: string): void {
 	}
 }
 
+/** Refuses `value` of `$jsonSchema` keyword `keyword` where mongod refuses it, in its words. */
+function assertKeywordValue(keyword: string, value: unknown, at: string): void {
+	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
+	const mustBe = (what: string) => invalid(`$jsonSchema keyword '${keyword}' must be ${what}`);
+
+	switch (jsonSchemaKeywords[keyword]) {
+		case 'boolean':
+			if (typeof value !== 'boolean') throw mustBe('a boolean');
+			return;
+		case 'boolOrSchema':
+			if (typeof value !== 'boolean' && !isPlainObject(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be either an object or a boolean, but got a(n) ${bsonType(value)}`);
+			return;
+		case 'bsonType':
+			for (const type of Array.isArray(value) ? value : [value]) {
+				if (typeof type !== 'string') throw mustBe('a string or an array of strings');
+				if (!typeAliases.has(type)) throw invalid(`Unknown type name alias: ${type}`);
+			}
+			return;
+		case 'enum':
+			if (!Array.isArray(value)) throw mustBe('an array');
+			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' cannot be an empty array`);
+			return;
+		case 'items':
+			if (!Array.isArray(value) && !isPlainObject(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array or an object, not ${bsonType(value)}`);
+			return;
+		case 'nonNegative': {
+			const number = numericValue(value);
+
+			if (number === undefined) throw mustBe('a number');
+			if (number < 0) throw invalid(`Expected a non-negative number in: ${keyword}: ${bsonText(value)}`);
+			return;
+		}
+		case 'number':
+			if (numericValue(value) === undefined) throw mustBe('a number');
+			return;
+		case 'object':
+		case 'schema':
+			if (!isPlainObject(value)) throw mustBe('an object');
+			return;
+		case 'required':
+			if (!Array.isArray(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array, but found an element of type ${bsonType(value)}`);
+			if (value.some(name => typeof name !== 'string')) throw invalid(`$jsonSchema keyword '${keyword}' must be an array of strings`);
+			return;
+		case 'schemas':
+			if (!Array.isArray(value)) throw mustBe('an array');
+			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' must be a non-empty array`);
+			if (!value.every(isPlainObject)) throw mustBe('an array of objects');
+			return;
+		case 'string':
+			if (typeof value !== 'string') throw mustBe('a string');
+			return;
+		case 'type':
+			for (const type of Array.isArray(value) ? value : [value]) {
+				if (typeof type !== 'string') throw mustBe('a string or an array of strings');
+				if (type === 'integer') throw invalid('$jsonSchema type \'integer\' is not currently supported.');
+				if (!jsonTypes.has(type)) throw invalid(`Unknown type name alias: ${type}`);
+			}
+			return;
+		default:
+			return;
+	}
+}
+
 /** Refuses `operand` of top-level operator `op` where mongod refuses it. */
-export function assertTopOperand(rule: FilterOperand, op: string, operand: unknown, at: string): void {
+export function assertTopOperand(rule: FilterOperandKind, op: string, operand: unknown, at: string): void {
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 
 	switch (rule) {
@@ -225,6 +372,10 @@ export function assertTopOperand(rule: FilterOperand, op: string, operand: unkno
 				if (typeof value !== type) throw invalid(`"${key}" had the wrong type. Expected ${type === 'boolean' ? 'bool' : 'string'}, found ${bsonType(value)}`);
 			}
 			if (!Object.hasOwn(operand, '$search')) throw invalid('Missing expected field "$search"');
+
+			const language = operand['$language'];
+
+			if (typeof language === 'string' && !textLanguages.has(language)) throw invalid(`unsupported language: "${language}" for text index version 3`);
 			return;
 		}
 		case 'where':

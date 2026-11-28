@@ -24,7 +24,8 @@ export interface FilterCodecOptions<TModel extends z.ZodType<object>> {
 	 * Paths a decoded filter may not reference: at the path, below it, through `$elemMatch`, or inside a parent compared
 	 * whole. A parent with no field value (`$exists`, `$size`) stays allowed. Operators that name fields where they
 	 * can't be checked (`$expr`, which may read an ancestor or the whole row, `$where`, `$jsonSchema`) are refused
-	 * whenever this is set, trusted or not.
+	 * whenever this is set, trusted or not. `$text` is not refused, as in 1.x: it searches the fields of the
+	 * collection's text index, which a forbidden path may be one of.
 	 */
 	forbiddenPaths?: readonly DotNotation<z.output<TModel> & object>[],
 	/**

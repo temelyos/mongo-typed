@@ -224,7 +224,7 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   so the depth mongod refuses at is the one the parse refuses at. Alone, an expression counts itself below the one
   field it computes.
 - `parseUpdate(raw, { arrayFilters, upsert })`: with `upsert`, the row the update may insert is held to a document's
-  depth.
+  depth (`UpdateParseOptions`).
 - `parseProjection(raw, { grammar: 'aggregation' })` reads a `$project` stage's projection; the default is a find's.
 
 A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,
@@ -319,11 +319,12 @@ Needs `fast-check` (an optional peer).
 ### Breaking changes from 1.x
 
 - `objFilter` (`mongo-typed/zod`) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
-  `$expr` is refused, as before; a filter mixing operators with fields, an unknown operator, an unsafe or `$`-prefixed
-  segment, or a top-level `__proto__` is now refused, as are the operands mongod 8.0 refuses.
-- `filterPaths` and `mapFilterValues` are removed: use `parseFilter` with `fieldConditions` and `mapValues`.
-- `Expr` loses `$sampleRate` and `$accumulator`, which MongoDB doesn't take as expressions; `CustomExpr` holds
-  `$function` only.
+  `$expr` is refused, as before, and `$text` taken, as before; a filter mixing operators with fields, an unknown
+  operator, an unsafe or `$`-prefixed segment, or a top-level `__proto__` is now refused, as are the operands mongod
+  8.0 refuses.
+- The types `ObjFilterOptions` and `ObjFilterSchema` are `FilterCodecOptions` and `FilterCodecSchema`.
+- `filterPaths` and `mapFilterValues` are removed, with their types `FilterOperand` and `FilterValueOperator`: use
+  `parseFilter` with `fieldConditions` and `mapValues`.
 
 ## Status
 

@@ -10,7 +10,7 @@ import { PathTrie } from '../shared/path-trie.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
-export interface UpdateParseOptions {
+export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
 	resolve?: SegmentResolver,
 	/** The update upserts: the row it may insert is held to a document's depth (`MAX_DEPTH.document`). */
@@ -102,7 +102,7 @@ function listsByIdentifier(clauses: readonly UpdateClause[]): Map<string, readon
 	return lists;
 }
 
-function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: UpdateParseOptions): ArrayFilterNode[] {
+function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterNode[] {
 	const lists = listsByIdentifier(clauses);
 	const nodes: ArrayFilterNode[] = [];
 	const identifiers = new Set<string>();
@@ -149,7 +149,7 @@ function parseArrayFilters(clauses: readonly UpdateClause[], update: object, opt
 	return nodes;
 }
 
-function parseClause(op: string, clause: unknown, options: UpdateParseOptions): UpdateClause {
+function parseClause(op: string, clause: unknown, options: OperatorParseOptions): UpdateClause {
 	if (!isUpdateOperator(op)) throw new ClauseError('UnknownOperator', op, `Unknown modifier: ${op}. Expected a valid update modifier or pipeline-style update specified as an array`);
 
 	if (!isPlainObject(clause)) {
@@ -159,7 +159,7 @@ function parseClause(op: string, clause: unknown, options: UpdateParseOptions): 
 	return { entries: ownEntries(clause).map(([key, value]) => parseEntry(op, key, value, options)), op, raw: clause };
 }
 
-function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options: UpdateParseOptions): UpdateEntry {
+function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options: OperatorParseOptions): UpdateEntry {
 	const path = parsePath(key, 'update', { resolve: options.resolve });
 	const at = key;
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
@@ -280,7 +280,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
  * conflict, a `$rename` to no string or along its own path, and array filters that are missing, unused, given twice
  * or misnamed. `{}`, which mongod reads as replacing the row with an empty one, is an update of no clauses.
  */
-export function parseOperatorUpdate(raw: Record<string, unknown>, options: UpdateParseOptions): OperatorUpdateTree {
+export function parseOperatorUpdate(raw: Record<string, unknown>, options: OperatorParseOptions): OperatorUpdateTree {
 	const keys = Object.keys(raw);
 	const operators = keys.filter(key => key.startsWith('$')).length;
 

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { DocumentTree } from '../clauses/document/nodes.js';
 import type { ExpressionNode } from '../clauses/expression/nodes.js';
 import type { FilterTree } from '../clauses/filter/nodes.js';
-import type { ExpressionParseOptions, FilterParseOptions, ParseOptions, ProjectionParseOptions, UpdateOptions } from '../clauses/index.js';
+import type { ExpressionParseOptions, FilterParseOptions, ParseOptions, ProjectionParseOptions, UpdateParseOptions } from '../clauses/index.js';
 import type { PathSpace, PathSpaceEntry } from '../clauses/path-space.js';
 import type { ProjectionTree } from '../clauses/projection/nodes.js';
 import type { UpdateTree } from '../clauses/update/nodes.js';
@@ -21,7 +21,7 @@ export interface ModelClauses<TModel extends z.ZodType<object>> {
 	parseExpression(raw: unknown, options?: Omit<ExpressionParseOptions, 'resolve'>): ExpressionNode,
 	parseFilter(raw: unknown, options?: Omit<FilterParseOptions, 'resolve'>): FilterTree<z.output<TModel>>,
 	parseProjection(raw: unknown, options?: Omit<ProjectionParseOptions, 'resolve'>): ProjectionTree,
-	parseUpdate(raw: unknown, options?: Omit<UpdateOptions, 'resolve'>): UpdateTree<z.output<TModel>>,
+	parseUpdate(raw: unknown, options?: Omit<UpdateParseOptions, 'resolve'>): UpdateTree<z.output<TModel>>,
 	/** A matcher for `paths`, each string read by the model, so a record key in digits stays a key. */
 	pathMatcher(paths: readonly (FieldPath | string)[], options?: PathMatcherOptions): PathMatcher
 }

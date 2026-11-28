@@ -103,7 +103,7 @@ export interface ProjectionParseOptions extends ParseOptions {
  * document's depth (`MAX_DEPTH.document`), counting what the update stores. What an upsert seeds from its filter
  * isn't counted: `equalityPins(filter, 'mongoSeed')` holds that to the same depth.
  */
-export interface UpdateOptions extends ParseOptions {
+export interface UpdateParseOptions extends ParseOptions {
 	arrayFilters?: readonly unknown[],
 	upsert?: boolean
 }
@@ -227,7 +227,7 @@ export function parseProjection(raw: unknown, options: ProjectionParseOptions = 
 }
 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
-export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateOptions = {}): UpdateTree<TSchema> {
+export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
 	assertDepth(raw, '', 'update');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 

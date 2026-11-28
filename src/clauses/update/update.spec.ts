@@ -130,8 +130,9 @@ describe('a $project stage of _id: 0 and a $meta', () => {
 
 		assert.deepEqual(written(Object.fromEntries([['_id', 0], ['m', meta]])), ['stores ']);
 		assert.deepEqual(written(Object.fromEntries([['m', meta], ['_id', 0]])), ['stores ']);
-		assert.deepEqual(written(Object.fromEntries([['_id', 0], ['m', meta], ['a', 0]])), ['removes _id', 'removes a', 'stores m']);
+		// An update keeps _id whatever its $project says, so _id: 0 removes nothing.
+		assert.deepEqual(written(Object.fromEntries([['_id', 0], ['m', meta], ['a', 0]])), ['removes a', 'stores m']);
 		assert.deepEqual(written({ m: meta }), ['stores ']);
-		assert.deepEqual(written({ _id: 0 }), ['removes _id']);
+		assert.deepEqual(written({ _id: 0 }), []);
 	});
 });

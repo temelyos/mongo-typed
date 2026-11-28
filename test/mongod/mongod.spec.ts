@@ -100,8 +100,7 @@ function rowAfter(pipeline: unknown): Record<string, unknown> {
 	const isWhole = written.some(({ kind, path }) => kind === 'stores' && path.raw === '');
 	const row: Record<string, unknown> = { _id: 1, a: 1, b: 2 };
 
-	// An update keeps the row's _id whatever its $project says.
-	return Object.fromEntries(Object.entries(row).filter(([key]) => key === '_id' || (!removed.has(key) && !isWhole)));
+	return Object.fromEntries(Object.entries(row).filter(([key]) => !removed.has(key) && (!isWhole || key === '_id')));
 }
 
 /** The row an upsert into an empty collection seeds from `filter`, built from its pins. */

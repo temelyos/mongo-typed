@@ -116,8 +116,8 @@ export function writes(update: UpdateTree): UpdateWrite[] {
 				case '$project':
 					return stage.projection.mode === 'inclusion'
 						? [{ kind: 'stores', op: '$project', path: RowPath }]
-						// An exclusion removes its fields; a $meta beside it stores one.
-						: projectionLeaves(stage.projection.entries).map(entry => ({ kind: entry.kind === 'expression' ? 'stores' : 'removes', op: '$project', path: entry.path }));
+						// An exclusion removes its fields, but never _id, which an update always keeps; a $meta beside it stores one.
+						: projectionLeaves(stage.projection.entries).filter(entry => entry.path.raw !== '_id').map(entry => ({ kind: entry.kind === 'expression' ? 'stores' : 'removes', op: '$project', path: entry.path }));
 				case '$replaceRoot':
 				case '$replaceWith':
 					return [{ kind: 'stores', op: stage.op, path: RowPath }];

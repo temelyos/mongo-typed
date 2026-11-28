@@ -1,15 +1,15 @@
 /** `mapPaths` for a projection: its paths, its `$elemMatch`es' fields and the paths its expressions read. */
-import type { FieldPath } from '../../path.js';
 import type { ProjectionEntry, ProjectionTree } from '../../projection/nodes.js';
 import type { Mapping } from './shared.js';
 
 import { ClauseError } from '../../errors.js';
 import { serializeExpression } from '../../expression/serialize.js';
+import { FieldPath, parsePath } from '../../path.js';
 import { assertNoCollision, assertStageFieldPath, collisionPathOf, ModeLeaf, projectionMode } from '../../projection/parse.js';
 import { PathTrie } from '../../shared/path-trie.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { mapElementMatch } from './filter.js';
-import { elementSpace, gatherReads, referenceTranslate, rootTranslate, texts } from './shared.js';
+import { elementSpace, gatherReads, referenceTranslate, refused, rootTranslate, texts } from './shared.js';
 
 function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: FieldPath): ProjectionEntry {
 	switch (entry.kind) {
@@ -36,8 +36,22 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 	// A stage's field paths are checked as the stage checks them, before they are read.
 	const translate = isStage ? rootTranslate(mapping, 'expression', true, raw => assertStageFieldPath('$project', raw)) : rootTranslate(mapping, 'projection');
 	const leaves = (entry: ProjectionEntry): ProjectionEntry[] => (entry.kind === 'nested' ? entry.entries.flatMap(leaves) : [entry]);
+	const isIdPath = (raw: string) => raw === '_id' || raw.startsWith('_id.');
+	const onto = mapping.renames.find(({ from, to }) => isIdPath(to) && !isIdPath(from));
+
+	// The row's `_id` stays: what is renamed into it, no projection can show apart from it.
+	if (onto) throw refused(onto.to, `Every row keeps its own _id: the rename of '${onto.from || 'the row'}' to '${onto.to}' moves data into it`);
+
+	const idPath = parsePath('_id', isStage ? 'expression' : 'projection');
+	const movedId = translate(idPath);
 	const entries = projection.entries.flatMap((entry) => {
 		const each = leaves(entry);
+
+		for (const leaf of each) mapping.reads.held.push(leaf.path);
+
+		// `_id` renamed: a flag its new place takes by the mode alone (hidden in an inclusion, shown in an exclusion) drops out.
+		if (movedId && entry.kind === 'flag' && entry.path.raw === '_id' && Boolean(entry.value) === (projection.mode === 'exclusion')) return [];
+
 		const mapped = each.map(leaf => mapProjectionEntry(leaf, mapping, translate(leaf.path) ?? leaf.path));
 
 		if (mapped.every((leaf, index) => leaf === each[index])) return [entry];
@@ -46,6 +60,14 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 
 		return mapped;
 	});
+
+	if (movedId) {
+		// An `_id` shown by default shows at its new place; the row's own `_id`, no counterpart of what was shown, is hidden.
+		const isShown = projection.mode === 'inclusion' && !projection.entries.flatMap(leaves).some(leaf => isIdPath(collisionPathOf(leaf.path)));
+		const shown: ProjectionEntry[] = isShown ? [{ key: movedId.raw, kind: 'flag', path: movedId, value: 1 }] : [];
+
+		entries.unshift({ key: '_id', kind: 'flag', path: idPath, value: 0 }, ...shown);
+	}
 
 	if (entries.length === projection.entries.length && entries.every((entry, index) => entry === projection.entries[index])) return projection;
 

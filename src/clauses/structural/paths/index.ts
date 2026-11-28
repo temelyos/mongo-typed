@@ -18,22 +18,24 @@ export type { MapPathsOptions, PathRename } from './shared.js';
 
 /**
  * `tree` with each rename applied: `from` and every path below it moved to `to` (`from: ''` prefixes the whole row),
- * positional segments kept in place. Renamed: a filter's fields (through logical arms, below element filters, a deferred
+ * positional and index segments kept in place (see `renamedIn`). Renamed: a filter's fields (through logical arms, below element filters, a deferred
  * clause's key whole) and the plain references its `$expr` reads; an update's paths, `$rename` targets, `$pull`
  * conditions' and `$push` `$sort`s' fields, and its array filters' fields, read as the lists they filter; a
- * projection's paths, its `$elemMatch`es' fields and the plain references its expressions read. A renamed path is read
+ * projection's paths (`_id` shown or hidden as before, at its new place), its `$elemMatch`es' fields and the plain
+ * references its expressions read. A renamed path is read
  * by the tree's schema, or by `options.resolve` for a move into another one, which the tree is then read by. Refused
- * (`TransformRefused`): two renames where one `from` lies at or below the other; a read no rewrite reaches that a rename
- * would leave behind (see `assertFollowed`); a pipeline, whose paths sit in expressions. As the parse refuses it: two
+ * (`TransformRefused`): renames naming no field, or overlapping (see `assertRenames`); a read no rewrite reaches that a rename
+ * would leave behind, or data moved onto a path that stays (see `assertFollowed`); a pipeline, whose paths sit in expressions. As the parse refuses it: two
  * paths landing on one key, a path too long, a result the grammar's rules refuse.
  */
 export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>(tree: TTree, renames: readonly PathRename[], options: MapPathsOptions = {}): TTree {
 	if (renames.length === 0) return tree;
-	assertRenames(renames);
 
 	const stored = optionsOf(tree);
-	const mapping: Mapping = { options: stored, reads: { fixed: [], relative: [], whole: [] }, renames, resolve: options.resolve ?? stored.resolve };
+	const mapping: Mapping = { options: stored, reads: { deferred: [], held: [], relative: [], whole: [] }, renames, resolve: options.resolve ?? stored.resolve };
 	let next: TTree;
+
+	assertRenames(mapping);
 
 	switch (tree.kind) {
 		case 'filter':

@@ -112,8 +112,6 @@ describe('mapPaths', () => {
 		assert.deepEqual(update.form === 'operators' && serializeArrayFilters(update.arrayFilters), [{ 'e.k': 1 }]);
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: { b: 1, c: 1 } }), rename('a.b', 'z'))), { 'a.c': 1, 'z': 1 });
 		assert.deepEqual(serialize(mapPaths(parseFilter({ 'a.b': 1, 'ab': 1, 'c': 1 }), [{ from: 'a', to: 'x' }, { from: 'c', to: 'y.c' }])), { 'x.b': 1, 'ab': 1, 'y.c': 1 });
-		assert.deepEqual(serialize(mapPaths(parseFilter({ 'lines.0.qty': 1, 'lines.1.qty': 1 }), rename('lines.0', 'first'))), { 'first.qty': 1, 'lines.1.qty': 1 }, 'digits matched as written');
-		assert.throws(() => mapPaths(parseFilter({ a: 1, b: 1 }), [{ from: 'a', to: 'c' }, { from: 'b', to: 'c' }]), refusedWith('PathConflict'));
 	});
 
 	it('returns the same tree for an empty list or nothing renamed, and refuses renames that overlap or name no field', () => {
@@ -122,7 +120,7 @@ describe('mapPaths', () => {
 		const filter = parseFilter({ a: 1 });
 
 		assert.equal(mapPaths(filter, rename('b', 'c')), filter, 'nothing renamed');
-		for (const renames of [[{ from: 'a', to: 'x' }, { from: 'a.b', to: 'y' }], [{ from: 'a.b', to: 'y' }, { from: 'a', to: 'x' }], [{ from: 'a', to: 'x' }, { from: 'a', to: 'y' }], [{ from: '', to: 'doc' }, { from: 'b', to: 'c' }], [{ from: 'a', to: '' }], [{ from: 'xs.$.a', to: 'xs.$.b' }]]) {
+		for (const renames of [[{ from: 'a', to: 'x' }, { from: 'a.b', to: 'y' }], [{ from: 'a.b', to: 'y' }, { from: 'a', to: 'x' }], [{ from: 'a', to: 'x' }, { from: 'a', to: 'y' }], [{ from: '', to: 'doc' }, { from: 'b', to: 'c' }], [{ from: 'a', to: '' }], [{ from: 'xs.$.a', to: 'xs.$.b' }], [{ from: 'a', to: 'c' }, { from: 'b', to: 'c.d' }]]) {
 			assert.throws(() => mapPaths(filter, renames), refusedWith('TransformRefused'), JSON.stringify(renames));
 		}
 	});
@@ -149,10 +147,8 @@ describe('mapPaths', () => {
 
 	it('applies the projection rules the parse applies', () => {
 		assert.throws(() => mapPaths(parseProjection({ lines: { $elemMatch: { qty: 1 } } }), rename('lines', 'order.lines')), refusedWith('InvalidClause'));
-		assert.throws(() => mapPaths(parseProjection({ _id: 0, a: 1 }), rename('_id', 'b')), refusedWith('InvalidClause'));
-		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 0 }), rename('_id', 'b'))), { b: 0, a: 0 });
-		assert.throws(() => mapPaths(parseProjection({ a: 1, b: 1 }), rename('b', 'a.c')), refusedWith('PathConflict'));
-		assert.throws(() => mapPaths(parseProjection({ a: '$x' }, { grammar: 'aggregation' }), rename('a', 'a.$b')), refusedWith('PipelineField'));
+		assert.throws(() => mapPaths(parseProjection({ 'a': 1, 'x.b': 1 }), rename('a', 'x.b')), refusedWith('PathConflict'));
+		assert.throws(() => mapPaths(parseProjection({ a: '$x' }, { grammar: 'aggregation' }), rename('a', 'a.$b')), refusedWith('OperatorSegment'));
 	});
 
 	it('renames $pull\'s conditions below a positional path, and refuses two $sort keys landing on one', () => {
@@ -161,13 +157,67 @@ describe('mapPaths', () => {
 		assert.throws(() => mapPaths(parseUpdate({ $push: { lines: { $each: [], $sort: { a: 1, b: 1 } } } }), rename('lines.b', 'lines.a')), refusedWith('PathConflict'));
 	});
 
+	it('passes through positional and index segments, keeping the list they name; digits no schema reads, both ways', () => {
+		// A schema reading `xs`'s digits as indexes, `labels`'s as record keys.
+		const resolve = (prefix: readonly string[], text: string) => ({ isDeclared: true, kind: /^\d+$/.test(text) ? (prefix[0] === 'labels' ? 'key' as const : 'index' as const) : 'field' as const });
+		const byIndex = parseFilter({ 'xs.0.k': 1 }, { resolve });
+		const unread = parseFilter({ 'xs.0.k': 1 });
+
+		assert.deepEqual(serialize(mapPaths(byIndex, rename('xs.k', 'xs.q'))), { 'xs.0.q': 1 });
+		assert.deepEqual(serialize(mapPaths(parseUpdate({ $set: { 'xs.0.k': 1 } }, { resolve }), rename('xs.k', 'xs.q'))), { $set: { 'xs.0.q': 1 } });
+		assert.deepEqual(serialize(mapPaths(byIndex, rename('xs', 'zs'))), { 'zs.0.k': 1 });
+		assert.deepEqual(serialize(mapPaths(unread, rename('xs', 'zs'))), { 'zs.0.k': 1 }, 'both readings agree');
+		assert.deepEqual(serialize(mapPaths(parseFilter({ 'labels.07.k': 1 }, { resolve }), rename('labels.07', 'labels.08'))), { 'labels.08.k': 1 }, 'a record key, matched as written');
+		assert.throws(() => mapPaths(byIndex, rename('xs.k', 'zs.k')), (error: unknown) => refusedWith('TransformRefused')(error) && /keeps the list 'xs'/.test((error as { detail: string }).detail), 'the error names the list it keeps');
+		assert.throws(() => mapPaths(unread, rename('xs.k', 'xs.q')), refusedWith('TransformRefused'), 'an index renames it, a key would not');
+		for (const tree of [byIndex, unread]) {
+			assert.throws(() => mapPaths(tree, rename('xs.0', 'first')), refusedWith('TransformRefused'), 'a rename naming an index');
+			assert.throws(() => mapPaths(tree, rename('ys', 'xs.0')), refusedWith('TransformRefused'), 'a rename to an index');
+			assert.throws(() => mapPaths(parseFilter({ 'xs.0': { k: 1 } }, tree === byIndex ? { resolve } : {}), rename('xs.k', 'xs.q')), refusedWith('TransformRefused'), 'a key of a value at xs.0');
+		}
+	});
+
+	it('refuses data moved onto a path that stays, and passes data moved within one', () => {
+		const cases: [string, unknown, string, string][] = [
+			['an object compared with meta', parseFilter({ meta: { a: 1 } }), 'note', 'meta.note'],
+			['$meta read whole', parseFilter({ $expr: { $eq: ['$meta', '$other'] } }), 'note', 'meta.note'],
+			['a $set of meta', parseUpdate({ $set: { meta: { a: 1 } } }), 'note', 'meta.note'],
+			['a $getField of a', parseFilter({ $expr: { $eq: [{ $getField: 'a' }, 1] } }), 'x', 'a'],
+			['$$this.k over $items', parseFilter({ $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.k', 1] }, input: '$items' } } } }), 'k', 'items.k'],
+			['a shown path', parseProjection({ meta: 1 }), 'note', 'meta.note']
+		];
+
+		for (const [name, tree, from, to] of cases) assert.throws(() => mapPaths(tree as ReturnType<typeof parseFilter>, rename(from, to)), refusedWith('TransformRefused'), name);
+		assert.deepEqual(serialize(mapPaths(parseFilter({ lines: { $size: 2 } }), rename('lines.qty', 'lines.amount'))), { lines: { $size: 2 } }, 'moved within lines');
+		assert.throws(() => mapPaths(parseFilter({ 'a': 1, 'x.b': 1 }), rename('a', 'x.b')), refusedWith('PathConflict'), 'two clauses on one key');
+	});
+
+	it('moves a deferred clause\'s key only whole, and nothing into it', () => {
+		const filter = parseFilter({ 'customer.name': 'a' }, { defer: { match: pathMatcher(['customer']) } });
+
+		assert.deepEqual(deferredParts(mapPaths(filter, rename('customer', 'buyer'))).map(({ prefix, raw }) => [prefix.raw, raw]), [['buyer', { name: 'a' }]]);
+		for (const [from, to] of [['customer.name.first', 'first'], ['nick', 'customer.name'], ['nick', 'customer.name.nick']]) assert.throws(() => mapPaths(filter, rename(from!, to!)), refusedWith('TransformRefused'), `${from} to ${to}`);
+	});
+
+	it('shows exactly the renamed counterparts of what a projection showed, _id included', () => {
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('', 'doc'))), { '_id': 0, 'doc._id': 1, 'doc.a': 1 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 1 }), rename('', 'doc'))), { '_id': 0, 'doc.a': 1 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 0 }), rename('', 'doc'))), { '_id': 0, 'doc.a': 0 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id', 'legacyId'))), { _id: 0, legacyId: 1, a: 1 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 1 }), rename('_id', 'b'))), { _id: 0, a: 1 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 0 }), rename('_id', 'b'))), { _id: 0, b: 0, a: 0 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1, x: '$b' }, { grammar: 'aggregation' }), rename('', 'doc'))), { '_id': 0, 'doc._id': 1, 'doc.a': 1, 'doc.x': '$doc.b' }, 'a $project stage alike');
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('b', 'c'))), { a: 1 }, '_id untouched');
+		assert.throws(() => mapPaths(parseProjection({ a: 1 }), rename('a', '_id')), refusedWith('TransformRefused'), 'data moved into the row\'s own _id');
+	});
+
 	it('reads a renamed path by the tree\'s schema, or by the one it is given', () => {
 		const resolve = (_prefix: readonly string[], text: string) => ({ isDeclared: true, kind: /^\d+$/.test(text) ? 'key' as const : 'field' as const });
 		const moved = mapPaths(parseFilter({ a: 1 }), rename('a', 'labels.07'), { resolve });
 		const kinds = (tree: ReturnType<typeof parseFilter>) => (tree.clauses[0] as { path: FieldPath }).path.segments.map(({ kind }) => kind);
 
 		assert.deepEqual(kinds(moved), ['field', 'key']);
-		assert.deepEqual(kinds(mapPaths(parseFilter({ a: 1 }), rename('a', 'labels.07'))), ['field', 'digits']);
+		assert.throws(() => mapPaths(parseFilter({ a: 1 }), rename('a', 'labels.07')), refusedWith('TransformRefused'), 'digits no schema reads as a key');
 		// The tree is read by the schema it moved into: a clause added later reads by it too.
 		assert.deepEqual(kinds(replaceClauses(moved, () => true, () => parseFilter({ 'labels.08': 1 }).clauses[0]!)), ['field', 'key']);
 	});
@@ -195,7 +245,6 @@ describe('mapPaths and the reads it can\'t rewrite', () => {
 			['$map\'s $$this.sku', { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$lines' } } }, 'lines.sku', 'lines', { $anyElementTrue: { $map: { in: { $eq: ['$$this.sku', 'a'] }, input: '$moved' } } }],
 			['$filter\'s $$i.k', { $gt: [{ $size: { $filter: { as: 'i', cond: { $eq: ['$$i.k', 1] }, input: '$items' } } }, 0] }, 'items.k', 'items', { $gt: [{ $size: { $filter: { as: 'i', cond: { $eq: ['$$i.k', 1] }, input: '$moved' } } }, 0] }],
 			['the $let $$v.a', { $let: { in: { $eq: ['$$v.a', 1] }, vars: { v: '$doc' } } }, 'doc.a', 'doc', { $let: { in: { $eq: ['$$v.a', 1] }, vars: { v: '$moved' } } }],
-			['a $getField of an input', { $eq: [{ $getField: { field: 'a', input: '$doc' } }, 1] }, 'doc.a', 'doc', { $eq: [{ $getField: { field: 'a', input: '$moved' } }, 1] }],
 			['$eq against $doc', { $eq: ['$doc', { a: 1 }] }, 'doc.a', 'doc', { $eq: ['$moved', { a: 1 }] }],
 			['$eq against $a, a $literal', { $eq: ['$a', { $literal: { b: 1 } }] }, 'a.b', 'a', { $eq: ['$moved', { $literal: { b: 1 } }] }]
 		];
@@ -209,13 +258,6 @@ describe('mapPaths and the reads it can\'t rewrite', () => {
 		assert.deepEqual(passes(expr({ $eq: ['$doc', { a: 1 }] }), rename('', 'row')), { $expr: { $eq: ['$row.doc', { a: 1 }] } } as never);
 	});
 
-	it('refuses a rename at or above a $getField of the row, the whole row\'s included', () => {
-		const tree = expr({ $eq: [{ $getField: 'a' }, 1] }, { z: 1 });
-
-		for (const [from, to] of [['a', 'b'], ['', 'doc'], ['a.b', 'a.c']] as const) refuses('$getField', tree, rename(from, to));
-		assert.ok(passes(tree, rename('z', 'w')));
-	});
-
 	it('refuses any rename where an expression reads what no path traces, and passes an empty list', () => {
 		const shapes: [string, unknown][] = [
 			['a $let alias of $$ROOT', { $let: { in: { $eq: ['$$r.a', 1] }, vars: { r: '$$ROOT' } } }],
@@ -227,6 +269,8 @@ describe('mapPaths and the reads it can\'t rewrite', () => {
 			['$bsonSize of $$ROOT', { $gt: [{ $bsonSize: '$$ROOT' }, 1] }],
 			['$objectToArray of the row', { $gt: [{ $size: { $objectToArray: '$$CURRENT' } }, 1] }],
 			['$objectToArray of a path', { $gt: [{ $size: { $objectToArray: '$doc' } }, 1] }],
+			['$getField of the row', { $eq: [{ $getField: 'a' }, 1] }],
+			['$getField of an input', { $eq: [{ $getField: { field: 'a', input: '$doc' } }, 1] }],
 			['$getField of a dotted name', { $eq: [{ $getField: 'a.b' }, 1] }],
 			['$arrayToObject', { $eq: [{ $arrayToObject: '$pairs' }, null] }],
 			['a script', { $function: { args: [], body: 'return true', lang: 'js' } }],

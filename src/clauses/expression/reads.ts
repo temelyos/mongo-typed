@@ -1,6 +1,7 @@
 import type { ArgNode, ExpressionNode, ExprOperatorNode } from './nodes.js';
 
 import { EXPR_OPERATORS } from '../operators/expression.js';
+import { defineField, isPlainObject } from '../shared/objects.js';
 
 /**
  * What a variable in scope stands for: a stored path (the row's own, `''`, for `ROOT` and `CURRENT`), an element of
@@ -24,15 +25,17 @@ export interface VariableRead {
 /** What an aggregation expression reads of its row. */
 export interface ExpressionReads {
 	/**
+	 * Each object constant compared directly with a plain reference to a stored path (`$eq: ['$a', { b: 1 }]`, a
+	 * `$literal` too): the path, also in `paths`, and the object. Not counted in `isObjectWritten`.
+	 */
+	compared: { readonly path: string, readonly value: unknown }[],
+	/**
 	 * Whether it reads a field by a name it holds as data: `$getField`, `$setField`, `$unsetField`, `$objectToArray` and
 	 * `$arrayToObject` (which turn keys into data and back), a `$sortArray` by its elements' fields, or a script.
 	 */
 	isByName: boolean,
-	/**
-	 * Whether it reads a field by a name it holds as data that no path traces: all of `isByName` but a `$getField` of a
-	 * plain name, which `named` traces.
-	 */
-	isNameUntraced: boolean,
+	/** Whether it writes an object (an expression document, or a constant holding one) anywhere but in `compared`. */
+	isObjectWritten: boolean,
 	/** Whether it rebinds a system variable (`ROOT`, `CURRENT`, …), which MongoDB honours. */
 	isRebound: boolean,
 	/**
@@ -41,11 +44,6 @@ export interface ExpressionReads {
 	 * of a plain name reads that path, and is checkable.
 	 */
 	isUncheckable: boolean,
-	/**
-	 * Each `$getField` of a plain name: the name, and what it reads it from, the input's stored path (`''` the row's, with
-	 * no input), `undefined` for a computed input. Its path is in `paths` too.
-	 */
-	named: { readonly base: string | undefined, readonly name: string }[],
 	/** Each stored path whose whole value it reads, `''` for the row itself. */
 	paths: string[],
 	/**
@@ -62,6 +60,7 @@ export interface ExpressionReads {
 
 const rowBindings: Bindings = new Map<string, Binding>([['CURRENT', { base: '', isSystem: true, kind: 'stored' }], ['ROOT', { base: '', isSystem: true, kind: 'stored' }]]);
 const byName: ReadonlySet<string> = new Set(['$arrayToObject', '$getField', '$objectToArray', '$setField', '$unsetField']);
+const comparisons: ReadonlySet<string> = new Set(['$cmp', '$eq', '$gt', '$gte', '$lt', '$lte', '$ne']);
 /** Operators reading a value for its shape: what it is, whether a list, how long. */
 const shapeOperators: ReadonlySet<string> = new Set(['$isArray', '$size', '$type']);
 
@@ -88,6 +87,32 @@ function bindingOf(node: ExpressionNode, bindings: Bindings, found: ExpressionRe
 	return found.paths.length === paths && found.through.length === through && found.isUncheckable === wasUncheckable ? { kind: 'constant' } : { kind: 'computed' };
 }
 
+/** `node`'s value, where it is a constant written out: a value, a `$literal`, or a document or list of them. */
+function constantOf(node: ExpressionNode): { value: unknown } | undefined {
+	switch (node.kind) {
+		case 'array': {
+			const items = node.items.map(constantOf);
+
+			return items.every(item => item !== undefined) ? { value: items.map(item => item!.value) } : undefined;
+		}
+		case 'document': {
+			const value: Record<string, unknown> = {};
+
+			for (const entry of node.entries) {
+				const item = constantOf(entry.value);
+
+				if (!item) return undefined;
+				defineField(value, entry.key, item.value);
+			}
+
+			return { value };
+		}
+		case 'operator': return node.form === 'literal' ? { value: node.value } : undefined;
+		case 'value': return { value: node.value };
+		default: return undefined;
+	}
+}
+
 /** The stored path `node`'s value is, left for its user to read; what it reads to compute any other value goes to `found`. */
 function expressionPath(node: ExpressionNode, bindings: Bindings, found: ExpressionReads): string | undefined {
 	switch (node.kind) {
@@ -95,11 +120,14 @@ function expressionPath(node: ExpressionNode, bindings: Bindings, found: Express
 			for (const item of node.items) read(item, bindings, found);
 			return undefined;
 		case 'document':
+			found.isObjectWritten = true;
 			for (const { value } of node.entries) read(value, bindings, found);
 			return undefined;
 		case 'fieldRef': return variablePath('CURRENT', node.path.raw.split('.'), bindings, found);
 		case 'operator': return operatorPath(node, bindings, found);
-		case 'value': return undefined;
+		case 'value':
+			if (holdsPlainObject(node.value)) found.isObjectWritten = true;
+			return undefined;
 		case 'variable': return variablePath(node.name, node.path ? node.path.raw.split('.') : [], bindings, found);
 	}
 }
@@ -114,19 +142,20 @@ function fieldPath(field: ExpressionNode | undefined, input: ExpressionNode | un
 
 	if (name === undefined) {
 		found.isUncheckable = true;
-		found.isNameUntraced = true;
 		if (field) read(field, bindings, found);
 		if (base !== undefined) found.paths.push(base);
 
 		return undefined;
 	}
 
-	found.named.push({ base, name });
-
 	return base === undefined ? undefined : storedPath(base, name);
 }
 
 /** `ROOT`, `CURRENT`, `NOW` and the rest: a user's variable starts in lower case. */
+function holdsPlainObject(value: unknown): boolean {
+	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsPlainObject));
+}
+
 function isSystemName(name: string): boolean {
 	return /^[A-Z]/.test(name);
 }
@@ -135,24 +164,20 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 	if ('isOpaque' in EXPR_OPERATORS[node.op]) {
 		found.isUncheckable = true;
 		found.isByName = true;
-		found.isNameUntraced = true;
 	}
-	if (byName.has(node.op)) {
-		found.isByName = true;
-		// A $getField of a plain name is traced where it is read; every other read by name, not.
-		if (node.op !== '$getField') found.isNameUntraced = true;
-	}
+	if (byName.has(node.op)) found.isByName = true;
 	// A $sortArray by its elements' fields names them as data.
 	if (node.op === '$sortArray' && node.form === 'named') {
 		const sortBy = (node.args as Record<string, ArgNode<any> | undefined>)['sortBy'];
 
-		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') {
-			found.isByName = true;
-			found.isNameUntraced = true;
-		}
+		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') found.isByName = true;
 	}
 
-	if (node.form === 'literal') return undefined;
+	if (node.form === 'literal') {
+		if (holdsPlainObject(node.value)) found.isObjectWritten = true;
+
+		return undefined;
+	}
 
 	if (node.form === 'named') {
 		const args = node.args as Record<string, ArgNode<any> | undefined>;
@@ -204,9 +229,30 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 		return undefined;
 	}
 
+	if (comparisons.has(node.op) && node.args.length === 2 && readComparison(node.args[0]!, node.args[1]!, bindings, found)) return undefined;
 	for (const arg of node.args) read(arg, bindings, found);
 
 	return undefined;
+}
+
+/** A comparison of a plain reference to a stored path with an object constant, read into `compared`; `false` for any other. */
+function readComparison(left: ExpressionNode, right: ExpressionNode, bindings: Bindings, found: ExpressionReads): boolean {
+	for (const [ref, other] of [[left, right], [right, left]] as const) {
+		const constant = constantOf(other);
+		const isReference = ref.kind === 'fieldRef' || (ref.kind === 'variable' && (ref.name === 'ROOT' || ref.name === 'CURRENT') && ref.path !== undefined);
+
+		if (!constant || !holdsPlainObject(constant.value) || !isReference) continue;
+
+		const path = expressionPath(ref, bindings, found);
+
+		if (path === undefined) continue;
+		found.paths.push(path);
+		found.compared.push({ path, value: constant.value });
+
+		return true;
+	}
+
+	return false;
 }
 
 function read(node: ExpressionNode, bindings: Bindings, found: ExpressionReads): void {
@@ -250,7 +296,7 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 
 /** What `expression` reads: `'$path'` operands, and paths through `$$ROOT`, `$$CURRENT`, `$getField` and `$let` variables. */
 export function reads(expression: ExpressionNode): ExpressionReads {
-	const found: ExpressionReads = { isByName: false, isNameUntraced: false, isRebound: false, isUncheckable: false, named: [], paths: [], shapeOnlyPaths: [], through: [] };
+	const found: ExpressionReads = { compared: [], isByName: false, isObjectWritten: false, isRebound: false, isUncheckable: false, paths: [], shapeOnlyPaths: [], through: [] };
 
 	read(expression, rowBindings, found);
 

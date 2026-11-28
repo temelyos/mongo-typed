@@ -238,9 +238,12 @@ describe('modelClauses(): transforms read what they add by the model', () => {
 	});
 
 	it('reads a path mapPaths renames by the schema', () => {
-		const filter = mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), [{ from: 'lines.0', to: 'lines.1' }]);
+		const filter = mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), [{ from: 'lines.qty', to: 'lines.amount' }]);
 
+		assert.deepEqual(serialize(filter), { 'lines.0.amount': 1 }, 'the index passed through');
 		assert.deepEqual(fieldConditions(filter).map(({ path }) => kindsOf(path)), [['field', 'index', 'field']]);
+		assert.throws(() => mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), [{ from: 'lines.0', to: 'lines.1' }]), { code: 'TransformRefused' });
+		assert.throws(() => mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), [{ from: 'lines.qty', to: 'items.qty' }]), { code: 'TransformRefused' });
 
 		const labels = mapPaths(clauses.parseUpdate({ $set: { 'labels.07': 'x' } }), [{ from: 'labels.07', to: 'labels.09' }]);
 

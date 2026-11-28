@@ -62,8 +62,10 @@ function mapCondition(condition: ConditionNode, space: Space, from: FieldPath | 
 	return ops === condition.ops ? condition : { kind: 'operators', ops };
 }
 
-/** A deferred clause's key moved whole, read without a schema (it isn't the filter's), its prefix moved alike; its value is the later parse's, its keys not read here. */
+/** A deferred clause's key moved whole, read without a schema (it isn't the filter's), its prefix moved alike; its value is the later parse's, which no rename reaches into. */
 function mapDeferred(clause: Extract<FilterClause, { kind: 'deferred' }>, mapping: Mapping): FilterClause {
+	mapping.reads.deferred.push(clause.path);
+
 	const path = rootTranslate(mapping, 'filter', false)(clause.path) ?? clause.path;
 	const prefix = rootTranslate(mapping, 'filter')(clause.prefix) ?? clause.prefix;
 
@@ -109,8 +111,9 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				// An object it compares with is read whole, and its keys are read relative to it.
 				const objects = comparedValues(clause.condition).filter(holdsObject);
 
-				for (const row of objects.length > 0 ? space.rowsOf(whole) : []) {
-					mapping.reads.whole.push(row);
+				for (const row of space.rowsOf(whole)) {
+					mapping.reads.held.push(row);
+					if (objects.length > 0) mapping.reads.whole.push(row);
 					for (const value of objects) relativeKeys(mapping, row, value);
 				}
 				if (moved) {
@@ -145,7 +148,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 
 /** `filter`, a whole filter, its paths moved from the row's root. */
 export function mapFilterTree<TFilter extends FilterTree>(filter: TFilter, mapping: Mapping): TFilter {
-	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowsOf: path => [path.raw], translate: rootTranslate(mapping, 'filter') };
+	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowsOf: path => [path], translate: rootTranslate(mapping, 'filter') };
 
 	return mapFilter(filter, space, undefined, undefined, mapping);
 }

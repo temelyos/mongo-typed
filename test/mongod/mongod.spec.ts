@@ -36,8 +36,11 @@ const { cases, version } = decodeFixture(readFileSync(new URL('recorded.json', i
 const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boolean>> = {
 	// $fill is refused in an update though mongod takes it: no update documents it.
 	'$fill kept out of updates': ({ input }, next) => JSON.stringify(input).includes('$fill') && 'code' in next && next.code === 'PipelineStage',
-	// A $regex pattern is mongod's (PCRE2's) to judge: the parse takes any string.
-	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^Regular expression is invalid/.test(outcome.error) && 'ok' in next,
+	// The recorder sends an expression as a $project field, where mongod reads an object as a projection: a DBRef
+	// there is taken, and in any expression refused, as the parse refuses it.
+	'a DBRef $project reads as a projection': ({ grammar, outcome }, next) => grammar === 'expression' && 'ok' in outcome && 'code' in next && /^An object representing an expression must have exactly one field/.test(next.error),
+	// A pattern ($regex's, $jsonSchema's patternProperties') is mongod's (PCRE2's) to judge: the parse takes any string.
+	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
 	// Q1 and Q2: refused at parse though mongod takes them.
 	'decided refusals (Q1–Q2)': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.

@@ -173,7 +173,74 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...projections.map(([name, raw]) => ({ grammar: 'projection' as const, name, raw })),
 		...documents.map(([name, raw]) => ({ grammar: 'document' as const, name, raw })),
 		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
-		...roundThree(bson)
+		...roundThree(bson),
+		...roundFour(bson)
+	];
+}
+
+/** The release round's probes: upsert depth by operator, DBRefs in expressions, $jsonSchema and $bits* widths. */
+function roundFour(bson: any): ProbeCase[] {
+	const { Decimal128, Double } = bson;
+	const dbRef = () => ordered(['$ref', 'c'], ['$id', 1]);
+	const filters: [string, unknown][] = [
+		['$expr comparing a DBRef', { $expr: { $eq: ['$ref', dbRef()] } }],
+		['$expr of a DBRef', { $expr: dbRef() }],
+		['$jsonSchema multipleOf NaN', { $jsonSchema: { multipleOf: Number.NaN } }],
+		['$jsonSchema enum objects in two key orders', { $jsonSchema: { enum: [{ a: 1, b: 2 }, ordered(['b', 2], ['a', 1])] } }],
+		['$jsonSchema enum objects equal', { $jsonSchema: { enum: [{ a: 1 }, { a: 1 }] } }],
+		['$jsonSchema dependencies duplicate names', { $jsonSchema: { dependencies: { a: ['b', 'b'] } } }],
+		['$jsonSchema dependencies a number name', { $jsonSchema: { dependencies: { a: [1] } } }],
+		['$jsonSchema encrypt beside type', { $jsonSchema: { properties: { a: { encrypt: {}, type: 'string' } } } }],
+		['$jsonSchema minItems 2^31', { $jsonSchema: { minItems: 2 ** 31 } }],
+		['$jsonSchema minItems 2^31 - 1', { $jsonSchema: { minItems: 2 ** 31 - 1 } }],
+		['$jsonSchema maxLength 2^31', { $jsonSchema: { maxLength: 2 ** 31 } }],
+		['$jsonSchema minItems 2^63', { $jsonSchema: { minItems: 2 ** 63 } }],
+		['$jsonSchema minItems 1e300', { $jsonSchema: { minItems: 1e300 } }],
+		['$jsonSchema minItems Decimal128 2^63', { $jsonSchema: { minItems: Decimal128.fromString('9223372036854775808') } }],
+		['$jsonSchema patternProperties bad regex', { $jsonSchema: { patternProperties: { '(': {} } } }],
+		['$bitsAllSet mask Decimal128 2^63', { a: { $bitsAllSet: Decimal128.fromString('9223372036854775808') } }],
+		['$bitsAllSet mask Decimal128 2^63 - 1', { a: { $bitsAllSet: Decimal128.fromString('9223372036854775807') } }],
+		['$bitsAllSet mask Double 2^63', { a: { $bitsAllSet: new Double(2 ** 63) } }],
+		['$bitsAllSet mask 2^63 - 1024', { a: { $bitsAllSet: 2 ** 63 - 1024 } }]
+	];
+	const expressions: [string, unknown][] = [
+		['$eq with a DBRef', { $eq: ['$a', dbRef()] }],
+		['a DBRef in $mergeObjects', { $mergeObjects: [dbRef()] }],
+		['a DBRef in a list', [dbRef()]]
+	];
+	const updates: [string, unknown, object[]?][] = [
+		['pipeline $replaceWith a DBRef', [{ $replaceWith: dbRef() }]],
+		['pipeline $replaceWith a document holding a DBRef', [{ $replaceWith: { a: dbRef() } }]],
+		['pipeline $set a DBRef', [{ $set: { a: dbRef() } }]]
+	];
+
+	for (const count of [255, 256, 257]) updates.push([`$rename to a path of ${count} segments`, { $rename: { a: segments(count) } }]);
+
+	const upserts: [string, unknown][] = [];
+
+	for (const depth of [177, 178, 179, 180]) {
+		upserts.push(
+			[`$push depth ${depth}`, { $push: { a: nestedObject(depth) } }],
+			[`$push $each depth ${depth}`, { $push: { a: { $each: [nestedObject(depth)] } } }],
+			[`$addToSet depth ${depth}`, { $addToSet: { a: nestedObject(depth) } }],
+			[`pipeline $set depth ${depth}`, [{ $set: { a: nestedObject(depth) } }]]
+		);
+	}
+	for (const count of [178, 179, 180, 181, 182]) {
+		upserts.push(
+			[`$push a path of ${count} segments`, { $push: { [segments(count)]: 1 } }],
+			[`$inc a path of ${count} segments`, { $inc: { [segments(count)]: 1 } }],
+			[`$currentDate a path of ${count} segments`, { $currentDate: { [segments(count)]: true } }],
+			[`pipeline $set a path of ${count} segments`, [{ $set: { [segments(count)]: 1 } }]]
+		);
+	}
+	for (const count of [255, 256]) upserts.push([`$rename to a path of ${count} segments`, { $rename: { a: segments(count) } }]);
+
+	return [
+		...filters.map(([name, raw]) => ({ grammar: 'filter' as const, name, raw })),
+		...expressions.map(([name, raw]) => ({ grammar: 'expression' as const, name, raw })),
+		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
+		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
 	];
 }
 

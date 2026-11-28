@@ -24,8 +24,8 @@ const refusalSpecs: Readonly<Record<ParseRefusal, RefusalSpec>> = {
 	'operand shape and arity': { codes: ['InvalidOperand', 'UndefinedVariable'] },
 	// An identifier mongod refuses is a path's (`$[Bad]`) or a variable's name.
 	'path segments': { codes: ['EmptySegment', 'InvalidIdentifier', 'MalformedIndex', 'OperatorSegment', 'PositionalCount', 'PositionalInFilter'] },
-	// mongod's planner refuses the filter whole, at no path.
-	'refused plans': { codes: ['InvalidClause'], isAt: path => path === '' },
+	// mongod's planner refuses the filter whole; any other InvalidClause is a change of behaviour, never explained here.
+	'refused plans': { codes: ['RefusedPlan'] },
 	'sparse lists': { codes: ['SparseArray'] },
 	'top-level __proto__': { codes: ['UnsafeKey'], isAt: path => path === '__proto__' },
 	'unknown operators': { codes: ['UnknownOperator'] },
@@ -64,7 +64,10 @@ export const PARSE_REFUSAL_SEEDS: Readonly<Record<ParseRefusal, readonly Invalid
 		{ code: 'PositionalCount', grammar: 'update', raw: { $set: { 'a.$.b.$': 1 } } },
 		{ code: 'InvalidIdentifier', grammar: 'update', raw: { $set: { 'a.$[Bad]': 1 } } }
 	],
-	'refused plans': [{ code: 'InvalidClause', grammar: 'filter', raw: { $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] } }],
+	'refused plans': [
+		{ code: 'RefusedPlan', grammar: 'filter', raw: { $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] } },
+		{ code: 'RefusedPlan', grammar: 'filter', raw: { $or: [{ loc: { $near: [0, 0] } }, { a: 1 }] } }
+	],
 	'sparse lists': [{ code: 'SparseArray', grammar: 'filter', raw: { a: { $in: sparse() } } }],
 	'top-level __proto__': [{ code: 'UnsafeKey', grammar: 'filter', raw: JSON.parse('{"__proto__": {"name": "x"}}') }],
 	'unknown operators': [{ code: 'UnknownOperator', grammar: 'filter', raw: { a: { $like: 1 } } }],

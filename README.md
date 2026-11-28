@@ -262,7 +262,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 |---|---|
 | `DuplicateArrayFilter`, `MissingArrayFilter`, `UnusedArrayFilter` | array filters that repeat, are missing, or go unused |
 | `EmptySegment` | an empty path segment outside a filter |
-| `InvalidClause` | a clause mongod refuses whole (its planner, top-level-only operators, path length) |
+| `InvalidClause` | a clause mongod refuses whole: one of the wrong form, a top-level-only operator below the top, a path too long |
 | `InvalidIdentifier` | an array filter identifier in a path (`$[Bad]`), or a variable name, mongod refuses |
 | `InvalidOperand` | an operand of the wrong shape, type, arity or range |
 | `MalformedIndex` | a zero-led position where a schema calls the segment an index |
@@ -275,6 +275,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
 | `PositionalCount` | more than one `$` in an update path |
 | `PositionalInFilter` | a positional segment outside an update |
+| `RefusedPlan` | a filter mongod's planner refuses: two `$near`s, `$near` under `$or`, two `$text`s, `$text` beside `$near` |
 | `RenameTarget` | a `$rename` target mongod refuses |
 | `SparseArray` | a list with holes, which BSON can't hold |
 | `UndefinedVariable` | a variable no scope defines |

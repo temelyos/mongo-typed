@@ -25,13 +25,13 @@ export function assertQueryPlan(filter: FilterTree, options: { textUnderOr?: boo
 	const near = found.filter(({ op }) => nearOps.has(op));
 	const text = found.filter(({ op }) => op === '$text');
 
-	if (near.length > 1) throw new ClauseError('InvalidClause', '', 'Too many geoNear expressions');
-	if (near.some(({ under }) => under.length > 0)) throw new ClauseError('InvalidClause', '', 'geo $near must be top-level expr');
-	if (text.length > 1) throw new ClauseError('InvalidClause', '', 'Too many text expressions');
-	if (text.some(({ under }) => under.includes('$nor'))) throw new ClauseError('InvalidClause', '', 'text expression not allowed in nor');
-	if (text.length > 0 && near.length > 0) throw new ClauseError('InvalidClause', '', 'text and geoNear not allowed in same query');
+	if (near.length > 1) throw new ClauseError('RefusedPlan', '', 'Too many geoNear expressions');
+	if (near.some(({ under }) => under.length > 0)) throw new ClauseError('RefusedPlan', '', 'geo $near must be top-level expr');
+	if (text.length > 1) throw new ClauseError('RefusedPlan', '', 'Too many text expressions');
+	if (text.some(({ under }) => under.includes('$nor'))) throw new ClauseError('RefusedPlan', '', 'text expression not allowed in nor');
+	if (text.length > 0 && near.length > 0) throw new ClauseError('RefusedPlan', '', 'text and geoNear not allowed in same query');
 	if (options.textUnderOr && text.some(({ under }) => under.includes('$or'))) {
-		throw new ClauseError('InvalidClause', '', '$text under $or is served only where every other arm of the $or is indexed');
+		throw new ClauseError('RefusedPlan', '', '$text under $or is served only where every other arm of the $or is indexed');
 	}
 }
 

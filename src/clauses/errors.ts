@@ -20,6 +20,7 @@ export type ClauseErrorCode =
 	| 'PipelineStage'
 	| 'PositionalCount'
 	| 'PositionalInFilter'
+	| 'RefusedPlan'
 	| 'RenameTarget'
 	| 'SparseArray'
 	| 'UndefinedVariable'
@@ -46,6 +47,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'PipelineStage',
 	'PositionalCount',
 	'PositionalInFilter',
+	'RefusedPlan',
 	'RenameTarget',
 	'SparseArray',
 	'UndefinedVariable',

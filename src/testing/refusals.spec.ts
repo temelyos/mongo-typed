@@ -42,6 +42,22 @@ describe('parseRefusals()', () => {
 		assert.equal(parseRefusals<unknown>(['unsafe keys'])['unsafe keys']!(refused('nested')), true);
 	});
 
+	it('explains no InvalidClause, a refusal of the clause\'s form: a replacement-style update, a filter not an object', () => {
+		const allow = parseRefusals<unknown>();
+		const explains = (run: () => unknown) => {
+			try {
+				run();
+			} catch (error) {
+				return Object.values(allow).some(isAllowed => isAllowed({ input: undefined, new: { error, kind: 'threw' }, old: { kind: 'returned', value: 1 } }));
+			}
+			throw new Error('parsed');
+		};
+
+		assert.equal(explains(() => parseUpdate({ name: 'replaced' })), false);
+		assert.equal(explains(() => parseFilter('name')), false);
+		assert.equal(explains(() => parseFilter({ $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] })), true);
+	});
+
 	it('doesn\'t explain a refusal the old code made too, with the same code', () => {
 		const error = new ClauseError('MixedOperators', 'a', 'x');
 		const allow = parseRefusals<unknown>(['mixed operators']);

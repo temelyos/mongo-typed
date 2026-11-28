@@ -100,7 +100,7 @@ describe('and() and or()', () => {
 		assert.throws(() => and(text, text), { message: 'Too many text expressions' });
 		assert.throws(() => and(text, near), { message: 'text and geoNear not allowed in same query' });
 		assert.throws(() => or(near, name), { message: 'geo $near must be top-level expr' });
-		assert.throws(() => or(text, name), { code: 'InvalidClause' });
+		assert.throws(() => or(text, name), { code: 'RefusedPlan' });
 	});
 
 	it('keep what mongod takes', () => {

@@ -208,7 +208,7 @@ export function arbInvalid(): fc.Arbitrary<InvalidClause> {
 		{ code: 'InvalidOperand', grammar: 'filter', raw: { a: { $options: 'i' } } },
 		{ code: 'InvalidOperand', grammar: 'filter', raw: { a: { $ne: /a/ } } },
 		{ code: 'InvalidOperand', grammar: 'filter', raw: { a: { $all: [1, { $elemMatch: { $gt: 1 } }] } } },
-		{ code: 'InvalidClause', grammar: 'filter', raw: { $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] } },
+		{ code: 'RefusedPlan', grammar: 'filter', raw: { $and: [{ loc: { $near: [0, 0] } }, { loc: { $near: [0, 0] } }] } },
 		{ code: 'InvalidOperand', grammar: 'expression', raw: { $eq: [1] } },
 		{ code: 'UndefinedVariable', grammar: 'expression', raw: '$$foo' },
 		{ code: 'InvalidIdentifier', grammar: 'expression', raw: { $let: { in: 1, vars: { Foo: 1 } } } },

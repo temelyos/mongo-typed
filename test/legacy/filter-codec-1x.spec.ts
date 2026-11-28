@@ -42,10 +42,10 @@ const OPTIONS = [{}, { untrusted: true }, { forbidden: true }, { forbidden: true
 const DECIDED: readonly ClauseErrorCode[] = ['EmptySegment', 'MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnknownOperator', 'UnsafeKey'];
 
 /** mongod 8.0's operand, arity, depth and variable rules, from the tables. */
-const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidIdentifier', 'InvalidOperand', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'UndefinedVariable'];
+const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidIdentifier', 'InvalidOperand', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'RefusedPlan', 'UndefinedVariable'];
 
-/** The clauses mongod refuses whole (its planner, top-level-only operators, path length), by its words. */
-const clauseRefusals = /^(Too many geoNear expressions|geo \$near must be top-level expr|Too many text expressions|text expression not allowed in nor|text and geoNear not allowed in same query|\$\w+ can only be applied to the top-level document|FieldPath is too long)$/;
+/** The clauses mongod refuses whole beside its planner's (top-level-only operators, path length), by its words. */
+const clauseRefusals = /^(\$\w+ can only be applied to the top-level document|FieldPath is too long)$/;
 
 const values = fc.oneof(
 	fc.constantFrom('2026-10-01T00:00:00.000Z', 'not a date', 'x', ''),

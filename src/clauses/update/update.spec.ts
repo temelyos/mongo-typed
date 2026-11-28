@@ -122,3 +122,16 @@ describe('$meta beside an exclusion in a $project stage', () => {
 		assert.throws(() => parseUpdate([{ $project: { a: 0, b: { $literal: 1 } } }]), { message: /Cannot use expression other than \$meta in exclusion projection/ });
 	});
 });
+
+describe('a $project stage of _id: 0 and a $meta', () => {
+	it('reads as an inclusion in either key order, as mongod runs it; with an exclusion, as an exclusion', () => {
+		const written = (project: object) => writes(parseUpdate([{ $project: project }])).map(({ kind, path }) => `${kind} ${path.raw}`).sort();
+		const meta = { $meta: 'textScore' };
+
+		assert.deepEqual(written(Object.fromEntries([['_id', 0], ['m', meta]])), ['stores ']);
+		assert.deepEqual(written(Object.fromEntries([['m', meta], ['_id', 0]])), ['stores ']);
+		assert.deepEqual(written(Object.fromEntries([['_id', 0], ['m', meta], ['a', 0]])), ['removes _id', 'removes a', 'stores m']);
+		assert.deepEqual(written({ m: meta }), ['stores ']);
+		assert.deepEqual(written({ _id: 0 }), ['removes _id']);
+	});
+});

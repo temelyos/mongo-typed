@@ -47,6 +47,13 @@ const recorded: unknown[] = isLaterOnly
 for (const probe of [...(isLaterOnly ? [] : earlier), ...laterProbes(mongod.bson)]) {
 	const result = await outcome(async () => {
 		switch (probe.grammar) {
+			case 'applied': {
+				await seeds.insertOne({ _id: 1, a: 1, b: 2 });
+				await seeds.updateOne({ _id: 1 }, probe.raw);
+				const row = await seeds.findOne({});
+				await seeds.deleteMany({});
+				return row ?? null;
+			}
 			case 'document':
 				// A copy: the driver adds an `_id` to the object it inserts, which the record would keep.
 				await inserts.insertOne({ ...(probe.raw as object) });

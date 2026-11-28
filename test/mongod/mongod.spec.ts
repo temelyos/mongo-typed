@@ -10,7 +10,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../../src/clauses/errors.js';
 import type { Recorded } from '../fixture-codec.js';
 
-import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../../src/clauses/index.js';
+import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, writes } from '../../src/clauses/index.js';
 import { bsonStandIn, isSameClause } from '../../src/testing/index.js';
 import { decodeFixture, encodeFixture, standIn } from '../fixture-codec.js';
 import { probeCases } from './cases.js';
@@ -21,7 +21,7 @@ type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
 
 interface Probe {
 	arrayFilters?: readonly object[],
-	grammar: 'document' | 'expression' | 'filter' | 'projection' | 'seed' | 'update' | 'upsert',
+	grammar: 'applied' | 'document' | 'expression' | 'filter' | 'projection' | 'seed' | 'update' | 'upsert',
 	input: unknown,
 	name: string,
 	outcome: Recorded
@@ -53,6 +53,7 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 function answer(probe: Probe): Answer {
 	try {
 		switch (probe.grammar) {
+			case 'applied': return { ok: rowAfter(probe.input) };
 			case 'document':
 				parseDocument(probe.input);
 				break;
@@ -83,9 +84,24 @@ function answer(probe: Probe): Answer {
 
 function isSame(probe: Probe, next: Answer): boolean {
 	if ('ok' in probe.outcome !== 'ok' in next) return false;
-	if (probe.grammar !== 'seed' || !('ok' in next) || !('ok' in probe.outcome)) return true;
+	if ((probe.grammar !== 'seed' && probe.grammar !== 'applied') || !('ok' in next) || !('ok' in probe.outcome)) return true;
 
 	return isSameClause(next.ok, probe.outcome.ok, { prototypes: false });
+}
+
+/**
+ * The fields of `{ _id: 1, a: 1, b: 2 }` a pipeline of one `$project` keeps, as its `writes()` say: an inclusion
+ * (a write of the whole row) keeps `_id` unless it removes it; an exclusion keeps every field it doesn't remove. A
+ * `$meta` field holds nothing outside a text search, so the row holds only what is kept.
+ */
+function rowAfter(pipeline: unknown): Record<string, unknown> {
+	const written = writes(parseUpdate(pipeline));
+	const removed = new Set(written.filter(({ kind }) => kind === 'removes').map(({ path }) => path.raw));
+	const isWhole = written.some(({ kind, path }) => kind === 'stores' && path.raw === '');
+	const row: Record<string, unknown> = { _id: 1, a: 1, b: 2 };
+
+	// An update keeps the row's _id whatever its $project says.
+	return Object.fromEntries(Object.entries(row).filter(([key]) => key === '_id' || (!removed.has(key) && !isWhole)));
 }
 
 /** The row an upsert into an empty collection seeds from `filter`, built from its pins. */

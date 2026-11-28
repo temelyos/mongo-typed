@@ -178,7 +178,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundFive(),
 		...roundSix(),
 		...roundSeven(),
-		...roundEight()
+		...roundEight(),
+		...roundNine()
 	];
 }
 
@@ -300,6 +301,20 @@ function roundFour(bson: any): ProbeCase[] {
 		...expressions.map(([name, raw]) => ({ grammar: 'expression' as const, name, raw })),
 		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
 		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
+	];
+}
+
+/** What a `$project` stage of `_id: 0` and a `$meta` keeps of a row, as mongod runs it. */
+function roundNine(): ProbeCase[] {
+	const meta = { $meta: 'textScore' };
+
+	return [
+		{ grammar: 'applied', name: '$project _id: 0 then $meta', raw: [{ $project: ordered(['_id', 0], ['m', meta]) }] },
+		{ grammar: 'applied', name: '$project $meta then _id: 0', raw: [{ $project: ordered(['m', meta], ['_id', 0]) }] },
+		{ grammar: 'applied', name: '$project _id: 0, $meta and an exclusion', raw: [{ $project: ordered(['_id', 0], ['m', meta], ['a', 0]) }] },
+		{ grammar: 'applied', name: '$project $meta and an exclusion', raw: [{ $project: ordered(['m', meta], ['a', 0]) }] },
+		{ grammar: 'applied', name: '$project _id: 0 alone', raw: [{ $project: { _id: 0 } }] },
+		{ grammar: 'applied', name: '$project $meta alone', raw: [{ $project: { m: meta } }] }
 	];
 }
 

@@ -112,7 +112,9 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 
 	// A stage's `$meta` is an expression, but sits beside an exclusion as a find's does, deciding nothing.
 	const deciding = leaves.filter(({ given, path, role }) => role !== 'neutral' && !(role === 'computed' && isMetaExpression(given)) && (path.raw !== '_id' || role === 'computed'));
-	const first = deciding[0] ?? leaves.find(leaf => leaf.role !== 'neutral');
+	// Nothing else deciding, a stage's $meta makes it an inclusion, as mongod reads it: `_id` alone never decides it.
+	const meta = isStage ? leaves.find(({ given, role }) => role === 'computed' && isMetaExpression(given)) : undefined;
+	const first = deciding[0] ?? meta ?? leaves.find(leaf => leaf.role !== 'neutral');
 	const mode = first === undefined ? (isStage ? 'inclusion' : 'exclusion') : first.role === 'excluded' ? 'exclusion' : 'inclusion';
 
 	for (const { given, path: { raw: path }, role } of deciding) {

@@ -5,10 +5,12 @@
 
 export type ProbeCase =
 	| { arrayFilters?: readonly object[], grammar: 'update', name: string, raw: unknown }
-	| { grammar: 'document' | 'expression' | 'filter' | 'projection', name: string, raw: unknown }
+	| { grammar: 'applied', name: string, raw: unknown }
 	/** An upsert into an empty collection: the row mongod inserts from the filter. */
-	| { grammar: 'seed', name: string, raw: unknown }
+	| { grammar: 'document' | 'expression' | 'filter' | 'projection', name: string, raw: unknown }
 	/** An update upserting into an empty collection: whether mongod writes the row it builds. */
+	| { grammar: 'seed', name: string, raw: unknown }
+	/** A pipeline update run on the row `{ _id: 1, a: 1, b: 2 }`: the row it leaves. */
 	| { grammar: 'upsert', name: string, raw: unknown };
 
 const point = { $geometry: { coordinates: [1, 2], type: 'Point' } };

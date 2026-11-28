@@ -21,7 +21,7 @@ type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
 
 interface Probe {
 	arrayFilters?: readonly object[],
-	grammar: 'document' | 'expression' | 'filter' | 'projection' | 'seed' | 'update',
+	grammar: 'document' | 'expression' | 'filter' | 'projection' | 'seed' | 'update' | 'upsert',
 	input: unknown,
 	name: string,
 	outcome: Recorded
@@ -36,6 +36,8 @@ const { cases, version } = decodeFixture(readFileSync(new URL('recorded.json', i
 const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boolean>> = {
 	// $fill is refused in an update though mongod takes it: no update documents it.
 	'$fill kept out of updates': ({ input }, next) => JSON.stringify(input).includes('$fill') && 'code' in next && next.code === 'PipelineStage',
+	// A $regex pattern is mongod's (PCRE2's) to judge: the parse takes any string.
+	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^Regular expression is invalid/.test(outcome.error) && 'ok' in next,
 	// Q1 and Q2: refused at parse though mongod takes them.
 	'decided refusals (Q1–Q2)': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
@@ -61,6 +63,9 @@ function answer(probe: Probe): Answer {
 			case 'seed': return { ok: seededRow(probe.input) };
 			case 'update':
 				parseUpdate(probe.input, { arrayFilters: probe.arrayFilters });
+				break;
+			case 'upsert':
+				parseUpdate(probe.input, { upsert: true });
 				break;
 		}
 
@@ -126,15 +131,6 @@ const standInBson = {
 	}
 };
 
-/** A probe's input as the case spelled it: the driver appends an `_id` to a document it inserts, and so to the record. */
-function sent({ grammar, input }: Probe): unknown {
-	if (grammar !== 'document' || input === null || typeof input !== 'object' || Object.keys(input).at(-1) !== '_id') return input;
-
-	const { _id, ...rest } = input as Record<string, unknown>;
-
-	return (_id as { _bsontype?: string })._bsontype === 'ObjectId' ? rest : input;
-}
-
 /** `value` as the fixture spells it, key order included, with an ObjectId's random hex left out. */
 function spelled(value: unknown): string {
 	return encodeFixture(value).replace(/("bsontype": "ObjectId",\s*"\\u0000type": "bson",\s*"value": )"[0-9a-f]*"/g, '$1""');
@@ -146,7 +142,7 @@ describe(`mongod ${version}: the probes`, () => {
 		const changed = probes.flatMap((probe, at) => {
 			const recorded = cases[at];
 
-			return recorded?.name === probe.name && spelled(sent(recorded)) === spelled(probe.raw) ? [] : [`${probe.grammar}: ${probe.name}`];
+			return recorded?.name === probe.name && spelled(recorded.input) === spelled(probe.raw) ? [] : [`${probe.grammar}: ${probe.name}`];
 		});
 
 		assert.equal(probes.length, cases.length);

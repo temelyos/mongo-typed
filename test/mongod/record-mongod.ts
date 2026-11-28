@@ -48,7 +48,8 @@ for (const probe of [...(isLaterOnly ? [] : earlier), ...laterProbes(mongod.bson
 	const result = await outcome(async () => {
 		switch (probe.grammar) {
 			case 'document':
-				await inserts.insertOne(probe.raw);
+				// A copy: the driver adds an `_id` to the object it inserts, which the record would keep.
+				await inserts.insertOne({ ...(probe.raw as object) });
 				await inserts.deleteMany({});
 				return true;
 			case 'expression':
@@ -67,6 +68,10 @@ for (const probe of [...(isLaterOnly ? [] : earlier), ...laterProbes(mongod.bson
 				const { _id, touched, ...seeded } = row;
 				return seeded;
 			}
+			case 'upsert':
+				await seeds.updateOne({}, probe.raw, { upsert: true });
+				await seeds.deleteMany({});
+				return true;
 			case 'update':
 				// The command itself: the driver refuses some updates before sending them.
 				{

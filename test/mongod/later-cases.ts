@@ -172,6 +172,80 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
 		...projections.map(([name, raw]) => ({ grammar: 'projection' as const, name, raw })),
 		...documents.map(([name, raw]) => ({ grammar: 'document' as const, name, raw })),
-		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw }))
+		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
+		...roundThree(bson)
+	];
+}
+
+/** The last round's probes: patterns, languages, DBRefs, depths and operands. */
+function roundThree(bson: any): ProbeCase[] {
+	const { Long } = bson;
+	const filters: [string, unknown][] = [
+		['$regex (?#() comment', { a: { $regex: '(?#()a' } }],
+		['$regex \\Q(\\E quote', { a: { $regex: '\\Q(\\E' } }],
+		['$regex extended-mode comment', { a: { $options: 'x', $regex: 'a # (' } }],
+		['$regex lone )', { a: { $regex: 'a)' } }],
+		['$regex trailing backslash', { a: { $regex: '\\' } }],
+		['$text $language English', { $text: { $language: 'English', $search: 'x' } }],
+		['$text $language EN', { $text: { $language: 'EN', $search: 'x' } }],
+		['$text $language empty', { $text: { $language: '', $search: 'x' } }],
+		['$not of a DBRef', { r: { $not: ordered(['$ref', 'c'], ['$id', 1]) } }],
+		['$bitsAllSet position 2^31', { a: { $bitsAllSet: [2 ** 31] } }],
+		['$bitsAllSet position 2^31 - 1', { a: { $bitsAllSet: [2 ** 31 - 1] } }],
+		['$bitsAllSet mask 2^63', { a: { $bitsAllSet: 2 ** 63 } }],
+		['$bitsAllSet mask 2^62', { a: { $bitsAllSet: 2 ** 62 } }],
+		['$bitsAllSet mask Long max', { a: { $bitsAllSet: Long.fromString('9223372036854775807') } }],
+		['$near Point without coordinates', { loc: { $near: { $geometry: { type: 'Point' } } } }],
+		['$geoWithin $geometry without coordinates', { loc: { $geoWithin: { $geometry: { type: 'Polygon' } } } }],
+		['$geoIntersects Point without coordinates', { loc: { $geoIntersects: { $geometry: { type: 'Point' } } } }],
+		['$jsonSchema required empty', { $jsonSchema: { required: [] } }],
+		['$jsonSchema required duplicates', { $jsonSchema: { required: ['a', 'a'] } }],
+		['$jsonSchema bsonType empty list', { $jsonSchema: { bsonType: [] } }],
+		['$jsonSchema type empty list', { $jsonSchema: { type: [] } }],
+		['$jsonSchema type duplicates', { $jsonSchema: { type: ['string', 'string'] } }],
+		['$jsonSchema bsonType and type', { $jsonSchema: { bsonType: 'string', type: 'string' } }],
+		['$jsonSchema exclusiveMinimum alone', { $jsonSchema: { exclusiveMinimum: true } }],
+		['$jsonSchema exclusiveMaximum alone', { $jsonSchema: { exclusiveMaximum: true } }],
+		['$jsonSchema maxItems 1.5', { $jsonSchema: { maxItems: 1.5 } }],
+		['$jsonSchema multipleOf 0', { $jsonSchema: { multipleOf: 0 } }],
+		['$jsonSchema multipleOf -1', { $jsonSchema: { multipleOf: -1 } }],
+		['$jsonSchema properties of a number', { $jsonSchema: { properties: { a: 1 } } }],
+		['$jsonSchema patternProperties of a number', { $jsonSchema: { patternProperties: { a: 1 } } }],
+		['$jsonSchema dependencies of a number', { $jsonSchema: { dependencies: { a: 1 } } }],
+		['$jsonSchema dependencies of an empty list', { $jsonSchema: { dependencies: { a: [] } } }],
+		['$jsonSchema items of a number', { $jsonSchema: { items: [1] } }],
+		['$jsonSchema enum duplicates', { $jsonSchema: { enum: [1, 1] } }],
+		['$jsonSchema additionalItems without items', { $jsonSchema: { additionalItems: false } }],
+		['$jsonSchema allOf of a number', { $jsonSchema: { allOf: [1] } }],
+		['$jsonSchema encrypt a number', { $jsonSchema: { properties: { a: { encrypt: 1 } } } }],
+		['$jsonSchema encrypt with bsonType beside', { $jsonSchema: { properties: { a: { bsonType: 'string', encrypt: {} } } } }],
+		['$jsonSchema title a number', { $jsonSchema: { title: 1 } }],
+		['$jsonSchema description a number', { $jsonSchema: { description: 1 } }],
+		['$jsonSchema pattern a number', { $jsonSchema: { pattern: 1 } }]
+	];
+	const expressions: [string, unknown][] = [
+		['a DBRef', ordered(['$ref', 'c'], ['$id', 1])],
+		['a DBRef with $db', ordered(['$ref', 'c'], ['$id', 1], ['$db', 'd'])],
+		['a DBRef in a document', { r: ordered(['$ref', 'c'], ['$id', 1]) }]
+	];
+	const updates: [string, unknown, object[]?][] = [
+		['$where in an array filter', { $set: { 'a.$[e]': 1 } }, [{ $where: 'true', e: 1 }]],
+		['$text in an array filter beside e', { $set: { 'a.$[e]': 1 } }, [{ $text: { $search: 'x' }, e: 1 }]],
+		['$push $sort by .a', { $push: { a: { $each: [1], $sort: { '.a': 1 } } } }],
+		['$push $sort by a space', { $push: { a: { $each: [1], $sort: { ' ': 1 } } } }]
+	];
+
+	for (const count of [254, 255, 256, 257]) updates.push([`$set a path of ${count} segments`, { $set: { [segments(count)]: 1 } }]);
+
+	const upserts: [string, unknown][] = [];
+
+	for (const depth of [178, 179, 180, 181, 196]) upserts.push([`$set depth ${depth}`, { $set: { a: nestedObject(depth) } }]);
+	for (const count of [179, 180, 181]) upserts.push([`$set a path of ${count} segments`, { $set: { [segments(count)]: 1 } }]);
+
+	return [
+		...filters.map(([name, raw]) => ({ grammar: 'filter' as const, name, raw })),
+		...expressions.map(([name, raw]) => ({ grammar: 'expression' as const, name, raw })),
+		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
+		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
 	];
 }

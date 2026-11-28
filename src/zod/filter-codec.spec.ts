@@ -475,3 +475,11 @@ describe('filterCodec() issues from a refused clause', () => {
 		assert.equal(issue({ secret: 'x' })?.params, undefined);
 	});
 });
+
+describe('filterCodec() and a reference\'s refusal', () => {
+	it('reports it where the expression sits, not at a top-level __proto__', () => {
+		const result = filterCodec(z.object({ name: z.string() })).safeParse({ $expr: { $eq: ['$$ROOT.__proto__', 1] } });
+
+		assert.deepEqual(result.error?.issues.map(issue => ({ params: (issue as { params?: unknown }).params, path: issue.path })), [{ params: { clauseCode: 'UnsafeKey', clausePath: '$expr.$eq.0' }, path: ['$expr', '$eq', '0'] }]);
+	});
+});

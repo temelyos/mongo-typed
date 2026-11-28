@@ -1,9 +1,9 @@
 import type { ArgKind, ExprOperatorSpec } from '../operators/expression.js';
 import type { ArgNode, ArrayExpressionNode, BranchesArgNode, ExpressionNode, ExprOperatorNode, NamedArgsNode, VarsArgNode } from './nodes.js';
 
-import { ClauseError } from '../errors.js';
+import { ClauseError, isClauseError } from '../errors.js';
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, isExprOperator } from '../operators/expression.js';
-import { parsePath, SegmentResolver } from '../path.js';
+import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath } from '../shared/objects.js';
 import { bsonClass, isBsonValue, isDbRef, numericValue } from '../shared/values.js';
 import { assertDense } from '../shared/walk.js';
@@ -43,6 +43,7 @@ function arityText(op: string, [min, max]: readonly [number, null | number], cou
 
 function assertBindingName(name: unknown, at: string): asserts name is string {
 	if (typeof name !== 'string' || name === '') throw new ClauseError('InvalidVariable', at, 'empty variable names are not allowed');
+	if (isUnsafeKey(name)) throw new ClauseError('UnsafeKey', at, `A variable may not be named '${name}'`);
 	// mongod lets CURRENT be rebound, and no other system variable.
 	if (name !== 'CURRENT') assertUserVariableName(name, at);
 }
@@ -330,11 +331,11 @@ function parseString(raw: string, scope: ExpressionScope): ExpressionNode {
 		if (!(scope.variables ?? SystemVariables).has(name)) throw new ClauseError('UndefinedVariable', scope.at, `Use of undefined variable: ${name}`);
 
 		return rest.length > 0
-			? { kind: 'variable', name, path: parsePath(rest.join('.'), 'expression'), raw }
+			? { kind: 'variable', name, path: referencePath(rest.join('.'), raw, scope), raw }
 			: { kind: 'variable', name, raw };
 	}
 
-	const path = parsePath(raw.slice(1), 'expression', { resolve: scope.resolve });
+	const path = referencePath(raw.slice(1), raw, { ...scope, resolve: scope.resolve });
 
 	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', scope.at, 'FieldPath is too long');
 
@@ -356,4 +357,18 @@ function parseVars(value: unknown, scope: ExpressionScope): VarsArgNode {
 			return { name, value: parseExpression(item, { ...scope, at: joinPath(scope.at, name) }) };
 		})
 	};
+}
+
+/**
+ * The path a field or variable reference `raw` names below it, refused where the expression sits (`scope.at`), with
+ * the reference in the words: a path the reference names is no key of the clause, so a `'$$ROOT.__proto__'` is
+ * never reported as a top-level `__proto__`.
+ */
+function referencePath(text: string, raw: string, scope: ExpressionScope): FieldPath {
+	try {
+		return parsePath(text, 'expression', { resolve: raw.startsWith('$$') ? undefined : scope.resolve });
+	} catch (error) {
+		if (!isClauseError(error)) throw error;
+		throw new ClauseError(error.code, scope.at, `${error.detail}, in the reference '${raw}'`);
+	}
 }

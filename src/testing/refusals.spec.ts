@@ -101,3 +101,44 @@ describe('PARSE_REFUSAL_SEEDS', () => {
 		for (const name of NAMED) assert.ok(PARSE_REFUSAL_SEEDS[name].length > 0, name);
 	});
 });
+
+describe('refusals inside a reference', () => {
+	it('sit where the expression sits, with the reference in the words, never at a top-level __proto__', () => {
+		const refusal = (raw: unknown) => {
+			try {
+				parseFilter(raw);
+			} catch (error) {
+				if (isClauseError(error)) return { code: error.code, detail: error.detail, path: error.path };
+			}
+			throw new Error('parsed');
+		};
+		const unsafe = refusal({ $expr: { $eq: ['$$ROOT.__proto__', 1] } });
+
+		assert.deepEqual({ code: unsafe.code, path: unsafe.path }, { code: 'UnsafeKey', path: '$expr.$eq.0' });
+		assert.match(unsafe.detail, /in the reference '\$\$ROOT\.__proto__'/);
+		assert.deepEqual(refusal({ $expr: { $eq: ['$$ROOT.$x', 1] } }).path, '$expr.$eq.0');
+		assert.deepEqual(refusal({ $expr: { $eq: ['$$ROOT..a', 1] } }).path, '$expr.$eq.0');
+		assert.deepEqual(refusal({ $expr: { $eq: ['$__proto__', 1] } }).path, '$expr.$eq.0');
+
+		const allow = parseRefusals<unknown>();
+		const filed = (raw: unknown) => {
+			try {
+				parseFilter(raw);
+			} catch (error) {
+				return Object.entries(allow).find(([, isAllowed]) => isAllowed({ input: raw, new: { error, kind: 'threw' }, old: { kind: 'returned', value: 1 } }))?.[0];
+			}
+			return undefined;
+		};
+
+		assert.equal(filed({ $expr: { $eq: ['$$ROOT.__proto__', 1] } }), 'unsafe keys');
+		assert.equal(filed(JSON.parse('{"__proto__": {"name": "x"}}')), 'top-level __proto__');
+	});
+
+	it('refuses an unsafe $map or $filter as, as an unsafe $let name', () => {
+		for (const name of ['constructor', 'prototype', '__proto__']) {
+			assert.throws(() => parseExpression({ $map: { as: name, in: 1, input: '$a' } }), { code: 'UnsafeKey', path: '$map.as' }, name);
+			assert.throws(() => parseExpression({ $filter: { as: name, cond: true, input: '$a' } }), { code: 'UnsafeKey', path: '$filter.as' }, name);
+		}
+		assert.throws(() => parseExpression({ $let: { in: 1, vars: Object.fromEntries([['constructor', 1]]) } }), { code: 'UnsafeKey' });
+	});
+});

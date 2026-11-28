@@ -59,11 +59,11 @@
 	"devDependencies": {
 		"@temelyos/oxlint-config": "^1.1.0",
 		"@temelyos/tsconfig": "^1.0.6",
-		"@types/node": "^25.6.0",
+		"@types/node": "^25.9.5",
 		"fast-check": "^4.11.0",
-		"oxlint": "^1.88.0",
-		"oxlint-tsgolint": "^7.0.2004",
-		"tsx": "^4.21.0",
+		"oxlint": "^1.95.0",
+		"oxlint-tsgolint": "^7.0.2009",
+		"tsx": "^4.23.15",
 		"typescript": "^7.0.2",
 		"zod": "^4.6.7"
 	}

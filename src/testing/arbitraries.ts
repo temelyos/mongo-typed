@@ -304,7 +304,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	});
 	const expression = arbExpression({ ...options, maxDepth: 2 });
 	// A stage reads every segment as a field name: the model's paths, positions left out; no two under one field.
-	const stagePath = options.paths ? fieldPath(options.paths).filter(path => !path.split('.').some(segment => /^d+$/.test(segment))) : field;
+	const stagePath = options.paths ? fieldPath(options.paths).filter(path => !path.split('.').some(segment => /^\d+$/.test(segment))) : field;
 	const firstField = (path: string) => path.split('.')[0]!;
 	const pipeline = fc.array(fc.oneof(
 		fc.uniqueArray(fc.tuple(stagePath, expression), { maxLength: 3, minLength: 1, selector: ([name]) => firstField(name) }).chain(fields => fc.constantFrom('$set', '$addFields').map(stage => ({ [stage]: Object.fromEntries(fields) }))),

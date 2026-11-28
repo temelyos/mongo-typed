@@ -146,3 +146,17 @@ describe('modelClauses() on large finite schemas', () => {
 		assert.deepEqual(declaredKinds(z.object({ d: deep }), 'd.leaf.2024'), [['field', 'field', 'key']]);
 	});
 });
+
+describe('modelClauses() options', () => {
+	it('passes every parse option but resolve through: upsert, outerDepth, variables', () => {
+		let deep: object = { a: 1 };
+
+		for (let level = 1; level < 180; level++) deep = { a: deep };
+
+		assert.doesNotThrow(() => clauses.parseUpdate({ $set: { range: deep } }));
+		assert.throws(() => clauses.parseUpdate({ $set: { range: deep } }, { upsert: true }), { code: 'NestingDepth' });
+		assert.throws(() => clauses.parseExpression({ $abs: '$range' }, { outerDepth: 199 }), { code: 'NestingDepth' });
+		assert.throws(() => clauses.parseFilter({ range: deep }, { outerDepth: 30 }), { code: 'NestingDepth' });
+		assert.doesNotThrow(() => clauses.parseFilter({ $expr: { $eq: ['$range', '$$id'] } }, { variables: ['id'] }));
+	});
+});

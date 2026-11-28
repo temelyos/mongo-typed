@@ -77,10 +77,35 @@ export type { ValueAt } from './values-at.js';
 export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | FilterTree | ProjectionTree | UpdateTree;
 
 /** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/zod` passes), or without one. */
+/** How an expression is read: `outerDepth`, how many levels sit above it (see `parseExpression`). */
+export interface ExpressionParseOptions extends ParseOptions {
+	outerDepth?: number
+}
+
+/** How a filter is read: `outerDepth`, how many levels sit above it, as a `$lookup` pipeline's `$match` sits. */
+export interface FilterParseOptions extends ParseOptions {
+	outerDepth?: number
+}
+
 export interface ParseOptions {
 	resolve?: SegmentResolver,
 	/** Variables an expression may read beside the system ones: what a `$lookup`'s `let` binds for its pipeline. */
 	variables?: readonly string[]
+}
+
+/** How a projection is read: a find's, or with `grammar: 'aggregation'` a `$project` stage's. */
+export interface ProjectionParseOptions extends ParseOptions {
+	grammar?: 'aggregation' | 'find'
+}
+
+/**
+ * How an update is read: with the `arrayFilters` it is sent with; with `upsert`, the row it may insert held to a
+ * document's depth (`MAX_DEPTH.document`), counting what the update stores. What an upsert seeds from its filter
+ * isn't counted: `equalityPins(filter, 'mongoSeed')` holds that to the same depth.
+ */
+export interface UpdateOptions extends ParseOptions {
+	arrayFilters?: readonly unknown[],
+	upsert?: boolean
 }
 
 /** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
@@ -157,15 +182,15 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
  * the field it computes, as in `$project` or `$set`. `outerDepth` says how many levels sit above it, where it is
  * deeper (inside a document, a `$lookup` pipeline), so the depth mongod refuses at is the one the parse refuses at.
  */
-export function parseExpression(raw: unknown, options: ParseOptions & { outerDepth?: number } = {}): ExpressionNode {
+export function parseExpression(raw: unknown, options: ExpressionParseOptions = {}): ExpressionNode {
 	assertDepth(raw, '', 'expression', options.outerDepth);
 
 	return parseExpressionNode(raw, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) });
 }
 
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
-export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: ParseOptions = {}): FilterTree<TSchema> {
-	assertDepth(raw);
+export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
+	assertDepth(raw, '', 'filter', options.outerDepth);
 
 	const tree = parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 
@@ -175,14 +200,14 @@ export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema
 }
 
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
-export function parseProjection(raw: unknown, options: ParseOptions & { grammar?: 'aggregation' | 'find' } = {}): ProjectionTree {
+export function parseProjection(raw: unknown, options: ProjectionParseOptions = {}): ProjectionTree {
 	assertDepth(raw, '', 'projection');
 
 	return parseProjectionTree(raw, options);
 }
 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
-export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: ParseOptions & { arrayFilters?: readonly unknown[], upsert?: boolean } = {}): UpdateTree<TSchema> {
+export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateOptions = {}): UpdateTree<TSchema> {
 	assertDepth(raw, '', 'update');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 

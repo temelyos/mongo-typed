@@ -7,12 +7,12 @@ import type { FilterOperandKind } from '../operators/filter.js';
 import { BsonType, BsonTypeNumeric } from '../../bson-types.js';
 import { ClauseError } from '../errors.js';
 import { FILTER_OPERATORS, GEO_WITHIN_SHAPES, REGEX_FLAGS } from '../operators/filter.js';
+import { isSameBson } from '../same-value.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { assertLiteral, bsonClass, integerValue, isRegex, numericValue } from '../shared/values.js';
-import { assertPattern } from './regex.js';
 
 /** A JSON Schema keyword's value, as mongod checks it. */
-type KeywordValue = 'boolean' | 'boolOrSchema' | 'bsonType' | 'enum' | 'items' | 'nonNegative' | 'number' | 'object' | 'required' | 'schema' | 'schemas' | 'string' | 'type';
+type KeywordValue = 'boolean' | 'boolOrSchema' | 'bsonType' | 'dependencies' | 'enum' | 'items' | 'nonNegative' | 'number' | 'object' | 'patternProperties' | 'properties' | 'required' | 'schema' | 'schemas' | 'string' | 'type';
 
 const typeAliases: ReadonlySet<string> = new Set([...Object.keys(BsonType), 'number']);
 const typeCodes: ReadonlySet<number> = new Set(Object.values(BsonTypeNumeric));
@@ -30,7 +30,7 @@ const jsonSchemaKeywords: Readonly<Record<string, KeywordValue>> = {
 	allOf: 'schemas',
 	anyOf: 'schemas',
 	bsonType: 'bsonType',
-	dependencies: 'object',
+	dependencies: 'dependencies',
 	description: 'string',
 	encrypt: 'object',
 	encryptMetadata: 'object',
@@ -50,8 +50,8 @@ const jsonSchemaKeywords: Readonly<Record<string, KeywordValue>> = {
 	not: 'schema',
 	oneOf: 'schemas',
 	pattern: 'string',
-	patternProperties: 'object',
-	properties: 'object',
+	patternProperties: 'patternProperties',
+	properties: 'properties',
 	required: 'required',
 	title: 'string',
 	type: 'type',
@@ -72,6 +72,7 @@ const legacyShapes: Readonly<Record<string, number>> = { $box: 2, $center: 2, $c
 
 /** 2^63: an integer mongod coerces to a 64-bit one is below it. */
 const INT64_LIMIT = 2 ** 63;
+const INT32_MAX = 2 ** 31 - 1;
 
 /** Refuses the operators of one condition where they don't go together, as mongod refuses them. */
 export function assertConditionShape(entries: readonly [string, unknown][], at: string, path: string): void {
@@ -112,6 +113,19 @@ export function assertConditionShape(entries: readonly [string, unknown][], at: 
 	if (alone !== undefined && ops.length > 1) throw new ClauseError('InvalidOperand', at, `can't parse extra field: ${ops.find(op => op !== alone)} beside ${alone} on '${path}'`);
 }
 
+/** Refuses a GeoJSON `$geometry` without its coordinates (or a collection without its geometries), in mongod's words. */
+function assertCoordinates(geometry: unknown, at: string, prefix = ''): void {
+	if (!isPlainObject(geometry)) return;
+
+	const type = geometry['type'];
+	const key = type === 'GeometryCollection' ? 'geometries' : 'coordinates';
+
+	if (typeof type !== 'string' || Object.hasOwn(geometry, key)) return;
+	if (type === 'Point') throw new ClauseError('InvalidOperand', at, `${prefix}Point must be an array or object, instead got type missing`);
+
+	throw new ClauseError('InvalidOperand', at, `${prefix}${type} ${key} must be an array, instead got type missing`);
+}
+
 /** Refuses `operand` of field operator `op` where mongod refuses it. */
 export function assertFieldOperand(rule: FilterOperandKind, op: string, operand: unknown, at: string, path: string): void {
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
@@ -125,6 +139,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 
 					if (integer === undefined) throw invalid(`Failed to parse bit position. Expected an integer: ${index}: ${bsonText(position)}`);
 					if (integer < 0) throw invalid(`Failed to parse bit position. Expected a non-negative number in: ${index}: ${bsonText(position)}`);
+					if (integer > INT32_MAX) throw invalid(`Failed to parse bit position. Cannot represent ${index}: ${typeof position === 'number' ? `${integer}.0` : bsonText(position)} in an int`);
 				}
 				return;
 			}
@@ -134,6 +149,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			if (number === undefined) throw invalid(`${path} takes an Array, a number, or a BinData but received: ${op}: ${bsonText(operand)}`);
 			if (!Number.isInteger(number)) throw invalid(`Expected an integer: ${op}: ${bsonText(operand)}`);
 			if (number < 0) throw invalid(`Expected a non-negative number in: ${op}: ${bsonText(operand)}`);
+			if (typeof operand === 'number' && number >= INT64_LIMIT) throw invalid(`Cannot represent as a 64-bit integer: ${op}: ${number}`);
 			return;
 		}
 		case 'distance':
@@ -187,6 +203,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			const type = isPlainObject(geometry) ? geometry['type'] : undefined;
 
 			if (type !== 'Point') throw invalid(`invalid point in geo near query $geometry argument: ${bsonText(geometry)}  Expected geojson geometry with type Point, but got type ${String(type)}`);
+			assertCoordinates(geometry, at, `invalid point in geo near query $geometry argument: ${bsonText(geometry)}  `);
 			assertLiteral(geometry, joinPath(at, '$geometry'));
 			return;
 		}
@@ -202,9 +219,8 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			assertLiteral(operand, at);
 			return;
 		case 'regex':
-			if (typeof operand === 'string') assertPattern(operand, at);
-			else if (bsonClass(operand) === 'BSONRegExp') assertPattern(String((operand as { pattern?: unknown }).pattern ?? ''), at);
-			else if (!(operand instanceof RegExp)) throw invalid('$regex has to be a string');
+			// The pattern is mongod's (PCRE2's) to judge: JavaScript reads some of its patterns otherwise.
+			if (typeof operand !== 'string' && !isRegex(operand)) throw invalid('$regex has to be a string');
 			return;
 		case 'size': {
 			const number = numericValue(operand);
@@ -260,11 +276,23 @@ function assertGeometry(op: string, operand: unknown, at: string, shapes: readon
 	if (points !== undefined && !Array.isArray(value)) throw new ClauseError('InvalidOperand', at, `unknown geo specifier: ${shape}: ${bsonText(value)}`);
 	if (shape === '$polygon' && (value as unknown[]).length < points!) throw new ClauseError('InvalidOperand', at, `Polygon must have at least 3 points, instead got ${(value as unknown[]).length} vertices`);
 
+	if (shape === '$geometry') assertCoordinates(value, at);
 	assertLiteral(value, joinPath(at, shape));
 }
 
 /** A `$jsonSchema` and every schema below it hold only the keywords mongod takes, each with a value it takes. */
 function assertJsonSchema(schema: Record<string, unknown>, at: string): void {
+	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
+
+	if (Object.hasOwn(schema, 'type') && Object.hasOwn(schema, 'bsonType')) throw invalid('Cannot specify both $jsonSchema keywords \'type\' and \'bsonType\'');
+	if (Object.hasOwn(schema, 'encrypt') && Object.hasOwn(schema, 'bsonType')) throw invalid('$jsonSchema keyword \'encrypt\' cannot be used in conjunction with \'bsonType\', \'encrypt\' implies type \'bsonType::BinData\'');
+
+	for (const bound of ['maximum', 'minimum']) {
+		const exclusive = `exclusive${bound[0]!.toUpperCase()}${bound.slice(1)}`;
+
+		if (Object.hasOwn(schema, exclusive) && !Object.hasOwn(schema, bound)) throw invalid(`$jsonSchema keyword '${bound}' must be a present if ${exclusive} is present`);
+	}
+
 	for (const [keyword, value] of ownEntries(schema)) {
 		if (!Object.hasOwn(jsonSchemaKeywords, keyword)) throw new ClauseError('InvalidOperand', joinPath(at, keyword), `Unknown $jsonSchema keyword: ${keyword}`);
 
@@ -284,6 +312,17 @@ function assertJsonSchema(schema: Record<string, unknown>, at: string): void {
 function assertKeywordValue(keyword: string, value: unknown, at: string): void {
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 	const mustBe = (what: string) => invalid(`$jsonSchema keyword '${keyword}' must be ${what}`);
+	const assertTypes = (isKnown: (type: string) => void) => {
+		const types = Array.isArray(value) ? value : [value];
+
+		if (types.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' must name at least one type`);
+
+		for (const [index, type] of types.entries()) {
+			if (typeof type !== 'string') throw mustBe('a string or an array of strings');
+			isKnown(type);
+			if (types.indexOf(type) !== index) throw invalid(`$jsonSchema keyword '${keyword}' has duplicate value: ${type}`);
+		}
+	};
 
 	switch (jsonSchemaKeywords[keyword]) {
 		case 'boolean':
@@ -293,50 +332,84 @@ function assertKeywordValue(keyword: string, value: unknown, at: string): void {
 			if (typeof value !== 'boolean' && !isPlainObject(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be either an object or a boolean, but got a(n) ${bsonType(value)}`);
 			return;
 		case 'bsonType':
-			for (const type of Array.isArray(value) ? value : [value]) {
-				if (typeof type !== 'string') throw mustBe('a string or an array of strings');
+			assertTypes((type) => {
 				if (!typeAliases.has(type)) throw invalid(`Unknown type name alias: ${type}`);
+			});
+			return;
+		case 'dependencies':
+			if (!isPlainObject(value)) throw mustBe('an object');
+
+			for (const [name, dependency] of ownEntries(value)) {
+				if (!isPlainObject(dependency) && !Array.isArray(dependency)) throw invalid(`property '${name}' in $jsonSchema keyword '${keyword}' must be either an object or an array`);
+				if (Array.isArray(dependency) && dependency.length === 0) throw invalid(`property '${name}' in $jsonSchema keyword '${keyword}' cannot be an empty array`);
 			}
 			return;
 		case 'enum':
 			if (!Array.isArray(value)) throw mustBe('an array');
 			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' cannot be an empty array`);
+			if (value.some((item, index) => value.findIndex(other => isSameBson(other, item)) !== index)) throw invalid(`$jsonSchema keyword '${keyword}' array cannot contain duplicate values.`);
 			return;
 		case 'items':
 			if (!Array.isArray(value) && !isPlainObject(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array or an object, not ${bsonType(value)}`);
+
+			for (const item of Array.isArray(value) ? value : []) {
+				if (!isPlainObject(item)) throw invalid(`$jsonSchema keyword '${keyword}' requires that each element of the array is an object, but found a ${bsonType(item)}`);
+			}
 			return;
 		case 'nonNegative': {
 			const number = numericValue(value);
 
 			if (number === undefined) throw mustBe('a number');
+			if (!Number.isInteger(number)) throw invalid(`Expected an integer: ${keyword}: ${bsonText(value)}`);
 			if (number < 0) throw invalid(`Expected a non-negative number in: ${keyword}: ${bsonText(value)}`);
 			return;
 		}
 		case 'number':
 			if (numericValue(value) === undefined) throw mustBe('a number');
+			if (keyword === 'multipleOf' && !(numericValue(value)! > 0)) throw invalid(`$jsonSchema keyword '${keyword}' must have a positive value`);
 			return;
 		case 'object':
-		case 'schema':
 			if (!isPlainObject(value)) throw mustBe('an object');
+			return;
+		case 'patternProperties':
+			if (!isPlainObject(value)) throw mustBe('an object');
+
+			for (const [name, schema] of ownEntries(value)) {
+				if (!isPlainObject(schema)) throw invalid(`$jsonSchema keyword '${keyword}' has property '${name}' which is not an object`);
+			}
+			return;
+		case 'properties':
+			if (!isPlainObject(value)) throw mustBe('an object');
+
+			for (const [name, schema] of ownEntries(value)) {
+				if (!isPlainObject(schema)) throw invalid(`Nested schema for $jsonSchema property '${name}' must be an object`);
+			}
 			return;
 		case 'required':
 			if (!Array.isArray(value)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array, but found an element of type ${bsonType(value)}`);
+			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' cannot be an empty array`);
 			if (value.some(name => typeof name !== 'string')) throw invalid(`$jsonSchema keyword '${keyword}' must be an array of strings`);
+			if (new Set(value).size !== value.length) throw invalid(`$jsonSchema keyword '${keyword}' array cannot contain duplicate values`);
+			return;
+		case 'schema':
+			if (!isPlainObject(value)) throw mustBe('an object');
 			return;
 		case 'schemas':
 			if (!Array.isArray(value)) throw mustBe('an array');
 			if (value.length === 0) throw invalid(`$jsonSchema keyword '${keyword}' must be a non-empty array`);
-			if (!value.every(isPlainObject)) throw mustBe('an array of objects');
+
+			for (const item of value) {
+				if (!isPlainObject(item)) throw invalid(`$jsonSchema keyword '${keyword}' must be an array of objects, but found an element of type ${bsonType(item)}`);
+			}
 			return;
 		case 'string':
-			if (typeof value !== 'string') throw mustBe('a string');
+			if (typeof value !== 'string') throw keyword === 'pattern' ? mustBe('a string') : mustBe('of type string');
 			return;
 		case 'type':
-			for (const type of Array.isArray(value) ? value : [value]) {
-				if (typeof type !== 'string') throw mustBe('a string or an array of strings');
+			assertTypes((type) => {
 				if (type === 'integer') throw invalid('$jsonSchema type \'integer\' is not currently supported.');
 				if (!jsonTypes.has(type)) throw invalid(`Unknown type name alias: ${type}`);
-			}
+			});
 			return;
 		default:
 			return;
@@ -375,7 +448,7 @@ export function assertTopOperand(rule: FilterOperandKind, op: string, operand: u
 
 			const language = operand['$language'];
 
-			if (typeof language === 'string' && !textLanguages.has(language)) throw invalid(`unsupported language: "${language}" for text index version 3`);
+			if (typeof language === 'string' && language !== '' && !textLanguages.has(language.toLowerCase())) throw invalid(`unsupported language: "${language}" for text index version 3`);
 			return;
 		}
 		case 'where':

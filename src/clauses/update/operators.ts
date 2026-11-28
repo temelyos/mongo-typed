@@ -13,10 +13,15 @@ import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '.
 export interface UpdateParseOptions {
 	arrayFilters?: readonly unknown[],
 	resolve?: SegmentResolver,
+	/** The update upserts: the row it may insert is held to a document's depth (`MAX_DEPTH.document`). */
+	upsert?: boolean,
 	variables?: readonly string[]
 }
 
 const logical = new Set(['$and', '$nor', '$or']);
+
+/** The most segments mongod 8.0.17 takes in an update's path (its probes: 255 taken, 256 refused). */
+const MAX_UPDATE_PATH = 255;
 const bitOperations = new Set(['and', 'or', 'xor']);
 
 /** The identifiers `filter`, an array filter, names: the first segment of each of its paths, through `$and`, `$or` and `$nor`. */
@@ -158,6 +163,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 	const path = parsePath(key, 'update', { resolve: options.resolve });
 	const at = key;
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
+
+	if (path.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', at, "Field paths cannot contain more than 255 '.'");
 
 	switch (op) {
 		case '$addToSet':

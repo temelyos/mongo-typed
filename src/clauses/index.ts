@@ -25,9 +25,10 @@ import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
-import { assertDepth } from './shared/walk.js';
+import { assertDepth, assertRowDepth } from './shared/walk.js';
 import { parseOperatorUpdate } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
+import { storedValues } from './update/queries.js';
 import { serializeUpdate } from './update/serialize.js';
 import { mapUpdateTree } from './update/transforms.js';
 
@@ -150,9 +151,13 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
 	return parseDocumentTree(raw, options) as DocumentTree<TSchema>;
 }
 
-/** `raw` read as an aggregation expression. */
-export function parseExpression(raw: unknown, options: ParseOptions = {}): ExpressionNode {
-	assertDepth(raw, '', 'expression');
+/**
+ * `raw` read as an aggregation expression. Alone, a parse can't know what it sits in: it counts it one level down, below
+ * the field it computes, as in `$project` or `$set`. `outerDepth` says how many levels sit above it, where it is
+ * deeper (inside a document, a `$lookup` pipeline), so the depth mongod refuses at is the one the parse refuses at.
+ */
+export function parseExpression(raw: unknown, options: ParseOptions & { outerDepth?: number } = {}): ExpressionNode {
+	assertDepth(raw, '', 'expression', options.outerDepth);
 
 	return parseExpressionNode(raw, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) });
 }
@@ -176,14 +181,22 @@ export function parseProjection(raw: unknown, options: ParseOptions & { grammar?
 }
 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
-export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: ParseOptions & { arrayFilters?: readonly unknown[] } = {}): UpdateTree<TSchema> {
+export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: ParseOptions & { arrayFilters?: readonly unknown[], upsert?: boolean } = {}): UpdateTree<TSchema> {
 	assertDepth(raw, '', 'update');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
 	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);
 
-	return parseOperatorUpdate(raw, options) as UpdateTree<TSchema>;
+	const tree = parseOperatorUpdate(raw, options);
+
+	if (options.upsert) {
+		for (const stored of storedValues(tree)) {
+			if (stored.kind === 'given') assertRowDepth(stored.path, stored.value);
+		}
+	}
+
+	return tree as UpdateTree<TSchema>;
 }
 
 /** `tree` as the clause it stands for: exactly as given where untouched, built from its parts where a transform changed it. */

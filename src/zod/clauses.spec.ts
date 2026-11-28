@@ -128,3 +128,17 @@ describe('modelClauses().parseDocument()', () => {
 		assert.deepEqual(declared, ['labels.a true', 'lines.0.extra false', 'lines.0.qty true', 'note false']);
 	});
 });
+
+describe('modelClauses() on large finite schemas', () => {
+	it('reads every path a 600-option union or a 40-deep intersection declares', () => {
+		const union = z.object({ u: z.union(Array.from({ length: 600 }, (_, index) => z.object({ [`k${index}`]: z.record(z.string(), z.string()) }))) });
+		let deep: z.ZodType = z.object({ leaf: z.record(z.string(), z.string()) });
+
+		for (let level = 0; level < 40; level++) deep = z.intersection(z.object({ [`f${level}`]: z.string() }), deep);
+
+		const declaredKinds = (model: z.ZodType<object>, path: string) => fieldConditions(modelClauses(model).parseFilter({ [path]: 1 })).map(({ path: read }) => read.segments.map(({ kind }) => kind));
+
+		assert.deepEqual(declaredKinds(union, 'u.k599.2024'), [['field', 'field', 'key']]);
+		assert.deepEqual(declaredKinds(z.object({ d: deep }), 'd.leaf.2024'), [['field', 'field', 'key']]);
+	});
+});

@@ -30,11 +30,15 @@ const MAX_FILTER_PATH = 180;
 
 const NEAR_REFUSAL = '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.';
 
-/** Refuses `op` where mongod refuses it for the scope it sits in: `$near` in an array filter or a `$pull`, `$jsonSchema` in a `$pull`. */
+/**
+ * Refuses `op` where mongod refuses it for the scope it sits in: `$near` in an array filter or a `$pull`, `$text` and
+ * `$where` in an array filter, `$jsonSchema` in a `$pull`.
+ */
 function assertInScope(op: string, at: string, scope: FilterScope): void {
 	const isNear = op === '$near' || op === '$nearSphere';
 
 	if (isNear && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${NEAR_REFUSAL}`);
+	if ((op === '$text' || op === '$where') && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${op} is not allowed in this context`);
 	if (isNear && scope.pull) throw new ClauseError('InvalidClause', at, NEAR_REFUSAL);
 	if (op === '$jsonSchema' && scope.pull) throw new ClauseError('InvalidClause', at, '$jsonSchema is not allowed in this context');
 }
@@ -185,6 +189,8 @@ function parseOperator(op: string, operand: unknown, at: string, scope: FilterSc
 		case '$not':
 			if (isRegex(operand)) return { condition: { kind: 'equals', value: operand }, op };
 			if (isPlainObject(operand) && Object.keys(operand).length === 0) throw new ClauseError('InvalidOperand', at, '$not argument must be a non-empty object');
+			// `$not` takes operators: a DBRef's keys read as unknown ones.
+			if (isPlainObject(operand) && isDbRef(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand)[0]}`);
 			if (isPlainObject(operand) && Object.keys(operand).every(key => key.startsWith('$'))) return { condition: parseCondition(operand, at, scope, path), op };
 			if (isPlainObject(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand).find(key => !key.startsWith('$'))}`);
 

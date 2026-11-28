@@ -242,3 +242,52 @@ describe('bound variables', () => {
 		assert.throws(() => parseExpression({ $gt: ['$$other', 1] }, options), { code: 'UndefinedVariable' });
 	});
 });
+
+describe('the last round\'s rules', () => {
+	const nest = (depth: number) => {
+		let deep: object = { a: 1 };
+
+		for (let level = 1; level < depth; level++) deep = { a: deep };
+		return deep;
+	};
+
+	it('takes any string as a pattern, leaving it to mongod; keeps the $options flag checks', () => {
+		for (const pattern of ['(?#()a', 'Q(E', 'a # (', 'a)', '(']) assert.doesNotThrow(() => parseFilter({ a: { $regex: pattern } }), pattern);
+		assert.throws(() => parseFilter({ a: { $options: 'q', $regex: 'a' } }), { code: 'InvalidOperand' });
+	});
+
+	it('reads a $text language by any case, and an empty one as the default', () => {
+		for (const language of ['English', 'EN', '']) assert.doesNotThrow(() => parseFilter({ $text: { $language: language, $search: 'x' } }), language);
+		assert.throws(() => parseFilter({ $text: { $language: 'Klingon', $search: 'x' } }), { code: 'InvalidOperand' });
+	});
+
+	it('refuses $not of a DBRef, and reads a DBRef expression as a value', () => {
+		assert.throws(() => parseFilter({ r: { $not: Object.fromEntries([['$ref', 'c'], ['$id', 1]]) } }), { message: 'unknown operator: $ref' });
+		assert.deepEqual(parseExpression(Object.fromEntries([['$ref', 'c'], ['$id', 1]])).kind, 'value');
+	});
+
+	it('holds an upsert\'s row to 180 levels, an update path to 255 segments, an expression to the depth it sits at', () => {
+		assert.doesNotThrow(() => parseUpdate({ $set: { a: nest(179) } }, { upsert: true }));
+		assert.throws(() => parseUpdate({ $set: { a: nest(180) } }, { upsert: true }), { code: 'NestingDepth' });
+		assert.doesNotThrow(() => parseUpdate({ $set: { a: nest(180) } }));
+
+		const path = (count: number) => Array.from({ length: count }, () => 'a').join('.');
+
+		assert.doesNotThrow(() => parseUpdate({ $set: { [path(255)]: 1 } }));
+		assert.throws(() => parseUpdate({ $set: { [path(256)]: 1 } }), { code: 'InvalidClause' });
+
+		let operators: unknown = '$f';
+
+		for (let level = 0; level < 90; level++) operators = { $abs: operators };
+		assert.doesNotThrow(() => parseExpression(operators));
+		assert.throws(() => parseExpression(operators, { outerDepth: 30 }), { code: 'NestingDepth' });
+	});
+
+	it('refuses the operands mongod refuses: $text and $where in array filters, $bits* past their widths, a $geometry without coordinates', () => {
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ $where: 'true', e: 1 }] }), { code: 'InvalidClause' });
+		assert.throws(() => parseFilter({ a: { $bitsAllSet: [2 ** 31] } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ a: { $bitsAllSet: 2 ** 63 } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ loc: { $geoIntersects: { $geometry: { type: 'Point' } } } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ $jsonSchema: { required: ['a', 'a'] } }), { code: 'InvalidOperand' });
+	});
+});

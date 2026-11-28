@@ -1,3 +1,4 @@
+import type { FieldPath } from '../path.js';
 import type { ValueTake } from '../sites.js';
 
 import { ClauseError } from '../errors.js';
@@ -15,11 +16,11 @@ export const MaxDepth = { arrayFilter: 197, document: 180, expression: 200, filt
 export type DepthGrammar = keyof typeof MaxDepth;
 
 /**
- * Refuses `raw` where its objects and lists nest past `grammar`'s {@link MaxDepth}, or where one holds itself. The walk
+ * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MaxDepth}, or where one holds itself. The walk
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
  * many times over is walked once.
  */
-export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter'): void {
+export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): void {
 	const limit = MaxDepth[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
@@ -56,8 +57,16 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 		return height;
 	};
 
-	// An expression computes a field: it starts a level down.
-	visit(raw, isExpression ? 2 : 1);
+	// An expression computes a field: it starts a level down, or as many as sit above it.
+	visit(raw, 1 + outerDepth);
+}
+
+/**
+ * Refuses `value` stored at `path` of a row where the row would nest past a document's depth, as mongod refuses the
+ * row an upsert inserts: the row and the objects of the path's segments, then the value's own levels.
+ */
+export function assertRowDepth(path: FieldPath, value: unknown): void {
+	if (path.segments.length + valueDepth(value) > MaxDepth.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MaxDepth.document}`);
 }
 
 function isContainer(value: unknown): value is Map<unknown, unknown> | object {
@@ -87,4 +96,20 @@ export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], inExp
 	if (!Object.is(value, site.value)) assertLiteral(value, site.path.raw, inExpression ? true : undefined);
 
 	return value;
+}
+
+/** How many objects and lists deep `value` nests, 0 for a value that is neither; a node met again is measured once. */
+export function valueDepth(value: unknown, known = new Map<object, number>()): number {
+	if (!Array.isArray(value) && !isPlainObject(value)) return 0;
+
+	const measured = known.get(value);
+
+	if (measured !== undefined) return measured;
+
+	let depth = 0;
+
+	for (const item of Array.isArray(value) ? value : Object.values(value)) depth = Math.max(depth, valueDepth(item, known));
+	known.set(value, depth + 1);
+
+	return depth + 1;
 }

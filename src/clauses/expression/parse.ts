@@ -5,7 +5,7 @@ import { ClauseError } from '../errors.js';
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, isExprOperator } from '../operators/expression.js';
 import { parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath } from '../shared/objects.js';
-import { bsonClass, isBsonValue, numericValue } from '../shared/values.js';
+import { bsonClass, isBsonValue, isDbRef, numericValue } from '../shared/values.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /** A `Map` read as the document BSON sends it as; a plain object as it is. */
@@ -193,7 +193,8 @@ export function parseExpression(raw: unknown, scope: ExpressionScope = { at: '' 
 
 	const entries = documentEntries(raw);
 
-	if (!entries) return { kind: 'value', value: raw };
+	// A DBRef is a value of its own, as mongod reads one.
+	if (!entries || (isPlainObject(raw) && isDbRef(raw))) return { kind: 'value', value: raw };
 
 	const [first] = entries;
 

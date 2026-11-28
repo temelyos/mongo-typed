@@ -8,7 +8,7 @@ import { isPlainObject } from '../../shared/objects.js';
 import { mapList } from '../../shared/walk.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { assertDistinct } from '../filters.js';
-import { gatherReads, referenceTranslate, refused, relativeKeys, rootTranslate, texts } from './shared.js';
+import { gatherReads, referenceTranslate, refused, relativeKeys, rootTranslate, texts, touch } from './shared.js';
 
 /** Whether `value` holds an object, whose keys name fields a rename can't rewrite. */
 function holdsObject(value: unknown): boolean {
@@ -64,7 +64,7 @@ function mapCondition(condition: ConditionNode, space: Space, from: FieldPath | 
 
 /** A deferred clause's key moved whole, read without a schema (it isn't the filter's), its prefix moved alike; its value is the later parse's, which no rename reaches into. */
 function mapDeferred(clause: Extract<FilterClause, { kind: 'deferred' }>, mapping: Mapping): FilterClause {
-	mapping.reads.deferred.push(clause.path);
+	touch(mapping, 'whole', clause.path);
 
 	const path = rootTranslate(mapping, 'filter', false)(clause.path) ?? clause.path;
 	const prefix = rootTranslate(mapping, 'filter')(clause.prefix) ?? clause.prefix;
@@ -112,8 +112,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				const objects = comparedValues(clause.condition).filter(holdsObject);
 
 				for (const row of space.rowsOf(whole)) {
-					mapping.reads.held.push(row);
-					if (objects.length > 0) mapping.reads.whole.push(row);
+					touch(mapping, objects.length > 0 ? 'whole' : 'read', row);
 					for (const value of objects) relativeKeys(mapping, row, value);
 				}
 				if (moved) {

@@ -249,8 +249,7 @@ fold filters, refusing a fold mongod's planner would refuse.
   whether a list, or their type: still read, as a size or a type tells something, but no field below them), the reads
   of variables it binds itself (`through`: the variable, the stored path it stands for or `undefined` for a computed
   value, the path read below it; precision on top of `paths`, which already holds what such a read reaches, never
-  needed for soundness), each object constant compared directly with a plain reference (`compared`: the path and the
-  object), `isObjectWritten` (an object written anywhere else), `isByName` (a field read by a name held as data:
+  needed for soundness), `isByName` (a field read by a name held as data:
   `$getField`, `$setField`, `$unsetField`, `$objectToArray`, `$arrayToObject`, a `$sortArray` by fields, a script),
   `isRebound` and
   `isUncheckable` (whether it may read a field it names only when it runs: a script, a computed or dotted `$getField`
@@ -320,31 +319,38 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   below it to `to`; `from: ''` prefixes the whole row. An empty list returns the same tree.
   - **Renamed:** a filter's fields (below `$elemMatch` too) and a deferred clause's key, whole; an update's paths,
     `$rename` targets, `$pull` conditions' and `$push` `$sort`s' fields, and its array filters' fields, read as the
-    lists they filter; a projection's paths and `$elemMatch` fields, `_id` shown or hidden at its new place as before
-    (the row's own `_id` then hidden: `{ a: 1 }` under `'' → doc` is `{ _id: 0, 'doc._id': 1, 'doc.a': 1 }`); every
-    plain reference an expression holds (`'$a'`, `'$$ROOT.a'`, `'$$CURRENT.a'`). Renamed paths are read by the tree's
-    schema, or by `resolve` for a move into another, which then reads the tree.
+    lists they filter; a projection's paths and `$elemMatch` fields; every plain reference an expression holds (`'$a'`,
+    `'$ROOT.a'`, `'$CURRENT.a'`). Renamed paths are read by the tree's schema, or by `resolve` for a move into
+    another, which then reads the tree.
+  - **A projection's `_id`:** where a rename moves `_id`, the projection shows the moved `_id` exactly when it showed
+    `_id` before, and always hides the row's own `_id`: `{ a: 1 }` under `'' → doc` is
+    `{ _id: 0, 'doc._id': 1, 'doc.a': 1 }`, and `{ _id: 0, a: 1 }` is `{ _id: 0, 'doc.a': 1 }`.
   - **Matching:** a rename names fields and record keys alone, never a positional segment or an index. It passes
     through a path's positional (`$`, `$[]`, `$[e]`) and index segments, keeping them in place, and through one may
     rename only what lies below the last: `xs.k → xs.q` renames `xs.$[e].k` and `xs.0.k` (`0` an index), and
     `xs.k → zs.k` is refused there, as it keeps the list `xs`. A record key in digits is matched as written. Digits no
     schema reads are taken both ways, and refused where the two readings rename apart.
-  - **Refused** (`TransformRefused`), as no rewrite reaches the read:
-    - renames naming no field, two `from`s or two `to`s where one is at or below the other, data renamed into
-      a projection's `_id`;
+  - **Refused** (`TransformRefused`): the renames are a move of stored data, so the tree must touch the same data
+    after it as before. For each path P the tree touches and no `from` moves (a field it filters or reads, one read
+    whole, an entry it writes, a path a projection shows or hides, a read relative to a base, a deferred key):
+    - landing: a `to` at, above or below P;
+    - leaving: a `from` strictly below P, where P is read whole, written or shown;
+    - except a move inside P (`from` and `to` both strictly below it), unless P is read whole: it changes P no more
+      than the paths below it say. Beside a read of a field (`$exists`, `$size`, `$type`, a comparison with a
+      value), data may leave it.
+
+    Whole reads are `'$doc'`, an object a filter compares `doc` with, a `$map`'s input (so a field below it), and a
+    deferred key. Also refused:
+    - renames naming no field, and two `from`s or two `to`s where one is at or below the other;
     - a read relative to a base the rewrite reaches (`$$this.sku` of a `$map` over `$lines`, a `$let` variable's
-      `$$v.a`, each key of an object compared or stored at a path, in filters, updates, array filters and `$expr`
-      comparisons with a plain reference): by a `from` strictly below its base reaching it, or a `to` reaching it while
-      it stays;
-    - a path read whole (`'$doc'`, an object a filter compares `doc` with; a `$map` input too, so a field below it):
-      by a `from` strictly below it;
-    - a path the tree reads or names that stays (a field, an entry, a projection's path, a path read whole): by a `to`
-      strictly below it from outside it, as the data moved in would change it (`note → meta.note` beside `{ meta: 1 }`);
-    - a deferred clause's key: by a `from` strictly below it, or a `to` at or below it while it stays;
+      `$$v.a`, each key of an object compared or stored at a path), moved apart from its base;
+    - data renamed into a projection's `_id`, and an exclusion projection under `from: ''`: no exclusion confines
+      what it shows to the moved row;
     - any rename, where the tree reads what no path traces: `$where`, `$jsonSchema`, a read by name (`$getField`
       and its kin, `$objectToArray`, `$arrayToObject`, a `$sortArray` by fields, a script), the row read whole or
       through an alias, a rebound system variable, a variable over a computed value, an object written other than
       compared with a plain reference; so does a pipeline update.
+
     The result is held to the parse's rules too (keys, lengths, conflicts, a projection's mode).
 - `setEntry(update, { op, path, value })` replaces or adds one entry; the same tree comes back where that entry is
   there already. `moveEntry` moves an entry's value to another operator (`$rename`, whose entry is a path, refused).

@@ -8,7 +8,7 @@ import type { Translate } from '../expressions.js';
 
 import { ClauseError, isClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
-import { reads } from '../../expression/reads.js';
+import { readsWithObjects } from '../../expression/reads.js';
 import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
 import { isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
@@ -24,21 +24,24 @@ export interface MapPathsOptions {
 	readonly resolve?: SegmentResolver
 }
 
-/** What the tree reads and names that no rewrite of its paths reaches, gathered as the renames walk it; every path its own. */
+/**
+ * How the tree touches a path: `read` (a filter's field, an element's, a `$sort` key, a size or a type asked, a read
+ * relative to a base), `whole` (a reference, an object compared whole, a deferred key: every change below it shows),
+ * `written` (an update's entry), `shown` (what a projection's path shows or hides).
+ */
+export type Touch = 'read' | 'shown' | 'whole' | 'written';
+
+/** What the tree touches, gathered as the renames walk it; every path its own. */
 export interface Reads {
-	/** Each deferred clause's key: moved only whole, as no rewrite reaches its value. */
-	readonly deferred: FieldPath[],
-	/** Each path the tree names: a filter's field, an update's entry, a projection's path, one an expression asks its shape. */
-	readonly held: FieldPath[],
 	/**
 	 * Reads relative to a base the rewrite does reach: below a variable standing for a path (`$$this.sku` over
-	 * `$lines`), the keys of a value compared or stored at a path.
+	 * `$lines`), the keys of a value compared or stored at a path. Each is touched as a `read` too.
 	 */
 	readonly relative: { readonly base: FieldPath, readonly below: readonly string[] }[],
+	/** Each path the tree touches, and how. */
+	readonly touched: { readonly how: Touch, readonly path: FieldPath }[],
 	/** Why no rename can be followed, where the tree reads what no path traces. */
-	unknowable?: string,
-	/** Each path read whole (a reference, an object compared whole). */
-	readonly whole: FieldPath[]
+	unknowable?: string
 }
 
 /** The renames at work: the schemas paths are read by, and what the tree reads that no rewrite reaches. */
@@ -92,58 +95,49 @@ function assertFieldsAlone(raw: string, resolve: SegmentResolver | undefined): v
 }
 
 /**
- * Refuses the renames where a read no rewrite reaches would be left behind, or data moved in would land on a path that
- * stays: any rename, where the tree reads what no path traces; a `from` strictly below a relative read's base reaching
- * what it reads, below a path read whole, or below a deferred key; a `to` reaching a relative read that stays, landing
- * strictly below a path read or named that stays (from outside it), or at or below a deferred key that stays.
+ * Refuses the renames where the tree would no longer touch what it touched: any rename, where it reads what no path
+ * traces; a relative read moved apart from its base. Then, for each path P it touches that no `from` moves, as the
+ * renames move stored data:
+ * - landing: a `to` at, above or below P puts data onto it;
+ * - leaving: a `from` strictly below P takes data out of it, to a `to` outside it.
+ * A move inside P (`from` and `to` both strictly below it) changes P no more than the paths below it say, so it passes,
+ * except where P is read whole. Leaving is refused only where P is read whole, written or shown: a read of a field (a
+ * size, a type, a comparison with a value) sees the paths below it through their own reads.
  */
 export function assertFollowed(mapping: Mapping): void {
-	const { deferred, held, relative, unknowable, whole } = mapping.reads;
+	const { relative, touched, unknowable } = mapping.reads;
 	const froms = mapping.renames.map(({ from }) => split(from));
 	const tos = mapping.renames.map(({ to }) => split(to));
-	const isMoved = (path: readonly string[]) => froms.some(from => isAtOrBelow(path, from));
 	const fromAt = (index: number) => mapping.renames[index]!.from || 'the row';
-	const toAt = (index: number) => mapping.renames[index]!.to;
 
 	if (froms.length === 0) return;
 	if (unknowable) throw refused('', `${unknowable}: no rename can be followed`);
+
+	const sites: { at: string[], how: Touch, raw: string }[] = [];
 
 	for (const { base, below } of relative) {
 		for (const reading of readingsOf(base)) {
 			const at = fieldsOf(base, reading);
 			const path = [...at, ...below];
 			const from = froms.findIndex(each => isBelow(each, at) && overlaps(each, path));
-			const to = isMoved(path) ? -1 : tos.findIndex(each => overlaps(each, path));
 
 			if (from >= 0) throw refused(path.join('.'), `The rename of '${fromAt(from)}' moves part of '${path.join('.')}', read relative to '${base.raw}', but not '${base.raw}' itself`);
-			if (to >= 0) throw refused(path.join('.'), `'${path.join('.')}', read relative to '${base.raw}', stays where it is: the rename to '${toAt(to)}' would move data onto it`);
+			sites.push({ at: path, how: 'read', raw: path.join('.') });
 		}
 	}
-	for (const path of whole) {
-		for (const reading of readingsOf(path)) {
-			const at = fieldsOf(path, reading);
-			const from = froms.findIndex(each => isBelow(each, at));
-
-			if (from >= 0) throw refused(path.raw, `'${path.raw}' is read whole: the rename of '${fromAt(from)}' changes what is read`);
-		}
+	for (const { how, path } of touched) {
+		for (const reading of readingsOf(path)) sites.push({ at: fieldsOf(path, reading), how, raw: path.raw });
 	}
-	for (const path of [...whole, ...held]) {
-		for (const reading of readingsOf(path)) {
-			const at = fieldsOf(path, reading);
-			// Data moved within it changes it no more than its reads say; data moved in from elsewhere does.
-			const to = isMoved(at) ? -1 : tos.findIndex((each, index) => isBelow(each, at) && !isAtOrBelow(froms[index]!, at));
 
-			if (to >= 0) throw refused(path.raw, `'${path.raw}' stays where it is: the rename to '${toAt(to)}' would move data below it`);
-		}
-	}
-	for (const path of deferred) {
-		for (const reading of readingsOf(path)) {
-			const at = fieldsOf(path, reading);
-			const from = froms.findIndex(each => isBelow(each, at));
-			const to = isMoved(at) ? -1 : tos.findIndex(each => isAtOrBelow(each, at));
+	for (const { at, how, raw } of sites) {
+		if (froms.some(from => isAtOrBelow(at, from))) continue;
 
-			if (from >= 0) throw refused(path.raw, `The deferred clause at '${path.raw}' moves only whole: the rename of '${fromAt(from)}' reaches inside it`);
-			if (to >= 0) throw refused(path.raw, `The deferred clause at '${path.raw}' stays where it is: the rename to '${toAt(to)}' would move data into it`);
+		for (const [index, { from, to }] of mapping.renames.entries()) {
+			const isInside = isBelow(froms[index]!, at) && isBelow(tos[index]!, at) && how !== 'whole';
+
+			if (isInside) continue;
+			if (overlaps(tos[index]!, at)) throw refused(raw, `'${raw}' (${how}) stays where it is: the rename of '${from || 'the row'}' to '${to}' would move data onto it`);
+			if (isBelow(froms[index]!, at) && how !== 'read') throw refused(raw, `'${raw}' (${how}) stays where it is: the rename of '${from}' to '${to}' would move data out of it`);
 		}
 	}
 }
@@ -180,7 +174,7 @@ function fieldsOf(path: FieldPath, reading: Reading): string[] {
  * for a computed value, an object written anywhere else.
  */
 export function gatherReads(expression: ExpressionNode, mapping: Mapping): void {
-	const found = reads(expression);
+	const found = readsWithObjects(expression);
 	const gathered = mapping.reads;
 	// Aggregation reads every segment of a path as a field name, digits included.
 	const pathOf = (raw: string) => parsePath(raw, 'expression');
@@ -196,7 +190,7 @@ export function gatherReads(expression: ExpressionNode, mapping: Mapping): void 
 	for (const { path, value } of found.compared) relativeKeys(mapping, pathOf(path), value);
 	for (const { base, below } of found.through) gathered.relative.push({ base: pathOf(base!), below: below === '' ? [] : below.split('.') });
 
-	// What is read whole, less what is read for its shape alone (a size, a type), which is only named.
+	// What is read whole, less what is read for its shape alone (a size, a type), which is only read.
 	const shapeOnly = [...found.shapeOnlyPaths];
 
 	for (const path of found.paths) {
@@ -204,9 +198,9 @@ export function gatherReads(expression: ExpressionNode, mapping: Mapping): void 
 
 		if (at >= 0) {
 			shapeOnly.splice(at, 1);
-			gathered.held.push(pathOf(path));
+			touch(mapping, 'read', pathOf(path));
 		} else {
-			gathered.whole.push(pathOf(path));
+			touch(mapping, 'whole', pathOf(path));
 		}
 	}
 }
@@ -365,4 +359,9 @@ function split(raw: string): string[] {
 /** The segments of `path` a schema reads by: its positional ones left out. */
 export function texts(path: FieldPath): string[] {
 	return path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text);
+}
+
+/** Records that the tree touches `path`, as `how` says. */
+export function touch(mapping: Mapping, how: Touch, path: FieldPath): void {
+	mapping.reads.touched.push({ how, path });
 }

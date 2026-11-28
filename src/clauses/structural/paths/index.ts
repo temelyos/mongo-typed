@@ -32,7 +32,7 @@ export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>
 	if (renames.length === 0) return tree;
 
 	const stored = optionsOf(tree);
-	const mapping: Mapping = { options: stored, reads: { deferred: [], held: [], relative: [], whole: [] }, renames, resolve: options.resolve ?? stored.resolve };
+	const mapping: Mapping = { options: stored, reads: { relative: [], touched: [] }, renames, resolve: options.resolve ?? stored.resolve };
 	let next: TTree;
 
 	assertRenames(mapping);

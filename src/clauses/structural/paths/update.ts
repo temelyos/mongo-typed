@@ -4,14 +4,14 @@ import type { Translate } from '../expressions.js';
 import type { Mapping, Space } from './shared.js';
 
 import { ClauseError } from '../../errors.js';
-import { FieldPath, parsePath, SegmentResolver } from '../../path.js';
+import { FieldPath, joinFieldPaths, parsePath, SegmentResolver } from '../../path.js';
 import { defineField, isPlainObject, ownEntries, Plain } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
 import { mapList } from '../../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, assertPushSort, assertRenameTarget, assertUpdatePathLength } from '../../update/operators.js';
 import { assertUpsertDepth } from '../../update/upsert.js';
 import { comparedValues, mapElementMatch, mapFilter } from './filter.js';
-import { elementSpace, refused, relativeKeys, rootTranslate, texts } from './shared.js';
+import { elementSpace, refused, relativeKeys, rootTranslate, texts, touch } from './shared.js';
 
 /** The operators storing the value they are given. */
 const storing: ReadonlySet<string> = new Set(['$addToSet', '$max', '$min', '$push', '$set', '$setOnInsert']);
@@ -97,9 +97,11 @@ function mapPushSort(entry: Extract<UpdateEntry, { form: 'each' }>, path: FieldP
 		const sort: Plain = {};
 
 		for (const [key, direction] of ownEntries(modifier.value)) {
-			const moved = space.translate(parsePath(key, 'filter'));
+			const field = parsePath(key, 'filter');
+			const moved = space.translate(field);
 			const next = moved?.raw ?? key;
 
+			touch(mapping, 'read', joinFieldPaths(entry.path, field));
 			if (moved) isChanged = true;
 			if (Object.hasOwn(sort, next)) throw new ClauseError('PathConflict', next, `The $sort would name '${next}' twice`);
 			defineField(sort, next, direction);
@@ -120,7 +122,7 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 		const entries = mapList(clause.entries, (entry): UpdateEntry => {
 			const path = entryTranslate(entry.path) ?? entry.path;
 
-			mapping.reads.held.push(entry.path);
+			touch(mapping, 'written', entry.path);
 
 			if (path !== entry.path) assertUpdatePathLength(path, path.raw);
 
@@ -136,7 +138,7 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 				case '$rename': {
 					const to = entryTranslate(entry.to) ?? entry.to;
 
-					mapping.reads.held.push(entry.to);
+					touch(mapping, 'written', entry.to);
 
 					if (path === entry.path && to === entry.to) return entry;
 					assertRenameTarget(path, to);

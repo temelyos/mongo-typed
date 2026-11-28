@@ -9,7 +9,7 @@ import { assertNoCollision, assertStageFieldPath, collisionPathOf, ModeLeaf, pro
 import { PathTrie } from '../../shared/path-trie.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { mapElementMatch } from './filter.js';
-import { elementSpace, gatherReads, referenceTranslate, refused, rootTranslate, texts } from './shared.js';
+import { elementSpace, gatherReads, referenceTranslate, refused, rootTranslate, texts, touch } from './shared.js';
 
 function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: FieldPath): ProjectionEntry {
 	switch (entry.kind) {
@@ -42,12 +42,21 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 	// The row's `_id` stays: what is renamed into it, no projection can show apart from it.
 	if (onto) throw refused(onto.to, `Every row keeps its own _id: the rename of '${onto.from || 'the row'}' to '${onto.to}' moves data into it`);
 
+	// No exclusion confines what it shows to the row moved below a prefix: the rest of the row is shown too.
+	if (projection.mode === 'exclusion' && mapping.renames.some(({ from }) => from === '')) throw refused('', 'An exclusion projection shows every field it doesn\'t name: below a prefix of the whole row, it would show the rest of the row too');
+
 	const idPath = parsePath('_id', isStage ? 'expression' : 'projection');
 	const movedId = translate(idPath);
+	// An inclusion shows `_id` unless a path at or below it says otherwise.
+	const isIdShown = projection.mode === 'inclusion' && !projection.entries.flatMap(leaves).some(leaf => isIdPath(collisionPathOf(leaf.path)));
+
+	if (isIdShown) touch(mapping, 'shown', idPath);
+
 	const entries = projection.entries.flatMap((entry) => {
 		const each = leaves(entry);
 
-		for (const leaf of each) mapping.reads.held.push(leaf.path);
+		// What a computed path shows is its expression's, which its references say.
+		for (const leaf of each) if (leaf.kind !== 'expression' && leaf.kind !== 'meta') touch(mapping, 'shown', leaf.path);
 
 		// `_id` renamed: a flag its new place takes by the mode alone (hidden in an inclusion, shown in an exclusion) drops out.
 		if (movedId && entry.kind === 'flag' && entry.path.raw === '_id' && Boolean(entry.value) === (projection.mode === 'exclusion')) return [];
@@ -63,8 +72,7 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 
 	if (movedId) {
 		// An `_id` shown by default shows at its new place; the row's own `_id`, no counterpart of what was shown, is hidden.
-		const isShown = projection.mode === 'inclusion' && !projection.entries.flatMap(leaves).some(leaf => isIdPath(collisionPathOf(leaf.path)));
-		const shown: ProjectionEntry[] = isShown ? [{ key: movedId.raw, kind: 'flag', path: movedId, value: 1 }] : [];
+		const shown: ProjectionEntry[] = isIdShown ? [{ key: movedId.raw, kind: 'flag', path: movedId, value: 1 }] : [];
 
 		entries.unshift({ key: '_id', kind: 'flag', path: idPath, value: 0 }, ...shown);
 	}

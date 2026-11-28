@@ -184,11 +184,41 @@ describe('mapPaths', () => {
 			['a $set of meta', parseUpdate({ $set: { meta: { a: 1 } } }), 'note', 'meta.note'],
 			['a $getField of a', parseFilter({ $expr: { $eq: [{ $getField: 'a' }, 1] } }), 'x', 'a'],
 			['$$this.k over $items', parseFilter({ $expr: { $anyElementTrue: { $map: { in: { $eq: ['$$this.k', 1] }, input: '$items' } } } }), 'k', 'items.k'],
-			['a shown path', parseProjection({ meta: 1 }), 'note', 'meta.note']
+			['a shown path', parseProjection({ meta: 1 }), 'note', 'meta.note'],
+			['a filter on a', parseFilter({ a: 1 }), 'x', 'a'],
+			['a filter on meta.a', parseFilter({ 'meta.a': 1 }), 'x', 'meta'],
+			['a $set of a', parseUpdate({ $set: { a: 1 } }), 'x', 'a'],
+			['an $unset of a', parseUpdate({ $unset: { a: '' } }), 'x', 'a'],
+			['a $set of meta.a', parseUpdate({ $set: { 'meta.a': 1 } }), 'x', 'meta'],
+			['a projection of a', parseProjection({ a: 1 }), 'x', 'a'],
+			['a projection of meta.a', parseProjection({ 'meta.a': 1 }), 'x', 'meta'],
+			['$expr reading $a', parseFilter({ $expr: { $eq: ['$a', 1] } }), 'x', 'a'],
+			['$expr reading $meta.a', parseFilter({ $expr: { $eq: ['$meta.a', 1] } }), 'x', 'meta'],
+			['an array filter on e.k', parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters: [{ 'e.k': 1 }] }), 'xs.q', 'xs.k'],
+			['a $pull on k', parseUpdate({ $pull: { items: { k: 1 } } }), 'items.q', 'items.k'],
+			['an $elemMatch on k', parseFilter({ items: { $elemMatch: { k: 1 } } }), 'items.q', 'items.k']
 		];
 
 		for (const [name, tree, from, to] of cases) assert.throws(() => mapPaths(tree as ReturnType<typeof parseFilter>, rename(from, to)), refusedWith('TransformRefused'), name);
+		assert.deepEqual(serialize(mapPaths(parseFilter({ 'meta.a': 1 }), [{ from: 'meta', to: 'old' }, { from: 'x', to: 'meta' }])), { 'old.a': 1 }, 'the path moved itself');
 		assert.deepEqual(serialize(mapPaths(parseFilter({ lines: { $size: 2 } }), rename('lines.qty', 'lines.amount'))), { lines: { $size: 2 } }, 'moved within lines');
+		assert.deepEqual(serialize(mapPaths(parseProjection({ meta: 1 }), rename('meta.a', 'meta.b'))), { meta: 1 }, 'moved within a shown path');
+	});
+
+	it('refuses data moved out of what the tree writes, shows or reads whole, and passes it beside a read of a field', () => {
+		const cases: [string, unknown][] = [
+			['a projection of meta', parseProjection({ meta: 1 })],
+			['a projection hiding meta', parseProjection({ meta: 0 })],
+			['an $unset of meta', parseUpdate({ $unset: { meta: '' } })],
+			['a $set of meta', parseUpdate({ $set: { meta: 5 } })],
+			['a $rename of meta', parseUpdate({ $rename: { meta: 'm2' } })],
+			['$meta read whole', parseFilter({ $expr: { $eq: ['$meta', null] } })]
+		];
+
+		for (const [name, tree] of cases) assert.throws(() => mapPaths(tree as ReturnType<typeof parseFilter>, rename('meta.a', 'other.a')), refusedWith('TransformRefused'), name);
+		for (const condition of [{ $exists: true }, { $size: 1 }, { $type: 'object' }]) {
+			assert.deepEqual(serialize(mapPaths(parseFilter({ meta: condition }), rename('meta.a', 'other.a'))), { meta: condition }, JSON.stringify(condition));
+		}
 		assert.throws(() => mapPaths(parseFilter({ 'a': 1, 'x.b': 1 }), rename('a', 'x.b')), refusedWith('PathConflict'), 'two clauses on one key');
 	});
 
@@ -202,7 +232,9 @@ describe('mapPaths', () => {
 	it('shows exactly the renamed counterparts of what a projection showed, _id included', () => {
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('', 'doc'))), { '_id': 0, 'doc._id': 1, 'doc.a': 1 });
 		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 1 }), rename('', 'doc'))), { '_id': 0, 'doc.a': 1 });
-		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 0 }), rename('', 'doc'))), { '_id': 0, 'doc.a': 0 });
+		for (const raw of [{ a: 0 }, { _id: 0 }, {}]) assert.throws(() => mapPaths(parseProjection(raw), rename('', 'doc')), refusedWith('TransformRefused'), `an exclusion ${JSON.stringify(raw)} below a row prefix`);
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id.x', '_id.y'))), { a: 1 }, 'a move inside the _id it shows');
+		assert.throws(() => mapPaths(parseProjection({ a: 1 }), rename('_id.x', 'y')), refusedWith('TransformRefused'), 'data leaving the _id it shows');
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id', 'legacyId'))), { _id: 0, legacyId: 1, a: 1 });
 		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 1 }), rename('_id', 'b'))), { _id: 0, a: 1 });
 		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 0 }), rename('_id', 'b'))), { _id: 0, b: 0, a: 0 });

@@ -195,12 +195,143 @@ class MyPipeline<T extends object> extends PipelineBuilder<T, MyTerminal> implem
 }
 ```
 
+## Clauses (2.0)
+
+Beside the types, 2.0 reads Mongo clauses at run time: a filter, an update (operators or a pipeline), a projection, an
+aggregation expression or a document is parsed into a typed tree, as mongod 8.0 reads it. Queries ask what a tree
+reads, writes or pins; transforms map its values and give back a tree that serialises exactly as given where
+untouched. The operator tables are MongoDB 8.0's documented ones, checked against mongod 8.0.17 (`MONGODB_VERSION`).
+
+### Parsing
+
+```ts
+import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from 'mongo-typed';
+
+const filter = parseFilter({ status: 'open', 'lines.qty': { $gt: 1 } });
+const update = parseUpdate({ $set: { 'lines.$[l].qty': 2 } }, { arrayFilters: [{ 'l.sku': 'a' }] });
+const pipeline = parseUpdate([{ $set: { total: { $sum: '$lines.qty' } } }]);
+const projection = parseProjection({ name: 1, lines: { $slice: 2 } });
+const expression = parseExpression({ $add: ['$total', 1] });
+const document = parseDocument({ _id: 'x', lines: [{ qty: 1 }] });
+
+serialize(filter); // { status: 'open', 'lines.qty': { $gt: 1 } }, exactly as given
+```
+
+Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a schema (see `modelClauses`), and
+`variables`, the names an expression may read beside the system ones (what a `$lookup`'s `let` binds). Some take more:
+
+- `parseFilter(raw, { outerDepth })` and `parseExpression(raw, { outerDepth })`: how many levels sit above the clause,
+  so the depth mongod refuses at is the one the parse refuses at. Alone, an expression counts itself below the one
+  field it computes.
+- `parseUpdate(raw, { arrayFilters, upsert })`: with `upsert`, the row the update may insert is held to a document's
+  depth.
+- `parseProjection(raw, { grammar: 'aggregation' })` reads a `$project` stage's projection; the default is a find's.
+
+A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,
+`constructor` and `prototype` keys and segments, `$`-prefixed segments and value keys outside a DBRef, positional
+segments outside an update, and unknown operators. `canonical(tree)` rebuilds a tree from its parts; `and()` and `or()`
+fold filters, refusing a fold mongod's planner would refuse.
+
+### Queries
+
+- `fieldConditions(filter)`, `conditionLeaves(filter)`, `comparisons(filter, match?, { expand })`, `filterReads(filter)`,
+  `opaqueNodes(filter)`: what a filter names, compares and reads, `$expr` and `$elemMatch` included.
+- `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
+  (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
+- `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
+  pipeline constants included. A whole-row stage writes an empty path.
+- `reads(expression)`: the paths an expression reads, and whether it may read others only when it runs.
+- `documentValues(document)` and `valuesAt(value, at, match)`: the values a document or a stored value holds, by path.
+- `pathMatcher(paths, { relation })`: matches paths field by field, positions and indexes left out, by `exact` (the
+  default), `within`, `covers` or `overlaps`.
+
+### Transforms
+
+`mapValues(tree, match, map, options?)` and `mapValuesAsync(...)` replace each value at a path `match` matches: a
+filter's operands (its `$expr` constants with `{ expr: true }`), an update's stored values and every constant a pipeline
+stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
+expression; a mapping that would change an operator's meaning (a value turned into a pattern) is refused. A transform
+matches by `exact` or `within` only, and visits a node a value shares once per place it sits.
+
+### Errors
+
+Every refusal is a `ClauseError` (`isClauseError(error)`), with a `code`, the `path` it sits at and a `detail`, in
+mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
+
+| Code | Refused |
+|---|---|
+| `DuplicateArrayFilter`, `MissingArrayFilter`, `UnusedArrayFilter` | array filters that repeat, are missing, or go unused |
+| `EmptySegment` | an empty path segment outside a filter |
+| `InvalidClause` | a clause mongod refuses whole (its planner, top-level-only operators, path length) |
+| `InvalidIdentifier` | an array filter or variable name mongod refuses |
+| `InvalidOperand` | an operand of the wrong shape, type, arity or range |
+| `MalformedIndex` | a zero-led position where a schema calls the segment an index |
+| `MatchedTwice` | an upsert seeding one path twice, or a path and one below it |
+| `MixedOperators` | an object mixing operators with fields |
+| `NestingDepth` | nesting past `MAX_DEPTH` |
+| `NotPlainData` | a value holding itself, or one that isn't plain data |
+| `OperatorSegment` | a `$`-prefixed segment or value key |
+| `PathConflict` | two update paths that conflict |
+| `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
+| `PositionalInFilter` | a positional segment outside an update |
+| `RenameTarget` | a `$rename` target mongod refuses |
+| `UndefinedVariable` | a variable no scope defines |
+| `UnknownOperator` | an operator MongoDB 8.0 doesn't document |
+| `UnsafeKey` | `__proto__`, `constructor` or `prototype` |
+
+`MAX_DEPTH` holds the depth each grammar may nest to, each object and list a level, as mongod 8.0.17 takes it: a filter
+or projection 200, an update document 198, an array filter 197, a document 180, an expression 200 (each operator two
+levels, its argument list counted).
+
+### `mongo-typed/zod`
+
+Needs `zod` (an optional peer).
+
+```ts
+import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/zod';
+
+const clauses = modelClauses(User); // every parser above, reading paths by the model
+clauses.parseFilter({ 'labels.2024': 'x' }); // a record key, not a position
+
+const where = filterCodec(User, { forbiddenPaths: ['password'], untrusted: true });
+where.parse({ createdAt: { $gte: '2026-10-01T00:00:00.000Z' } }); // the ISO string decoded to a Date
+```
+
+`filterCodec(model, options)` is a Zod codec for a filter on `model`: decoding parses it by the model, refusing what the
+parse refuses, and converts each value by its field's codec (an ISO string to a `Date` for a `z.date()` field); encoding
+goes back. Whatever goes wrong is an issue, never a throw. `forbiddenPaths` refuses a filter naming those paths, below
+them, through `$elemMatch` or inside a value compared whole, and refuses `$expr`, `$where` and `$jsonSchema`, which
+name fields where they can't be checked. `untrusted` refuses operators that run code, and anything but plain data.
+
+`pathSpace(model)` lists the paths a model declares, for the arbitraries below.
+
+### `mongo-typed/testing`
+
+Needs `fast-check` (an optional peer).
+
+- `arbFilter`, `arbUpdate`, `arbProjection`, `arbExpression`, `arbDocument`, `arbPath` and `arbValue`: fast-check
+  arbitraries of valid clauses in every form mongod takes, drawn from a model's `pathSpace` and your `values` when
+  given; `arbInvalid()` draws clauses a parse must refuse, with their codes.
+- `differential(oldFn, newFn, arbitrary, options)` and `differentialAsync(...)`: run two implementations on the same
+  inputs and report each difference not allowed by name.
+- `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Breaking changes from 1.x
+
+- `objFilter` (`mongo-typed/zod`) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
+  `$expr` is refused, as before; a filter mixing operators with fields, an unknown operator, an unsafe or `$`-prefixed
+  segment, or a top-level `__proto__` is now refused, as are the operands mongod 8.0 refuses.
+- `filterPaths` and `mapFilterValues` are removed: use `parseFilter` with `fieldConditions` and `mapValues`.
+- `Expr` loses `$sampleRate` and `$accumulator`, which MongoDB doesn't take as expressions; `CustomExpr` holds
+  `$function` only.
+
 ## Status
 
 - Filter types — stable
 - Update types — stable
 - Aggregation pipeline — stable
 - Find / FindById builders — stable
+- Clause parsing, queries and transforms, `mongo-typed/zod`, `mongo-typed/testing` — new in 2.0
 - Actively maintained
 
 ## Contributing

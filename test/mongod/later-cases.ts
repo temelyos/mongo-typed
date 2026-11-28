@@ -9,6 +9,24 @@ import { ordered } from './cases.js';
 const point = { $geometry: { coordinates: [1, 2], type: 'Point' } };
 const refWithField = () => ordered(['$ref', 'c'], ['$id', 1], ['x', 1]);
 const refWithDb = () => ordered(['$ref', 'c'], ['$id', 1], ['$db', 'd']);
+/** `{ $and: [{ $and: [... { a: 1 }] }] }`, `depth` filters deep. */
+function nestedAnd(depth: number): object {
+	let filter: object = { a: 1 };
+
+	for (let level = 1; level < depth; level++) filter = { $and: [filter] };
+
+	return filter;
+}
+
+/** `{ a: { a: ... 1 } }`, `depth` objects deep. */
+function nestedObject(depth: number): object {
+	let object: object = { a: 1 };
+
+	for (let level = 1; level < depth; level++) object = { a: object };
+
+	return object;
+}
+
 /** A dotted path of `count` segments. */
 const segments = (count: number) => Array.from({ length: count }, () => 'a').join('.');
 
@@ -138,6 +156,15 @@ export function laterProbes(bson: any): ProbeCase[] {
 		['$in of Decimal128 0.5, 0.5 and Decimal128 0.50', { n: { $in: [Decimal128.fromString('0.5'), 0.5, Decimal128.fromString('0.50')] } }],
 		['an empty segment', { 'a..b': 1 }]
 	];
+
+	for (const depth of [100, 101]) filters.push([`$and nesting ${depth}`, nestedAnd(depth)]);
+	for (const depth of [179, 180, 181, 182]) documents.push([`depth ${depth}`, nestedObject(depth)]);
+	for (const depth of [179, 180, 181, 190, 195, 196, 197, 198]) {
+		updates.push([`$set depth ${depth}`, { $set: { a: nestedObject(depth) } }]);
+		updates.push([`$push depth ${depth}`, { $push: { a: nestedObject(depth) } }]);
+	}
+	for (const depth of [195, 196, 197, 198]) updates.push([`array filter depth ${depth}`, { $set: { 'a.$[e]': 1 } }, [{ e: nestedObject(depth) }]]);
+	for (const depth of [180, 181]) seeds.push([`depth ${depth}`, { a: nestedObject(depth) }]);
 
 	return [
 		...filters.map(([name, raw]) => ({ grammar: 'filter' as const, name, raw })),

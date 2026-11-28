@@ -12,6 +12,7 @@ import { walkClauses } from '../clauses/filter/queries.js';
 import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/index.js';
 import { isPlainObject } from '../clauses/shared/objects.js';
 import { isDbRef } from '../clauses/shared/values.js';
+import { assertDepth } from '../clauses/shared/walk.js';
 import { modelClauses } from './clauses.js';
 import { children, fieldsAt, unwrap } from './schema-paths.js';
 
@@ -207,6 +208,9 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 
 	return z.codec(shape, shape, {
 		decode: (filter, payload) => guarded(filter, payload, () => {
+			// Bounded first, so the plain-data walk below goes no deeper than a filter may.
+			assertDepth(filter);
+
 			if (options.untrusted && !isPlainData(filter)) {
 				payload.issues.push({ code: 'custom', input: filter, message: 'Filter contains a forbidden operator or value.' });
 				return filter;

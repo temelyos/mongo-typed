@@ -62,7 +62,7 @@ export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
 export type { BsonEquals } from './same-value.js';
-export { MAX_DEPTH } from './shared/walk.js';
+export { MaxDepth } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
@@ -146,7 +146,7 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
 
 /** `raw` read as an aggregation expression. */
 export function parseExpression(raw: unknown, options: ParseOptions = {}): ExpressionNode {
-	assertDepth(raw);
+	assertDepth(raw, '', 'expression');
 
 	return parseExpressionNode(raw, { at: '', resolve: options.resolve });
 }
@@ -164,15 +164,15 @@ export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema
 
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ParseOptions & { grammar?: 'aggregation' | 'find' } = {}): ProjectionTree {
-	assertDepth(raw);
+	assertDepth(raw, '', 'projection');
 
 	return parseProjectionTree(raw, options);
 }
 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: ParseOptions & { arrayFilters?: readonly unknown[] } = {}): UpdateTree<TSchema> {
-	assertDepth(raw);
-	assertDepth(options.arrayFilters, 'arrayFilters');
+	assertDepth(raw, '', 'update');
+	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
 	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);

@@ -4,6 +4,7 @@ import { ClauseError } from '../errors.js';
 import { FieldPath } from '../path.js';
 import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
 import { isPlainObject } from '../shared/objects.js';
+import { MaxDepth } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
 
 /**
@@ -192,6 +193,11 @@ function mongoSeeds(filter: FilterTree, equals?: BsonEquals): EqualityPin[] {
 		throw new ClauseError('MatchedTwice', below, `cannot infer query fields to set, both paths '${below}' and '${above}' are matched`);
 	}
 
+	for (const { path, value } of seeds) {
+		// The row holds the path's objects, then the value's.
+		if (path.segments.length + valueDepth(value) > MaxDepth.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MaxDepth.document}`);
+	}
+
 	return seeds;
 }
 
@@ -244,4 +250,11 @@ function scalarEquality(condition: ConditionNode): undefined | { value: unknown 
 	const [only, ...others] = condition.ops;
 
 	return only?.op === '$eq' && others.length === 0 && only.value !== undefined && isScalar(only.value) ? { value: only.value } : undefined;
+}
+
+/** How many objects and lists deep `value` nests: 0 for a value that is neither. */
+function valueDepth(value: unknown): number {
+	if (Array.isArray(value)) return 1 + Math.max(0, ...value.map(valueDepth));
+
+	return isPlainObject(value) ? 1 + Math.max(0, ...Object.values(value).map(valueDepth)) : 0;
 }

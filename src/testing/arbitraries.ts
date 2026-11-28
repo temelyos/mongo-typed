@@ -214,7 +214,7 @@ export function arbInvalid(): fc.Arbitrary<InvalidClause> {
 		{ code: 'InvalidIdentifier', grammar: 'expression', raw: { $let: { in: 1, vars: { Foo: 1 } } } },
 		{ code: 'InvalidOperand', grammar: 'update', raw: { $bit: { a: { and: 1.5 } } } },
 		{ code: 'InvalidClause', grammar: 'projection', raw: { 'a.$': 1, 'b.$': 1 } },
-		{ code: 'NestingDepth', grammar: 'document', raw: nest(101) }
+		{ code: 'NestingDepth', grammar: 'document', raw: nest(181) }
 	);
 	const conflict = fc.tuple(field, field).map(([at, below]): InvalidClause => ({ code: 'PathConflict', grammar: 'update', raw: { $set: { [at]: 1 }, $setOnInsert: { [`${at}.${below}`]: 2 } } }));
 	const unknownUpdate = fc.constantFrom('$assign', '$append').map((op): InvalidClause => ({ code: 'UnknownOperator', grammar: 'update', raw: { [op]: { a: 1 } } }));

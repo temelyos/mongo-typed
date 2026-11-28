@@ -9,13 +9,13 @@ import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
  * `raw` read as a document to insert. Refuses anything but a plain object at its root, an `_id` that is a list or a
- * regex, a `__proto__`, `constructor` or `prototype` key, a `$`-prefixed key outside a DBRef, and nesting past 100
+ * regex, a `__proto__`, `constructor` or `prototype` key, a `$`-prefixed key outside a DBRef, and nesting past 180
  * levels. Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
  */
 export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentResolver } = {}): DocumentTree {
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonText(raw)}`);
 
-	assertDepth(raw);
+	assertDepth(raw, '', 'document');
 
 	const id = raw['_id'];
 

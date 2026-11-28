@@ -36,16 +36,11 @@ const { cases, version } = decodeFixture(readFileSync(new URL('recorded.json', i
 const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boolean>> = {
 	// $fill is refused in an update though mongod takes it: no update documents it.
 	'$fill kept out of updates': ({ input }, next) => JSON.stringify(input).includes('$fill') && 'code' in next && next.code === 'PipelineStage',
-	// mongod writes an expression's operator back as an object holding a list, two levels each, so 100 nested operators
-	// pass its 200-level limit; the cap counts each once.
-	'an expression nested 100 operators deep': ({ grammar, outcome }, next) => grammar === 'expression' && 'error' in outcome && /exceeds the limit of 200 levels/.test(outcome.error) && 'ok' in next,
 	// Q1 and Q2: refused at parse though mongod takes them.
 	'decided refusals (Q1–Q2)': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
 	'needs a context the clause has no part in': ({ input, outcome }, next) => 'error' in outcome && 'ok' in next
-		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input,
-	// Every grammar stops at 100 levels, the limit MongoDB documents; mongod itself goes to 180 or 200.
-	'past the nesting cap of 100 levels': ({ outcome }, next) => 'ok' in outcome && 'code' in next && next.code === 'NestingDepth'
+		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
 };
 
 function answer(probe: Probe): Answer {

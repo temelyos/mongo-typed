@@ -400,6 +400,16 @@ describe('filterCodec() with forbiddenPaths', () => {
 		assert.equal(schema.safeParse({ 'data.a.b.c.d': 1, 'data.x': { $gt: 1 } }).success, true);
 	});
 
+	it('refuses 5000 levels of $and as too deep, an issue, trusted or not', () => {
+		let filter: object = { name: 'x' };
+
+		for (let level = 0; level < 5000; level++) filter = { $and: [filter] };
+
+		for (const schema of [filterCodec(z.object({ name: z.string() })), filterCodec(z.object({ name: z.string() }), { untrusted: true })]) {
+			assert.deepEqual(schema.safeParse(filter).error?.issues.map(issue => issue.message), ['The clause nests more than 200 levels deep']);
+		}
+	});
+
 	it('reads a 10-segment path on z.json() and on a lazy union of itself in milliseconds', () => {
 		const node: z.ZodType = z.lazy(() => z.union([z.array(node), z.array(z.array(node)), z.record(z.string(), node), z.object({ left: node, right: node }), z.string()]));
 		const path = 'meta.k0.k1.k2.k3.k4.k5.k6.k7.k8';

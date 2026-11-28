@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { and, canonical, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
+import { and, canonical, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
+import { assertDepth } from './shared/walk.js';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value);
 
@@ -164,15 +165,40 @@ describe('canonical()', () => {
 });
 
 describe('the nesting cap', () => {
-	it('refuses a clause nested more than 100 levels deep, in every grammar', () => {
-		let deep: object = { a: 1 };
+	it('refuses a clause at the first depth mongod refuses, by grammar', () => {
+		const objects = (depth: number) => {
+			let deep: object = { a: 1 };
 
-		for (let level = 1; level < 101; level++) deep = { a: deep };
+			for (let level = 1; level < depth; level++) deep = { a: deep };
+			return deep;
+		};
+		const operators = (count: number) => {
+			let deep: unknown = '$f';
 
-		assert.throws(() => parseDocument(deep), { code: 'NestingDepth' });
-		assert.throws(() => parseFilter({ a: deep }), { code: 'NestingDepth' });
-		assert.throws(() => parseUpdate({ $set: { a: deep } }), { code: 'NestingDepth' });
-		assert.throws(() => parseExpression({ $literal: deep }), { code: 'NestingDepth' });
+			for (let level = 0; level < count; level++) deep = { $abs: deep };
+			return deep;
+		};
+
+		for (const [parse, taken] of [
+			[(depth: number) => parseDocument(objects(depth)), 180],
+			[(depth: number) => parseFilter(objects(depth)), 200],
+			[(depth: number) => parseProjection(objects(depth)), 200],
+			[(depth: number) => parseUpdate({ $set: { a: objects(depth - 2) } }), 198],
+			[(depth: number) => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ e: objects(depth - 1) }] }), 197],
+			[(count: number) => parseExpression(operators(count)), 99],
+			[(depth: number) => equalityPins(parseFilter({ a: objects(depth - 1) }), 'mongoSeed'), 180]
+		] as const) {
+			assert.doesNotThrow(() => parse(taken), String(taken));
+			assert.throws(() => parse(taken + 1), { code: 'NestingDepth' }, String(taken + 1));
+		}
+	});
+
+	it('walks a node shared many times over once', () => {
+		let shared: object = { a: 1 };
+
+		for (let level = 0; level < 60; level++) shared = { l: shared, r: shared };
+
+		assert.doesNotThrow(() => assertDepth({ shared }, '', 'document'));
 	});
 
 	it('checks wide updates in one pass', () => {

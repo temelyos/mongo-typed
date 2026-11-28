@@ -65,6 +65,10 @@ export function assertStageFieldPath(stage: string, path: string): void {
  * reads any operator object as an expression. Refuses a path collision, an empty sub-projection, exclusion beside
  * inclusion (`_id` aside), an expression in an exclusion, and an unknown operator.
  */
+function isMetaExpression(value: unknown): boolean {
+	return isPlainObject(value) && Object.keys(value).length === 1 && Object.hasOwn(value, '$meta');
+}
+
 function isOperatorExpression(value: unknown): boolean {
 	return isPlainObject(value) && Object.keys(value)[0]?.startsWith('$') === true;
 }
@@ -106,7 +110,8 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 
 	if (!isStage) assertPositional(leaves);
 
-	const deciding = leaves.filter(({ path, role }) => role !== 'neutral' && (path.raw !== '_id' || role === 'computed'));
+	// A stage's `$meta` is an expression, but sits beside an exclusion as a find's does, deciding nothing.
+	const deciding = leaves.filter(({ given, path, role }) => role !== 'neutral' && !(role === 'computed' && isMetaExpression(given)) && (path.raw !== '_id' || role === 'computed'));
 	const first = deciding[0] ?? leaves.find(leaf => leaf.role !== 'neutral');
 	const mode = first === undefined ? (isStage ? 'inclusion' : 'exclusion') : first.role === 'excluded' ? 'exclusion' : 'inclusion';
 

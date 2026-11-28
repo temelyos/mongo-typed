@@ -203,7 +203,10 @@ function roundEight(): ProbeCase[] {
 		{ grammar: 'filter', name: '$eq before $near', raw: { pt: { $eq: 1, $near: [1, 2] } } },
 		{ grammar: 'filter', name: '$geoIntersects $box of a string point', raw: { loc: { $geoIntersects: { $box: [[0, 0], ['S', 1]] } } } },
 		{ grammar: 'filter', name: '$geoIntersects $box', raw: { loc: { $geoIntersects: { $box: [[0, 0], [1, 1]] } } } },
-		{ grammar: 'filter', name: '$geoWithin of two shapes', raw: { pt: { $geoWithin: { $box: [[0, 0], [1, 1]], $center: [[0, 0], 1] } } } }
+		{ grammar: 'filter', name: '$geoWithin of two shapes', raw: { pt: { $geoWithin: { $box: [[0, 0], [1, 1]], $center: [[0, 0], 1] } } } },
+		{ grammar: 'update', name: 'pipeline $project exclusion beside $meta', raw: [{ $project: { a: 0, b: { $meta: 'textScore' } } }] },
+		{ grammar: 'update', name: 'pipeline $project $meta before an exclusion', raw: [{ $project: ordered(['b', { $meta: 'textScore' }], ['a', 0]) }] },
+		{ grammar: 'update', name: 'pipeline $project $meta alone', raw: [{ $project: { b: { $meta: 'textScore' } } }] }
 	];
 }
 

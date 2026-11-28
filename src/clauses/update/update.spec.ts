@@ -110,3 +110,15 @@ describe('mapValues() on an update', () => {
 		assert.equal(mapValues(tree, pathMatcher(['other']), () => 'x'), tree);
 	});
 });
+
+describe('$meta beside an exclusion in a $project stage', () => {
+	it('is taken, as mongod takes it, and writes the field it computes', () => {
+		// The second in its own key order, $meta first.
+		for (const project of [{ a: 0, b: { $meta: 'textScore' } }, Object.fromEntries([['b', { $meta: 'textScore' }], ['a', 0]])]) {
+			const update = parseUpdate([{ $project: project }]);
+
+			assert.deepEqual(writes(update).map(({ kind, path }) => `${kind} ${path.raw}`).sort(), ['removes a', 'stores b']);
+		}
+		assert.throws(() => parseUpdate([{ $project: { a: 0, b: { $literal: 1 } } }]), { message: /Cannot use expression other than \$meta in exclusion projection/ });
+	});
+});

@@ -417,6 +417,8 @@ describe('update entries', () => {
 		assert.deepEqual(serialize(withoutOperator(parseUpdate([{ $set: { a: 1 } }, { $unset: 'b' }]), '$unset')!), [{ $set: { a: 1 } }]);
 		assert.deepEqual(serialize(withoutOperator(parseFilter({ $comment: 'x', $or: [{ $where: 'true' }, { a: 1 }] }), ['$comment', '$text'])), { $or: [{ $where: 'true' }, { a: 1 }] });
 		assert.deepEqual(serialize(withoutOperator(parseFilter({ $and: [{ $where: 'true' }], a: 1 }), '$where')), { a: 1 });
+		// The driver sends an undefined value as null (`ignoreUndefined` off): `$expr: undefined` is a clause.
+		assert.deepEqual(serialize(withoutOperator(parseFilter({ $expr: undefined, a: 1 }), '$expr')), { a: 1 });
 	});
 
 	it('withoutOperator refuses an $or arm it empties: the filter would widen to every row', () => {

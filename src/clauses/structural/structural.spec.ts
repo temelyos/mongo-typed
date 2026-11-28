@@ -58,6 +58,11 @@ function assertKeptExact(output: FilterTree, input: FilterTree, raw: Record<stri
 	}
 }
 
+/** Whether `filter` holds a clause of `op`, `$expr` or another top-level operator, at its top or in a logical arm. */
+function holdsOperator(filter: FilterTree, op: string): boolean {
+	return filter.clauses.some(clause => (clause.kind === 'expr' ? op === '$expr' : clause.kind === 'operator' ? clause.op === op : clause.kind === 'logical' && clause.arms.some(arm => holdsOperator(arm, op))));
+}
+
 function isPicked(text: string, seed: number): boolean {
 	let hash = seed;
 
@@ -149,9 +154,10 @@ describe('structural transforms of a filter', () => {
 			const without = accepted(() => withoutOperator(tree, op));
 
 			if (!without) return;
-			if (!JSON.stringify(serialize(tree)).includes(`"${op}"`)) assert.equal(without, tree);
+			// Read from the tree: a JSON text drops an undefined value, which the driver sends as null.
+			if (!holdsOperator(tree, op)) assert.equal(without, tree);
 			assertClosed(without, tree, raw);
-			assert.ok(!JSON.stringify(serialize(without)).includes(`"${op}":`) || op === '$expr', `no ${op} is left`);
+			assert.ok(!holdsOperator(without, op), `no ${op} is left`);
 		}), { numRuns: NUM_RUNS });
 	});
 });

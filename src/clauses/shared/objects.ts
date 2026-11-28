@@ -40,10 +40,32 @@ export function isPathUnder(parent: string, path: string): boolean {
 	return parent === '' ? path !== '' : path.startsWith(`${parent}.`);
 }
 
+/**
+ * Whether `value` is plain data, as a request carries it: scalars, `Date`s and `RegExp`s, and lists and objects of
+ * plain or no prototype of them, none reached twice, no function, and no key of `refusedKeys`.
+ */
+export function isPlainData(value: unknown, refusedKeys: ReadonlySet<string> = new Set(), seen = new Set<object>()): boolean {
+	if (typeof value === 'function') return false;
+	if (value === null || typeof value !== 'object' || value instanceof Date || value instanceof RegExp) return true;
+	if (seen.has(value)) return false;
+	seen.add(value);
+
+	const keys = Object.keys(value);
+
+	if (Array.isArray(value) ? keys.length !== value.length : !isPlainPrototype(Object.getPrototypeOf(value))) return false;
+
+	return keys.every(key => !refusedKeys.has(key) && isPlainData((value as Record<string, unknown>)[key], refusedKeys, seen));
+}
+
 export function isPlainObject(value: unknown): value is Plain {
 	if (value === null || typeof value !== 'object') return false;
 	const prototype: unknown = Object.getPrototypeOf(value);
 
+	return prototype === Object.prototype || prototype === null;
+}
+
+/** Whether `prototype` is a plain object's: `Object.prototype`, or none. */
+export function isPlainPrototype(prototype: unknown): boolean {
 	return prototype === Object.prototype || prototype === null;
 }
 

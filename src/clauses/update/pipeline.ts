@@ -2,7 +2,7 @@ import type { ExpressionNode } from '../expression/nodes.js';
 import type { PipelineUpdateTree, StageField, StageNode } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
-import { parseExpression } from '../expression/parse.js';
+import { parseExpression, variablesInScope } from '../expression/parse.js';
 import { isStage, isUpdateStage, STAGES, StageSpec } from '../operators/stage.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { assertNoCollision, assertStageFieldPath, parseProjectionTree } from '../projection/parse.js';
@@ -48,14 +48,14 @@ function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>,
  * `raw` read as an update pipeline, stage by stage, as mongod 8.0 reads one, in its words: a stage of one field naming
  * a stage an update takes, each refused as mongod refuses it. An empty pipeline changes nothing, which mongod takes.
  */
-export function parsePipelineUpdate(raw: readonly unknown[], options: { arrayFilters?: readonly unknown[], resolve?: SegmentResolver }): PipelineUpdateTree {
+export function parsePipelineUpdate(raw: readonly unknown[], options: { arrayFilters?: readonly unknown[], resolve?: SegmentResolver, variables?: readonly string[] }): PipelineUpdateTree {
 	if (options.arrayFilters && options.arrayFilters.length > 0) throw new ClauseError('PipelineStage', '', 'arrayFilters may not be specified for pipeline-style updates');
 	if (!raw.every(isPlainObject)) throw new ClauseError('PipelineStage', '', 'Each element of the \'pipeline\' array must be an object');
 
-	return { form: 'pipeline', kind: 'update', raw, stages: raw.map((stage, index) => parseStage(stage as Record<string, unknown>, index, options.resolve)) };
+	return { form: 'pipeline', kind: 'update', raw, stages: raw.map((stage, index) => parseStage(stage as Record<string, unknown>, index, options.resolve, variablesInScope(options.variables))) };
 }
 
-function parseStage(stage: Record<string, unknown>, index: number, resolve?: SegmentResolver): StageNode {
+function parseStage(stage: Record<string, unknown>, index: number, resolve?: SegmentResolver, variables?: ReadonlySet<string>): StageNode {
 	const [name, ...others] = Object.keys(stage);
 	const at = String(index);
 
@@ -72,7 +72,7 @@ function parseStage(stage: Record<string, unknown>, index: number, resolve?: Seg
 	const spec = stage[name];
 	const stageExpression = (value: unknown, prefix: string): ExpressionNode => {
 		try {
-			return parseExpression(value, { at, resolve });
+			return parseExpression(value, { at, resolve, variables });
 		} catch (error) {
 			if (isClauseError(error) && (error.code === 'UnknownOperator' || error.code === 'UndefinedVariable')) throw new ClauseError(error.code, error.path, `${prefix}${error.detail}`);
 			throw error;

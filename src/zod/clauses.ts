@@ -3,9 +3,10 @@ import type { z } from 'zod';
 import type { DocumentTree } from '../clauses/document/nodes.js';
 import type { ExpressionNode } from '../clauses/expression/nodes.js';
 import type { FilterTree } from '../clauses/filter/nodes.js';
+import type { ParseOptions } from '../clauses/index.js';
+import type { PathSpace, PathSpaceEntry } from '../clauses/path-space.js';
 import type { ProjectionTree } from '../clauses/projection/nodes.js';
 import type { UpdateTree } from '../clauses/update/nodes.js';
-import type { PathSpace, PathSpaceEntry } from '../testing/path-space.js';
 
 import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
 import { PathMatcher, pathMatcher, PathMatcherOptions } from '../clauses/matcher.js';
@@ -17,10 +18,10 @@ export interface ModelClauses<TModel extends z.ZodType<object>> {
 	/** The field a path names, record keys kept, positions and indexes left out: the one normaliser of a path. */
 	fieldOf(path: FieldPath | string): string,
 	parseDocument(raw: unknown): DocumentTree<z.output<TModel>>,
-	parseExpression(raw: unknown): ExpressionNode,
-	parseFilter(raw: unknown): FilterTree<z.output<TModel>>,
-	parseProjection(raw: unknown, options?: { grammar?: 'aggregation' | 'find' }): ProjectionTree,
-	parseUpdate(raw: unknown, options?: { arrayFilters?: readonly unknown[] }): UpdateTree<z.output<TModel>>,
+	parseExpression(raw: unknown, options?: Pick<ParseOptions, 'variables'>): ExpressionNode,
+	parseFilter(raw: unknown, options?: Pick<ParseOptions, 'variables'>): FilterTree<z.output<TModel>>,
+	parseProjection(raw: unknown, options?: Pick<ParseOptions, 'variables'> & { grammar?: 'aggregation' | 'find' }): ProjectionTree,
+	parseUpdate(raw: unknown, options?: Pick<ParseOptions, 'variables'> & { arrayFilters?: readonly unknown[] }): UpdateTree<z.output<TModel>>,
 	/** A matcher for `paths`, each string read by the model, so a record key in digits stays a key. */
 	pathMatcher(paths: readonly (FieldPath | string)[], options?: PathMatcherOptions): PathMatcher
 }
@@ -41,8 +42,8 @@ export function modelClauses<TModel extends z.ZodType<object>>(model: TModel): M
 	const clauses: ModelClauses<TModel> = {
 		fieldOf: path => read(path).field,
 		parseDocument: raw => parseDocument(raw, { resolve }),
-		parseExpression: raw => parseExpression(raw, { resolve }),
-		parseFilter: raw => parseFilter(raw, { resolve }),
+		parseExpression: (raw, options) => parseExpression(raw, { ...options, resolve }),
+		parseFilter: (raw, options) => parseFilter(raw, { ...options, resolve }),
 		parseProjection: (raw, options) => parseProjection(raw, { ...options, resolve }),
 		parseUpdate: (raw, options) => parseUpdate(raw, { ...options, resolve }),
 		pathMatcher: (paths, options) => pathMatcher(paths.map(read), options)

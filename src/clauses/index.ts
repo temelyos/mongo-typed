@@ -13,7 +13,7 @@ import { parseDocumentTree } from './document/parse.js';
 import { serializeDocument } from './document/serialize.js';
 import { mapDocumentTree } from './document/transforms.js';
 import { ClauseError } from './errors.js';
-import { parseExpression as parseExpressionNode } from './expression/parse.js';
+import { parseExpression as parseExpressionNode, variablesInScope } from './expression/parse.js';
 import { serializeExpression } from './expression/serialize.js';
 import { andFilters, orFilters } from './filter/combine.js';
 import { parseFilterTree } from './filter/parse.js';
@@ -58,6 +58,7 @@ export type { StageName, StageSpec, UpdateStageName } from './operators/stage.js
 export { PUSH_MODIFIERS, UPDATE_OPERATORS } from './operators/update.js';
 export type { UpdateOperatorName, UpdateOperatorSpec } from './operators/update.js';
 export { MONGODB_VERSION } from './operators/version.js';
+export type * from './path-space.js';
 export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
@@ -76,7 +77,9 @@ export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | Filte
 
 /** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/zod` passes), or without one. */
 export interface ParseOptions {
-	resolve?: SegmentResolver
+	resolve?: SegmentResolver,
+	/** Variables an expression may read beside the system ones: what a `$lookup`'s `let` binds for its pipeline. */
+	variables?: readonly string[]
 }
 
 /** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
@@ -148,14 +151,14 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
 export function parseExpression(raw: unknown, options: ParseOptions = {}): ExpressionNode {
 	assertDepth(raw, '', 'expression');
 
-	return parseExpressionNode(raw, { at: '', resolve: options.resolve });
+	return parseExpressionNode(raw, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) });
 }
 
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: ParseOptions = {}): FilterTree<TSchema> {
 	assertDepth(raw);
 
-	const tree = parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve }) as FilterTree<TSchema>;
+	const tree = parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 
 	assertQueryPlan(tree);
 

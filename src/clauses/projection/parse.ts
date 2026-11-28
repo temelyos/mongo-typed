@@ -1,7 +1,7 @@
 import type { ProjectionEntry, ProjectionTree } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
-import { parseExpression } from '../expression/parse.js';
+import { parseExpression, variablesInScope } from '../expression/parse.js';
 import { parseElementMatch } from '../filter/parse.js';
 import { META_KEYWORDS, MetaKeyword } from '../operators/projection.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
@@ -65,7 +65,7 @@ export function assertStageFieldPath(stage: string, path: string): void {
  * reads any operator object as an expression. Refuses a path collision, an empty sub-projection, exclusion beside
  * inclusion (`_id` aside), an expression in an exclusion, and an unknown operator.
  */
-export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver } = {}): ProjectionTree {
+export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver, variables?: readonly string[] } = {}): ProjectionTree {
 	const grammar = options.grammar ?? 'find';
 	const isStage = grammar === 'aggregation';
 	const prefix = isStage ? 'Invalid $project :: caused by :: ' : '';
@@ -116,7 +116,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 		if (leaf.role !== 'computed') continue;
 
 		try {
-			leaf.entry = { expression: parseExpression(leaf.given, { at: leaf.path.raw, resolve: options.resolve }), key: leaf.key, kind: 'expression', path: leaf.path };
+			leaf.entry = { expression: parseExpression(leaf.given, { at: leaf.path.raw, resolve: options.resolve, variables: variablesInScope(options.variables) }), key: leaf.key, kind: 'expression', path: leaf.path };
 		} catch (error) {
 			if (isStage && isClauseError(error) && error.code === 'UnknownOperator') {
 				throw new ClauseError('UnknownOperator', error.path, `${prefix}Unknown expression ${error.detail.replace(/^Unrecognized expression '(.*)'$/, '$1')}`);

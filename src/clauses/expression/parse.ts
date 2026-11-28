@@ -18,6 +18,11 @@ export interface ExpressionScope {
 	variables?: ReadonlySet<string>
 }
 
+/** The variables in scope: the system ones, and `bound` by what the expression sits in (a `$lookup`'s `let`). */
+export function variablesInScope(bound?: readonly string[]): ReadonlySet<string> | undefined {
+	return bound && bound.length > 0 ? new Set([...SystemVariables, ...bound]) : undefined;
+}
+
 /** The system variables an expression may read outside a `$search` or `$redact` stage. */
 export const SystemVariables: ReadonlySet<string> = new Set(['CLUSTER_TIME', 'CURRENT', 'NOW', 'REMOVE', 'ROOT', 'USER_ROLES']);
 

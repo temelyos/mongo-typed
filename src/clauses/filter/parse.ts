@@ -18,7 +18,9 @@ export interface FilterScope {
 	prefix: readonly string[],
 	/** Under a `$pull`: `top` for its own condition, which takes `$sampleRate`; `below` inside an `$elemMatch` of it. */
 	pull?: 'below' | 'top',
-	resolve?: SegmentResolver
+	resolve?: SegmentResolver,
+	/** The variables an `$expr` may read. */
+	variables?: ReadonlySet<string>
 }
 
 const logical = new Set(['$and', '$nor', '$or']);
@@ -99,7 +101,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 		}
 		assertInScope(key, at, scope);
 		if (scope.grammar === 'arrayFilter' && key === '$expr') throw new ClauseError('InvalidClause', at, 'Error parsing array filter :: caused by :: $expr is not allowed in this context');
-		if (key === '$expr') return { expression: parseExpression(value, { at, resolve: scope.resolve }), kind: 'expr' };
+		if (key === '$expr') return { expression: parseExpression(value, { at, resolve: scope.resolve, variables: scope.variables }), kind: 'expr' };
 
 		assertTopOperand(spec.operand, key, value, at);
 

@@ -1,6 +1,7 @@
 import type { ArrayFilterNode, OperatorUpdateTree, UpdateClause, UpdateEntry } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
+import { variablesInScope } from '../expression/parse.js';
 import { parseElementMatch, parseFilterTree } from '../filter/parse.js';
 import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
 import { IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
@@ -11,7 +12,8 @@ import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '.
 
 export interface UpdateParseOptions {
 	arrayFilters?: readonly unknown[],
-	resolve?: SegmentResolver
+	resolve?: SegmentResolver,
+	variables?: readonly string[]
 }
 
 const logical = new Set(['$and', '$nor', '$or']);
@@ -232,7 +234,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			return { op, path, value };
 		}
 		case '$pull': {
-			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve };
+			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve, variables: variablesInScope(options.variables) };
 
 			if (isPlainObject(value) && !isDbRef(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
 

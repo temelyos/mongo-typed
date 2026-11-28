@@ -2,7 +2,7 @@ import fc from 'fast-check';
 
 import type { ClauseErrorCode } from '../clauses/errors.js';
 import type { ArgKind, ExprOperatorSpec } from '../clauses/operators/expression.js';
-import type { PathSpace } from './path-space.js';
+import type { PathSpace } from '../clauses/path-space.js';
 
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses/operators/expression.js';
 import { META_KEYWORDS } from '../clauses/operators/projection.js';

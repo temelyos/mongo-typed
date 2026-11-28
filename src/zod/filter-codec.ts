@@ -10,7 +10,7 @@ import { RootContext } from '../clauses/context.js';
 import { isClauseError } from '../clauses/errors.js';
 import { walkClauses } from '../clauses/filter/queries.js';
 import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/index.js';
-import { isPlainObject } from '../clauses/shared/objects.js';
+import { isPlainData, isPlainObject, isPlainPrototype } from '../clauses/shared/objects.js';
 import { isDbRef } from '../clauses/shared/values.js';
 import { assertDepth } from '../clauses/shared/walk.js';
 import { modelClauses } from './clauses.js';
@@ -211,7 +211,7 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 			// Bounded first, so the plain-data walk below goes no deeper than a filter may.
 			assertDepth(filter);
 
-			if (options.untrusted && !isPlainData(filter)) {
+			if (options.untrusted && !isPlainData(filter, codeOperators)) {
 				payload.issues.push({ code: 'custom', input: filter, message: 'Filter contains a forbidden operator or value.' });
 				return filter;
 			}
@@ -229,25 +229,6 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 		}),
 		encode: (filter, payload) => guarded(filter, payload, () => convertFilter(model, clauses.parseFilter(filter), payload.issues, 'encode') as Record<string, unknown>)
 	}) as unknown as FilterCodecSchema<TModel>;
-}
-
-function isPlainData(value: unknown, seen = new Set<object>()): boolean {
-	if (typeof value === 'function') return false;
-	if (value === null || typeof value !== 'object' || value instanceof Date || value instanceof RegExp) return true;
-	if (seen.has(value)) return false;
-	seen.add(value);
-
-	const keys = Object.keys(value);
-	if (Array.isArray(value) ? keys.length !== value.length : !isPlainPrototype(Object.getPrototypeOf(value))) return false;
-
-	for (const key of keys) {
-		if (codeOperators.has(key) || !isPlainData((value as Record<string, unknown>)[key], seen)) return false;
-	}
-	return true;
-}
-
-function isPlainPrototype(prototype: unknown): boolean {
-	return prototype === Object.prototype || prototype === null;
 }
 
 /**

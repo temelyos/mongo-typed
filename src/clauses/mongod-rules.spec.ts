@@ -229,3 +229,16 @@ describe('mapped filter values keep their meaning', () => {
 		assert.deepEqual(serialize(mapValues(parseFilter({ a: { $in: [/x/] } }), pathMatcher(['a']), () => /y/)), { a: { $in: [/y/] } });
 	});
 });
+
+describe('bound variables', () => {
+	it('reads the variables a $lookup let binds, in an $expr and every expression', () => {
+		const options = { variables: ['orderId', 'qty'] };
+
+		assert.throws(() => parseFilter({ $expr: { $eq: ['$order', '$$orderId'] } }), { code: 'UndefinedVariable' });
+		assert.doesNotThrow(() => parseFilter({ $expr: { $eq: ['$order', '$$orderId'] } }, options));
+		assert.doesNotThrow(() => parseExpression({ $gt: ['$$qty', 1] }, options));
+		assert.doesNotThrow(() => parseUpdate([{ $set: { total: '$$qty' } }], options));
+		assert.doesNotThrow(() => parseProjection({ total: '$$qty' }, { ...options, grammar: 'aggregation' }));
+		assert.throws(() => parseExpression({ $gt: ['$$other', 1] }, options), { code: 'UndefinedVariable' });
+	});
+});

@@ -66,7 +66,12 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
  * row an upsert inserts: the row and the objects of the path's segments, then the value's own levels.
  */
 export function assertRowDepth(path: FieldPath, value: unknown): void {
-	if (path.segments.length + valueDepth(value) > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
+	assertRowLevels(path, valueDepth(value));
+}
+
+/** {@link assertRowDepth} for a value of `levels` levels, measured by its caller. */
+export function assertRowLevels(path: FieldPath, levels: number): void {
+	if (path.segments.length + levels > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
 }
 
 function isContainer(value: unknown): value is Map<unknown, unknown> | object {

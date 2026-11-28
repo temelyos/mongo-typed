@@ -25,7 +25,8 @@ import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
-import { assertDepth, assertRowDepth } from './shared/walk.js';
+import { assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
+import { expressionDepth } from './update/constants.js';
 import { parseOperatorUpdate } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { storedValues } from './update/queries.js';
@@ -101,7 +102,8 @@ export interface ProjectionParseOptions extends ParseOptions {
 /**
  * How an update is read: with the `arrayFilters` it is sent with; with `upsert`, the row it may insert held to a
  * document's depth (`MAX_DEPTH.document`), counting what the update stores. What an upsert seeds from its filter
- * isn't counted: `equalityPins(filter, 'mongoSeed')` holds that to the same depth.
+ * isn't counted: `equalityPins(filter, 'mongoSeed')` holds that to the same depth. Nor is where a positional segment (`$`,
+ * `$[]`, `$[id]`) leads: mongod refuses one in an upsert's row only when it runs.
  */
 export interface UpdateParseOptions extends ParseOptions {
 	arrayFilters?: readonly unknown[],
@@ -121,11 +123,18 @@ export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): Filter
 function assertUpsertDepth(update: UpdateTree): void {
 	for (const stored of storedValues(update)) {
 		// An upsert inserts no source for $rename to move.
-		if (stored.path.raw === '' || stored.kind === 'moved') continue;
+		if (stored.kind === 'moved') continue;
 
-		const value = stored.kind === 'given' ? stored.value : undefined;
+		const levels = stored.kind === 'given' ? valueDepth(stored.value) : stored.kind === 'expression' ? expressionDepth(stored.value as ExpressionNode) : 0;
 
-		assertRowDepth(stored.path, stored.op === '$push' || stored.op === '$addToSet' ? [value] : value);
+		assertRowLevels(stored.path, stored.op === '$push' || stored.op === '$addToSet' ? levels + 1 : levels);
+	}
+
+	// An empty $each stores no element, but its list still sits at the path.
+	for (const clause of update.form === 'operators' ? update.clauses : []) {
+		for (const entry of clause.entries) {
+			if ('form' in entry && entry.form === 'each' && entry.each.length === 0) assertRowLevels(entry.path, 0);
+		}
 	}
 }
 

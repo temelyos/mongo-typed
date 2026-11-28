@@ -296,7 +296,12 @@ describe('the last round\'s rules', () => {
 			[{ $inc: { [path(180)]: 1 } }, { $inc: { [path(181)]: 1 } }],
 			[{ $currentDate: { [path(180)]: true } }, { $currentDate: { [path(181)]: true } }],
 			[[{ $set: { a: nest(179) } }], [{ $set: { a: nest(180) } }]],
-			[[{ $set: { [path(180)]: 1 } }], [{ $set: { [path(181)]: 1 } }]]
+			[[{ $set: { [path(180)]: 1 } }], [{ $set: { [path(181)]: 1 } }]],
+			[{ $push: { [path(180)]: { $each: [] } } }, { $push: { [path(181)]: { $each: [] } } }],
+			[{ $addToSet: { [path(180)]: { $each: [] } } }, { $addToSet: { [path(181)]: { $each: [] } } }],
+			[[{ $replaceWith: { $literal: nest(180) } }], [{ $replaceWith: { $literal: nest(181) } }]],
+			[[{ $replaceRoot: { newRoot: { $literal: nest(180) } } }], [{ $replaceRoot: { newRoot: { $literal: nest(181) } } }]],
+			[[{ $set: { a: { $mergeObjects: [nest(179), { b: 1 }] } } }], [{ $set: { a: { $mergeObjects: [nest(180), { b: 1 }] } } }]]
 		]) {
 			assert.doesNotThrow(upsert(taken), JSON.stringify(taken).slice(0, 40));
 			assert.throws(upsert(refused), { code: 'NestingDepth' }, JSON.stringify(refused).slice(0, 40));

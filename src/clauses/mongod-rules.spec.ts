@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { and, canonical, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
+import { and, canonical, documentValues, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
 import { assertDepth } from './shared/walk.js';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value);
@@ -289,5 +289,30 @@ describe('the last round\'s rules', () => {
 		assert.throws(() => parseFilter({ a: { $bitsAllSet: 2 ** 63 } }), { code: 'InvalidOperand' });
 		assert.throws(() => parseFilter({ loc: { $geoIntersects: { $geometry: { type: 'Point' } } } }), { code: 'InvalidOperand' });
 		assert.throws(() => parseFilter({ $jsonSchema: { required: ['a', 'a'] } }), { code: 'InvalidOperand' });
+	});
+});
+
+describe('shared references', () => {
+	it('parses a list shared down 18 levels in milliseconds, in every grammar, refusing none', () => {
+		let shared: unknown = [1];
+
+		for (let level = 0; level < 18; level++) shared = [shared, shared];
+
+		const started = performance.now();
+
+		parseFilter({ a: shared, b: { $in: [shared] } });
+		parseUpdate({ $set: { a: shared } });
+		parseDocument({ a: shared });
+		assert.ok(performance.now() - started < 100, `took ${performance.now() - started}ms`);
+	});
+
+	it('reads a shared node as it reads a copy of it', () => {
+		const line = { qty: 1, sku: 'a' };
+		const shared = parseDocument({ lines: [line, line, { kit: [line] }] });
+		const copied = parseDocument({ lines: [{ ...line }, { ...line }, { kit: [{ ...line }] }] });
+		const sites = (tree: typeof shared) => documentValues(tree).map(({ path, value }) => [path.raw, value]);
+
+		assert.deepEqual(sites(shared), sites(copied));
+		assert.deepEqual(serialize(mapValues(shared, pathMatcher(['lines.sku', 'lines.kit.sku']), () => 'b')), serialize(mapValues(copied, pathMatcher(['lines.sku', 'lines.kit.sku']), () => 'b')));
 	});
 });

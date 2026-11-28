@@ -7,8 +7,9 @@ export default defineConfig({
 	options: { typeAware: true },
 	overrides: [
 		{
-			// The operator tables are named as MongoDB's are, in capitals: EXPR_OPERATORS, FILTER_OPERATORS, STAGES.
-			files: ['src/clauses/operators/*.ts'],
+			// The operator tables are named as MongoDB's are, in capitals: EXPR_OPERATORS, FILTER_OPERATORS, STAGES; so is
+			// MAX_DEPTH, a table of limits by grammar.
+			files: ['src/clauses/operators/*.ts', 'src/clauses/shared/walk.ts'],
 			rules: { '@temelyos/naming-convention': 'off' }
 		},
 		{

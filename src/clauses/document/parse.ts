@@ -8,6 +8,50 @@ import { assertDepth } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
+ * Refuses a key a stored document may not hold, in `value` at `path`: an unsafe one, or a `$`-prefixed one outside a
+ * DBRef. A node `value` holds more than once is checked once.
+ */
+function assertStorable(value: unknown, path: string, checked: WeakSet<object>): void {
+	const kind = valueKind(value);
+
+	if (kind === 'leaf' || checked.has(value as object)) return;
+	checked.add(value as object);
+
+	if (kind === 'array') {
+		for (const [index, item] of (value as unknown[]).entries()) assertStorable(item, path ? `${path}.${index}` : String(index), checked);
+		return;
+	}
+
+	for (const [key, item] of ownEntries(value as object)) {
+		const at = path ? `${path}.${key}` : key;
+
+		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `A document may not name a field '${key}'`);
+		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid for storage`);
+		assertStorable(item, at, checked);
+	}
+}
+
+/** `node` with `key` built by `build` the first time it is read. */
+function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, build: () => unknown): TNode {
+	let built: unknown;
+	let isBuilt = false;
+
+	Object.defineProperty(node, key, {
+		configurable: true,
+		enumerable: true,
+		get: () => {
+			if (!isBuilt) {
+				built = build();
+				isBuilt = true;
+			}
+			return built;
+		}
+	});
+
+	return node;
+}
+
+/**
  * `raw` read as a document to insert. Refuses anything but a plain object at its root, an `_id` that is a list or a
  * regex, a `__proto__`, `constructor` or `prototype` key, a `$`-prefixed key outside a DBRef, and nesting past 180
  * levels. Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
@@ -27,36 +71,44 @@ export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentReso
 	return { kind: 'item', root: readNode(raw, root, [], options.resolve) as DocumentTree['root'] };
 }
 
-/** `value` read at `path` as a document's node; `prefix` is the path's segments as a schema reads them. */
-export function readNode(value: unknown, path: FieldPath, prefix: readonly string[], resolve?: SegmentResolver): DocumentNode {
-	switch (valueKind(value)) {
-		case 'array': return {
-			items: (value as unknown[]).map((item, index) => {
-				const at = childPath(path, { index, kind: 'index', text: String(index) }, resolve?.(prefix, String(index)).isDeclared);
+/**
+ * `value` read at `path` as a document's node; `prefix` is the path's segments as a schema reads them. Its keys are
+ * checked whole and at once, each node once. A node the value holds again, as server code may share one, has its
+ * children read only when first asked for, so a list shared down many levels costs only what is read of it.
+ */
+export function readNode(value: unknown, path: FieldPath, prefix: readonly string[], resolve?: SegmentResolver, read?: WeakSet<object>): DocumentNode {
+	if (!read) assertStorable(value, path.raw, new WeakSet());
 
-				return readNode(item, at, [...prefix, String(index)], resolve);
-			}),
-			kind: 'array',
-			path,
-			raw: value as unknown[]
-		};
-		case 'leaf':
-			return { kind: 'value', path, value };
-		case 'object': return {
-			entries: ownEntries(value as object).map(([key, item]) => {
-				const at = path.raw ? `${path.raw}.${key}` : key;
+	const kind = valueKind(value);
 
-				if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `A document may not name a field '${key}'`);
-				if (key.startsWith('$')) throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid for storage`);
+	if (kind === 'leaf') return { kind: 'value', path, value };
 
-				const reading = resolve?.(prefix, key);
-				const segment: Segment = { kind: reading?.kind === 'key' ? 'key' : 'field', text: key };
+	const seen = read ?? new WeakSet<object>();
+	const isAgain = seen.has(value as object);
 
-				return { key, value: readNode(item, childPath(path, segment, reading?.isDeclared), [...prefix, key], resolve) };
-			}),
-			kind: 'object',
-			path,
-			raw: value as object
-		};
+	seen.add(value as object);
+
+	// A node read again is read afresh below, so its first occurrence there is read at once.
+	const below = isAgain ? new WeakSet<object>() : seen;
+
+	if (kind === 'array') {
+		const items = () => (value as unknown[]).map((item, index) => {
+			const at = childPath(path, { index, kind: 'index', text: String(index) }, resolve?.(prefix, String(index)).isDeclared);
+
+			return readNode(item, at, [...prefix, String(index)], resolve, below);
+		});
+		const node = { items: [] as DocumentNode[], kind: 'array' as const, path, raw: value as unknown[] };
+
+		return isAgain ? lazily(node, 'items', items) : { ...node, items: items() };
 	}
+
+	const entries = () => ownEntries(value as object).map(([key, item]) => {
+		const reading = resolve?.(prefix, key);
+		const segment: Segment = { kind: reading?.kind === 'key' ? 'key' : 'field', text: key };
+
+		return { key, value: readNode(item, childPath(path, segment, reading?.isDeclared), [...prefix, key], resolve, below) };
+	});
+	const node = { entries: [] as { key: string, value: DocumentNode }[], kind: 'object' as const, path, raw: value as object };
+
+	return isAgain ? lazily(node, 'entries', entries) : { ...node, entries: entries() };
 }

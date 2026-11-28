@@ -15,16 +15,18 @@ type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, num
  * Refuses a value a clause stores or compares whole where it names a key no field may have: `__proto__`,
  * `constructor` or `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys the
  * value's own top level may hold (a geospatial operand's `$geometry`), or `true` for any at any depth (a value an expression
- * takes in `$literal`). `path` is where the value sits, for the error.
+ * takes in `$literal`). `path` is where the value sits, for the error. A node the value holds more than once, as server
+ * code may share one, is checked once.
  */
-export function assertLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> | true = new Set(), seen: object[] = []): void {
+export function assertLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> | true = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
 	if (valueKind(value) === 'leaf' && !(isPlainObject(value) && isDbRef(value))) return;
 	if (seen.includes(value as object)) throw new ClauseError('NotPlainData', path, `The value at '${path}' holds itself`);
+	if (checked.has(value as object)) return;
 
 	seen.push(value as object);
 
 	if (Array.isArray(value)) {
-		for (const [index, item] of value.entries()) assertLiteral(item, joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen);
+		for (const [index, item] of value.entries()) assertLiteral(item, joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
 	} else {
 		const isRef = isDbRef(value as object);
 
@@ -36,11 +38,12 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 				throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid in a value`);
 			}
 
-			assertLiteral(item, at, operatorKeys === true ? true : undefined, seen);
+			assertLiteral(item, at, operatorKeys === true ? true : undefined, seen, checked);
 		}
 	}
 
 	seen.pop();
+	checked.add(value as object);
 }
 
 /** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */

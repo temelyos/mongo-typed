@@ -11,17 +11,17 @@ import { assertLiteral } from './values.js';
  * document 198 (a `$set` value 196), an array filter 197; an inserted document, or the row an upsert seeds, 180. An
  * expression counts each operator twice, as mongod writes its arguments back as a list, below the field it computes.
  */
-export const MaxDepth = { arrayFilter: 197, document: 180, expression: 200, filter: 200, projection: 200, update: 198 } as const;
+export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, filter: 200, projection: 200, update: 198 } as const;
 
-export type DepthGrammar = keyof typeof MaxDepth;
+export type DepthGrammar = keyof typeof MAX_DEPTH;
 
 /**
- * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MaxDepth}, or where one holds itself. The walk
+ * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MAX_DEPTH}, or where one holds itself. The walk
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
  * many times over is walked once.
  */
 export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): void {
-	const limit = MaxDepth[grammar];
+	const limit = MAX_DEPTH[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
 	const heights = new Map<object, number>();
@@ -66,7 +66,7 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
  * row an upsert inserts: the row and the objects of the path's segments, then the value's own levels.
  */
 export function assertRowDepth(path: FieldPath, value: unknown): void {
-	if (path.segments.length + valueDepth(value) > MaxDepth.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MaxDepth.document}`);
+	if (path.segments.length + valueDepth(value) > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
 }
 
 function isContainer(value: unknown): value is Map<unknown, unknown> | object {

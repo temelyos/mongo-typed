@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { comparisons, conditionLeaves, mapValues, parseFilter, parsePath, parseUpdate, pathMatcher, storedValues, valuesAt, writes } from './index.js';
+import { comparisons, conditionLeaves, mapValues, parseFilter, parsePath, parseUpdate, pathMatcher, serialize, storedValues, valuesAt, writes } from './index.js';
 
 describe('pathMatcher()', () => {
 	it('matches field by field, positions and positional operators naming no field', () => {
@@ -94,5 +94,14 @@ describe('transforms and matcher relations', () => {
 		assert.equal(write!.path.raw, '');
 		assert.equal(pathMatcher(['a'], { relation: 'within' }).matches(write!.path), false);
 		assert.equal(pathMatcher(['a'], { relation: 'covers' }).matches(write!.path), true);
+	});
+});
+
+describe('a hand-written matcher', () => {
+	it('needs no accepts, and a transform reads it as exact or within', () => {
+		const update = parseUpdate({ $set: { token: 'x' } });
+		const handWritten = { matches: (path: { raw: string }) => path.raw === 'token', paths: [], relation: () => undefined };
+
+		assert.deepEqual(serialize(mapValues(update, handWritten, () => 'y')), { $set: { token: 'y' } });
 	});
 });

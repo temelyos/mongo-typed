@@ -115,7 +115,11 @@ describe('arbUpdate() on a path space', () => {
 
 		assert.ok(written.some(path => path === 'lines.$[e].productId' || path === 'lines.$[e].qty'), 'a filtered positional path on lines');
 		assert.ok(written.some(path => path === 'lines.$.productId' || path === 'lines.$.qty'), 'a positional path on lines');
-		assert.ok(written.some(path => /^labels./.test(path)), 'a record key');
+		assert.ok(written.some(path => /^labels\./.test(path)), 'a record key');
+
+		const staged = updates.flatMap(({ update }) => (Array.isArray(update) ? update.flatMap(stage => Object.values(stage as object).flatMap(spec => (Array.isArray(spec) ? spec : typeof spec === 'object' ? Object.keys(spec as object) : []))) : []));
+
+		assert.ok(staged.some(path => path === 'lines.productId' || path === 'lines.qty' || path === 'tagged.at'), 'a pipeline stage on a model path');
 		assert.ok(accepted.length >= 450, `${accepted.length} of 500 accepted`);
 	});
 });

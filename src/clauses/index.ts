@@ -64,7 +64,7 @@ export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
 export type { BsonEquals } from './same-value.js';
-export { MaxDepth } from './shared/walk.js';
+export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
@@ -111,7 +111,8 @@ export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
  * A stored value is offered whole where its path matches, otherwise what lies below it is. A value mapped into an
  * expression goes back as a constant, in `$literal` where it would read as an expression. The same tree comes back
  * when no value changes; a value that would read as operators is refused. A matcher acts by `exact` or `within` only
- * (`assertTransformMatch`); one by `covers` or `overlaps` is refused.
+ * (`assertTransformMatch`); one by `covers` or `overlaps` is refused. A plain function passed as `match` is taken as it
+ * is: nothing checks what relation it matches by.
  */
 export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
 	assertTransformMatch(match);

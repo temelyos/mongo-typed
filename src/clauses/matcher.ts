@@ -6,8 +6,11 @@ export type PathMatch = ((path: FieldPath) => boolean) | PathMatcher;
 
 /** Matches a path by the field it names, positions and indexes left out. */
 export interface PathMatcher {
-	/** The relations it matches by, as `PathMatcherOptions.relation` gave them. */
-	readonly accepts: NonNullable<PathMatcherOptions['relation']>,
+	/**
+	 * The relations it matches by, as `PathMatcherOptions.relation` gave them; a hand-written matcher may leave it out,
+	 * which a transform reads as `exact` or `within`.
+	 */
+	readonly accepts?: NonNullable<PathMatcherOptions['relation']>,
 	matches(path: FieldPath): boolean,
 	readonly paths: readonly FieldPath[],
 	/** How `path` relates to the closest of the matcher's paths: it names it (`exact`), lies below it (`within`), or above it (`covers`). */

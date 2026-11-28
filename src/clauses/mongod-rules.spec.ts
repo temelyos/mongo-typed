@@ -393,3 +393,44 @@ describe('empty containers at the document limit', () => {
 		assert.throws(() => parseUpdate({ $addToSet: { [path(180)]: {} } }, { upsert: true }), { code: 'NestingDepth' });
 	});
 });
+
+describe('sparse lists', () => {
+	const huge = () => {
+		const list: unknown[] = [];
+
+		list.length = 2 ** 32 - 1;
+		return list;
+	};
+	// eslint-disable-next-line no-sparse-arrays -- The hole is what's tested.
+	const holed = () => [1, , 3];
+
+	it('refuses a sparse list in every grammar at its first hole, in milliseconds', () => {
+		const started = performance.now();
+
+		for (const list of [huge(), holed(), Object.assign([1], { length: 2 ** 32 - 1 })]) {
+			for (const parse of [
+				() => parseFilter({ a: { $in: list } }),
+				() => parseFilter({ a: list }),
+				() => parseUpdate({ $set: { a: list } }),
+				() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ e: { $in: list } }] }),
+				() => parseUpdate([{ $set: { a: { $literal: list } } }]),
+				() => parseProjection({ a: { $slice: list } }),
+				() => parseExpression({ $concatArrays: list }),
+				() => parseDocument({ a: list })
+			]) {
+				assert.throws(parse, { code: 'SparseArray' });
+			}
+		}
+		assert.throws(() => mapValues(parseUpdate({ $set: { a: 1 } }), pathMatcher(['a']), () => huge()), { code: 'SparseArray' });
+		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+});
+
+describe('a sparse list of array filters', () => {
+	it('is refused at its first hole', () => {
+		const filters: unknown[] = [{ e: 1 }];
+
+		filters.length = 2 ** 32 - 1;
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: filters }), { code: 'SparseArray' });
+	});
+});

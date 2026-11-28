@@ -209,13 +209,13 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 
 	return z.codec(shape, shape, {
 		decode: (filter, payload) => guarded(filter, payload, () => {
-			// Bounded first, so the plain-data walk below goes no deeper than a filter may.
-			assertDepth(filter);
-
+			// Plain data first: it refuses a sparse list by its keys, before any walk by index.
 			if (options.untrusted && !isPlainData(filter, codeOperators)) {
 				payload.issues.push({ code: 'custom', input: filter, message: 'Filter contains a forbidden operator or value.' });
 				return filter;
 			}
+
+			assertDepth(filter);
 
 			const tree = clauses.parseFilter(filter);
 

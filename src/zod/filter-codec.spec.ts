@@ -447,3 +447,18 @@ describe('filterCodec() with forbiddenPaths', () => {
 		filterCodec(account, { forbiddenPaths: ['authorizations.hsah'] });
 	});
 });
+
+describe('filterCodec() and sparse lists', () => {
+	it('refuses a sparse list without walking its holes, trusted or not', () => {
+		const list: unknown[] = [];
+
+		list.length = 2 ** 32 - 1;
+
+		const started = performance.now();
+
+		for (const options of [{}, { untrusted: true }, { forbiddenPaths: ['name'] as never }]) {
+			assert.equal(filterCodec(z.object({ name: z.string(), tags: z.array(z.string()) }), options).safeParse({ tags: { $in: list } }).success, false);
+		}
+		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+});

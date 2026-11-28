@@ -40,13 +40,18 @@ export function isPathUnder(parent: string, path: string): boolean {
 	return parent === '' ? path !== '' : path.startsWith(`${parent}.`);
 }
 
+/** Deeper than any clause may nest (`MAX_DEPTH`), so a walk stopping past it misses nothing a parse would take. */
+const PLAIN_DATA_DEPTH = 256;
+
 /**
  * Whether `value` is plain data, as a request carries it: scalars, `Date`s and `RegExp`s, and lists and objects of
  * plain or no prototype of them, none reached twice, no function, and no key of `refusedKeys`.
  */
-export function isPlainData(value: unknown, refusedKeys: ReadonlySet<string> = new Set(), seen = new Set<object>()): boolean {
+export function isPlainData(value: unknown, refusedKeys: ReadonlySet<string> = new Set(), seen = new Set<object>(), depth = 0): boolean {
 	if (typeof value === 'function') return false;
 	if (value === null || typeof value !== 'object' || value instanceof Date || value instanceof RegExp) return true;
+	// Past any depth a clause may reach, the depth check refuses it; the walk stops here so its stack stays shallow.
+	if (depth > PLAIN_DATA_DEPTH) return true;
 	if (seen.has(value)) return false;
 	seen.add(value);
 
@@ -54,7 +59,7 @@ export function isPlainData(value: unknown, refusedKeys: ReadonlySet<string> = n
 
 	if (Array.isArray(value) ? keys.length !== value.length : !isPlainPrototype(Object.getPrototypeOf(value))) return false;
 
-	return keys.every(key => !refusedKeys.has(key) && isPlainData((value as Record<string, unknown>)[key], refusedKeys, seen));
+	return keys.every(key => !refusedKeys.has(key) && isPlainData((value as Record<string, unknown>)[key], refusedKeys, seen, depth + 1));
 }
 
 export function isPlainObject(value: unknown): value is Plain {

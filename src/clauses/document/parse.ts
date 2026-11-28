@@ -4,7 +4,7 @@ import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
 import { bsonText, isPlainObject, ownEntries } from '../shared/objects.js';
 import { valueKind } from '../shared/values.js';
-import { assertDepth } from '../shared/walk.js';
+import { assertDepth, denseEntries } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
@@ -18,7 +18,7 @@ function assertStorable(value: unknown, path: string, checked: WeakSet<object>):
 	checked.add(value as object);
 
 	if (kind === 'array') {
-		for (const [index, item] of (value as unknown[]).entries()) assertStorable(item, path ? `${path}.${index}` : String(index), checked);
+		for (const [index, item] of denseEntries(value as unknown[], path)) assertStorable(item, path ? `${path}.${index}` : String(index), checked);
 		return;
 	}
 

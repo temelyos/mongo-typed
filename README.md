@@ -275,6 +275,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
 | `PositionalInFilter` | a positional segment outside an update |
 | `RenameTarget` | a `$rename` target mongod refuses |
+| `SparseArray` | a list with holes, which BSON can't hold |
 | `UndefinedVariable` | a variable no scope defines |
 | `UnknownOperator` | an operator MongoDB 8.0 doesn't document |
 | `UnsafeKey` | `__proto__`, `constructor` or `prototype` |

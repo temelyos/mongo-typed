@@ -1,9 +1,10 @@
 import { ClauseError } from './errors.js';
+import { Digits, FilteredSegment, isPositionalSegment } from './shared/segments.js';
 import { isUnsafeKey } from './unsafe-keys.js';
 
 /** A dotted path as read, with the field it names. */
 export interface FieldPath {
-	/** The field it names: positions and indexes left out, record keys kept. Digits nothing told apart are left out here; see {@link fieldReadings}. */
+	/** The field it names: positions and indexes left out, record keys kept; digits nothing told apart are left out too. */
 	readonly field: string,
 	/** Whether the schema it was read by declares every segment; `undefined` when read without one. */
 	readonly isDeclared?: boolean,
@@ -16,12 +17,13 @@ export type PathGrammar = 'arrayFilter' | 'document' | 'expression' | 'filter' |
 
 /** One segment of a dotted path, as read. */
 export type Segment =
-	/** `$[]` in an update path. */
-	| { identifier: string, kind: 'filtered', text: string }
-	/** Digits no schema tells apart: an array position or a record key. Both readings are kept. */
-	| { index: number, kind: 'index', text: string }
-	| { kind: 'all', text: '$[]' }
 	/** `$[identifier]` in an update path. */
+	| { identifier: string, kind: 'filtered', text: string }
+	/** An array position, as a schema reads it. */
+	| { index: number, kind: 'index', text: string }
+	/** `$[]` in an update path. */
+	| { kind: 'all', text: '$[]' }
+	/** Digits no schema tells apart: an array position or a key. Both readings are kept. */
 	| { kind: 'digits', text: string }
 	| { kind: 'field', text: string }
 	/** A record key, digits or not. */
@@ -41,54 +43,16 @@ export type SegmentResolver = (prefix: readonly string[], text: string) => Segme
 /** How MongoDB spells an array filter's identifier. */
 export const IdentifierPattern = /^[a-z][a-zA-Z0-9]*$/;
 
-const digits = /^\d+$/;
-const signed = /^-\d+$/;
-const filtered = /^\$\[(.*)\]$/;
+/** The path of `segment` below `parent`. */
+export function childPath(parent: FieldPath, segment: Segment): FieldPath {
+	const segments = [...parent.segments, segment];
 
-/** A segment of a document's key, which is never split on its dots. */
-export function documentKeyPath(prefix: FieldPath | undefined, key: string, isIndex: boolean): FieldPath {
-	if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', joinRaw(prefix?.raw, key), `A field may not be named '${key}'`);
-	if (!isIndex && key.startsWith('$')) throw new ClauseError('OperatorSegment', joinRaw(prefix?.raw, key), `The dollar ($) prefixed field '${key}' in '${joinRaw(prefix?.raw, key)}' is not allowed`);
-
-	const segment: Segment = isIndex ? { index: Number(key), kind: 'index', text: key } : { kind: 'field', text: key };
-	const segments = [...(prefix?.segments ?? []), segment];
-
-	return { field: fieldOfSegments(segments), raw: joinRaw(prefix?.raw, key), segments };
+	return withDeclared({ field: fieldOfSegments(segments), raw: parent.raw ? `${parent.raw}.${segment.text}` : segment.text, segments }, parent.isDeclared);
 }
 
-/** The field `segments` name: fields and keys, positions and indexes left out. */
+/** The field `segments` name: fields and keys, positions, indexes and unread digits left out. */
 export function fieldOfSegments(segments: readonly Segment[]): string {
 	return segments.filter(segment => segment.kind === 'field' || segment.kind === 'key').map(segment => segment.text).join('.');
-}
-
-/**
- * Every field `path` may name: one reading while no segment is `digits`, otherwise each digits segment read both as a
- * position (left out) and as a key (kept). The first reading is {@link FieldPath.field}.
- */
-export function fieldReadings(path: FieldPath): string[] {
-	const ambiguous = path.segments.filter(segment => segment.kind === 'digits').length;
-
-	if (ambiguous === 0) return [path.field];
-
-	const readings = new Set<string>();
-	const combinations = ambiguous > 4 ? [0, 2 ** ambiguous - 1] : [...Array(2 ** ambiguous).keys()];
-
-	for (const mask of combinations) {
-		let at = 0;
-		const kept = path.segments.filter((segment) => {
-			if (segment.kind !== 'digits') return segment.kind === 'field' || segment.kind === 'key';
-
-			return ((mask >> at++) & 1) === 1;
-		});
-
-		readings.add(kept.map(segment => segment.text).join('.'));
-	}
-
-	return [...readings];
-}
-
-function isPositional(segment: Segment): boolean {
-	return segment.kind === 'positional' || segment.kind === 'all' || segment.kind === 'filtered';
 }
 
 /** `path` read below `base`, as `$elemMatch` and `$pull` read their element paths. */
@@ -102,15 +66,11 @@ export function joinFieldPaths(base: FieldPath | undefined, path: FieldPath): Fi
 	return withDeclared({ field: fieldOfSegments(segments), raw: `${base.raw}.${path.raw}`, segments }, isDeclared);
 }
 
-function joinRaw(prefix: string | undefined, key: string): string {
-	return prefix ? `${prefix}.${key}` : key;
-}
-
 /**
  * `raw` read as a path of `grammar`. Refuses an empty segment, a `__proto__`, `constructor` or `prototype` segment, a
- * `$`-prefixed one other than the grammar's positional forms, and a signed or zero-led index. `resolve` reads each
- * segment by a schema; without one, digits stay `digits`. `prefix` is what the path is read below, e.g. an
- * `$elemMatch`'s array.
+ * `$`-prefixed one other than the grammar's positional forms, more than one `$` in an update path, and a zero-led index
+ * a schema calls a position. `resolve` reads each segment by a schema; without one, digits stay `digits`. `prefix` is
+ * what the path is read below, e.g. an `$elemMatch`'s array.
  */
 export function parsePath(raw: string, grammar: PathGrammar, options: { prefix?: readonly string[], resolve?: SegmentResolver } = {}): FieldPath {
 	const texts = raw.split('.');
@@ -123,20 +83,21 @@ export function parsePath(raw: string, grammar: PathGrammar, options: { prefix?:
 
 		if (segment.isDeclared === false) isDeclared = false;
 		segments.push(segment.segment);
-		if (!isPositional(segment.segment)) read.push(text);
+		if (!isPositionalSegment(segment.segment)) read.push(text);
 	}
+
+	if (segments.filter(segment => segment.kind === 'positional').length > 1) throw new ClauseError('InvalidClause', raw, `Too many positional (i.e. '$') elements found in path '${raw}'`);
 
 	return withDeclared({ field: fieldOfSegments(segments), raw, segments }, isDeclared);
 }
 
-/** A path built from `raw`, checked as {@link parsePath} reads it: what a transform uses to name a path it writes. */
-export function path(raw: string, grammar: PathGrammar = 'filter'): FieldPath {
-	return parsePath(raw, grammar);
-}
-
 function positionalSegment(raw: string, text: string, index: number, isLast: boolean, grammar: PathGrammar): Segment {
-	const match = filtered.exec(text);
+	const match = FilteredSegment.exec(text) ?? /^\$\[(.*)\]$/.exec(text);
 	const isPositionalForm = text === '$' || match !== null;
+
+	if (isPositionalForm && index === 0 && grammar === 'update') {
+		throw new ClauseError('OperatorSegment', raw, text === '$' ? `Cannot have positional (i.e. '$') element in the first position in path '${raw}'` : `Cannot have array filter identifier (i.e. '$[<id>]') element in the first position in path '${raw}'`);
+	}
 
 	if (isPositionalForm && index > 0) {
 		if (grammar === 'update') {
@@ -169,20 +130,14 @@ function readSegment(raw: string, text: string, index: number, isLast: boolean, 
 
 	const reading = resolve?.(prefix, text);
 
-	// Aggregation reads every segment as a field name, digits included.
-	if (grammar === 'expression') return { isDeclared: reading?.isDeclared, segment: { kind: reading?.kind === 'key' ? 'key' : 'field', text } };
+	// Aggregation reads every segment as a field name, digits included; so does a path's first segment.
+	if (grammar === 'expression' || index === 0 || !Digits.test(text)) return { isDeclared: reading?.isDeclared, segment: { kind: reading?.kind === 'key' ? 'key' : 'field', text } };
 
-	if (index > 0 && (digits.test(text) || signed.test(text))) {
-		const kind = reading?.kind ?? (digits.test(text) ? 'digits' : 'index');
-		const isMalformed = signed.test(text) || (text.length > 1 && text.startsWith('0'));
+	const kind = reading?.kind ?? 'digits';
 
-		if (isMalformed && kind !== 'key' && kind !== 'field') throw new ClauseError('MalformedIndex', raw, `The path '${raw}' has a malformed index '${text}'`);
-		if (kind === 'index') return { isDeclared: reading?.isDeclared, segment: { index: Number(text), kind, text } };
-
-		return { isDeclared: reading?.isDeclared, segment: { kind, text } };
-	}
-
-	const kind = reading?.kind === 'key' ? 'key' : 'field';
+	// A zero-led position can't be an index: mongod reads it as a field, which no element has.
+	if (kind === 'index' && text.length > 1 && text.startsWith('0')) throw new ClauseError('MalformedIndex', raw, `The path '${raw}' has a malformed index '${text}'`);
+	if (kind === 'index') return { isDeclared: reading?.isDeclared, segment: { index: Number(text), kind, text } };
 
 	return { isDeclared: reading?.isDeclared, segment: { kind, text } };
 }

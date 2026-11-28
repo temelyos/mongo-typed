@@ -60,21 +60,12 @@ function fieldPath(field: ExpressionNode | undefined, input: ExpressionNode | un
 		return undefined;
 	}
 
-	return base === undefined ? undefined : joinPath(base, name);
-}
-
-/** Whether no stored paths stand for what an expression reads: it reads the whole row, or a field it names only when it runs. */
-export function hasNoStoredPaths({ paths, uncheckable }: ExpressionReads): boolean {
-	return uncheckable || paths.includes('');
+	return base === undefined ? undefined : storedPath(base, name);
 }
 
 /** `ROOT`, `CURRENT`, `NOW` and the rest: a user's variable starts in lower case. */
 function isSystemName(name: string): boolean {
 	return /^[A-Z]/.test(name);
-}
-
-function joinPath(...segments: string[]): string {
-	return segments.filter(segment => segment !== '').join('.');
 }
 
 function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: ExpressionReads): string | undefined {
@@ -162,6 +153,11 @@ export function reads(expression: ExpressionNode): ExpressionReads {
 	return found;
 }
 
+/** The stored path `segments` spell, the row's own (an empty one) left out. */
+function storedPath(...segments: string[]): string {
+	return segments.filter(segment => segment !== '').join('.');
+}
+
 function variablePath(name: string, rest: readonly string[], bindings: Bindings, found: ExpressionReads): string | undefined {
 	if (!bindings.has(name)) {
 		// $$NOW, $$REMOVE and the other system variables read nothing; a user's variable is bound out of sight.
@@ -172,5 +168,5 @@ function variablePath(name: string, rest: readonly string[], bindings: Bindings,
 
 	const base = bindings.get(name);
 
-	return base === undefined ? undefined : joinPath(base, ...rest);
+	return base === undefined ? undefined : storedPath(base, ...rest);
 }

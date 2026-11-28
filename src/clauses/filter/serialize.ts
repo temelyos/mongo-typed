@@ -1,7 +1,7 @@
 import type { ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { serializeExpression } from '../expression/serialize.js';
-import { defineField, Plain } from '../helpers.js';
+import { defineField, Plain } from '../shared/objects.js';
 
 function clauseKey(clause: FilterClause): string {
 	switch (clause.kind) {

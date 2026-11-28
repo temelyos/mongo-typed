@@ -1,44 +1,56 @@
 import type { ObjFilter } from '../filter.js';
 import type { Update } from '../update.js';
+import type { DocumentTree } from './document/nodes.js';
 import type { ExpressionNode } from './expression/nodes.js';
 import type { FilterTree } from './filter/nodes.js';
+import type { FilterValueOptions } from './filter/transforms.js';
 import type { ProjectionTree } from './projection/nodes.js';
 import type { ValueSite } from './sites.js';
 import type { ArrayFilterNode, UpdateTree } from './update/nodes.js';
 
-import { canonicalDocument, canonicalExpression, canonicalProjection, canonicalUpdate } from './canonical.js';
-import { DocumentTree, mapDocumentTree, parseDocumentTree, serializeDocument } from './document/document.js';
+import { canonicalDocument, canonicalExpression, canonicalFilter, canonicalProjection, canonicalUpdate } from './canonical.js';
+import { parseDocumentTree } from './document/parse.js';
+import { serializeDocument } from './document/serialize.js';
+import { mapDocumentTree } from './document/transforms.js';
+import { ClauseError } from './errors.js';
 import { parseExpression as parseExpressionNode } from './expression/parse.js';
 import { serializeExpression } from './expression/serialize.js';
+import { andFilters, orFilters } from './filter/combine.js';
 import { parseFilterTree } from './filter/parse.js';
+import { assertQueryPlan } from './filter/plan.js';
 import { serializeFilter } from './filter/serialize.js';
-import { andFilters, canonicalFilter, FilterValueOptions, mapFilterTree, orFilters } from './filter/transforms.js';
+import { mapFilterTree } from './filter/transforms.js';
 import { PathMatch } from './matcher.js';
 import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
-import { parseUpdateTree } from './update/parse.js';
+import { bsonType, isPlainObject } from './shared/objects.js';
+import { assertDepth } from './shared/walk.js';
+import { parseOperatorUpdate } from './update/operators.js';
+import { parsePipelineUpdate } from './update/pipeline.js';
 import { serializeUpdate } from './update/serialize.js';
 import { mapUpdateTree } from './update/transforms.js';
 
 export type { Context, LogicalStep } from './context.js';
-export { documentValues } from './document/document.js';
-export type { DocumentNode, DocumentTree, DocumentValue } from './document/document.js';
+export type * from './document/nodes.js';
+export { documentValues } from './document/queries.js';
 export { CLAUSE_ERROR_CODES, ClauseError, isClauseError } from './errors.js';
 export type { ClauseErrorCode } from './errors.js';
 export type * from './expression/nodes.js';
-export { hasNoStoredPaths, reads } from './expression/reads.js';
+export { reads } from './expression/reads.js';
 export type { ExpressionReads } from './expression/reads.js';
 export type * from './filter/nodes.js';
-export { comparisons, equalityPins, fieldConditions, filterReads, opaqueNodes, pinnedId } from './filter/queries.js';
-export type { Comparison, EqualityMode, EqualityPin, FieldCondition, FilterReads } from './filter/queries.js';
+export { equalityPins, pinnedId } from './filter/pins.js';
+export type { EqualityMode, EqualityPin } from './filter/pins.js';
+export { comparisons, conditionLeaves, fieldConditions, filterReads, opaqueNodes } from './filter/queries.js';
+export type { Comparison, ConditionClass, ConditionLeaf, FieldCondition, FilterReads } from './filter/queries.js';
 export type { FilterValueOptions } from './filter/transforms.js';
 export { pathMatcher } from './matcher.js';
-export type { PathMatch, PathMatcher } from './matcher.js';
-export { EXPR_OPERATORS } from './operators/expression.js';
+export type { PathMatch, PathMatcher, PathMatcherOptions, PathRelation } from './matcher.js';
+export { EXPR_META_KEYWORDS, EXPR_OPERATORS } from './operators/expression.js';
 export type { ArgKind, ExprCategory, ExprOperatorName, ExprOperatorSpec } from './operators/expression.js';
 export { FILTER_OPERATORS } from './operators/filter.js';
-export type { FilterOperatorName, FilterOperatorSpec } from './operators/filter.js';
+export type { FilterOperand, FilterOperatorName, FilterOperatorSpec } from './operators/filter.js';
 export { META_KEYWORDS, PROJECTION_OPERATORS } from './operators/projection.js';
 export type { MetaKeyword, ProjectionOperatorName } from './operators/projection.js';
 export { STAGES, UPDATE_STAGES } from './operators/stage.js';
@@ -46,17 +58,18 @@ export type { StageName, StageSpec, UpdateStageName } from './operators/stage.js
 export { PUSH_MODIFIERS, UPDATE_OPERATORS } from './operators/update.js';
 export type { UpdateOperatorName, UpdateOperatorSpec } from './operators/update.js';
 export { MONGODB_VERSION } from './operators/version.js';
-export { fieldReadings, joinFieldPaths, parsePath, path } from './path.js';
+export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
-export { isSameBson } from './same-value.js';
 export type { BsonEquals } from './same-value.js';
+export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
-export { arrayFilterIdentifiers } from './update/parse.js';
 export { storedValues, writes } from './update/queries.js';
 export type { StoredValue, UpdateWrite } from './update/queries.js';
+export { valuesAt } from './values-at.js';
+export type { ValueAt } from './values-at.js';
 
 /** The tree of every grammar. */
 export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | FilterTree | ProjectionTree | UpdateTree;
@@ -66,10 +79,7 @@ export interface ParseOptions {
 	resolve?: SegmentResolver
 }
 
-/** What a transform of values returns at a site: the value to keep there. */
-export type ValueMapper = (site: ValueSite) => unknown;
-
-/** `filters` as one that matches what each matches; see {@link andFilters}. */
+/** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
 export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
 	return andFilters(...filters);
 }
@@ -88,14 +98,17 @@ export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
 }
 
 /**
- * `tree` with each value at a path `match` matches replaced by `map`'s result: a filter's operands (a value given bare,
- * `$eq`, `$ne`, the ranges, each item of `$in`, `$nin` and `$all`, through `$not` and `$elemMatch`); an update's stored
- * values (`$set`, `$setOnInsert`, `$max`, `$min`, each `$push`/`$addToSet` element, a pipeline's constants), `$pull`'s
- * and `$pullAll`'s operands, and its array filters'; a document's values. A stored value is offered whole where its
- * path matches, otherwise what lies below it is. A filter's `$expr` literals are offered with `{ expr: true }`.
- * The same tree comes back when no value changes. A value that would read as operators is refused.
+ * `tree` with each value at a path `match` matches replaced by `map`'s result:
+ * - a filter's operands: a value given bare, `$eq`, `$ne`, the ranges, each item of `$in`, `$nin` and `$all`, through
+ *   `$not` and `$elemMatch`; its `$expr` constants compared with a matched field, with `{ expr: true }`;
+ * - an update's stored values (`$set`, `$setOnInsert`, `$max`, `$min`, each `$push`/`$addToSet` element), `$pull`'s and
+ *   `$pullAll`'s operands, its array filters', and every constant a pipeline stores (see `storedValues`);
+ * - a document's values.
+ * A stored value is offered whole where its path matches, otherwise what lies below it is. A value mapped into an
+ * expression goes back as a constant, in `$literal` where it would read as an expression. The same tree comes back
+ * when no value changes; a value that would read as operators is refused.
  */
-export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: ValueMapper, options: FilterValueOptions = {}): TTree {
+export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
 	switch (tree.kind) {
 		case 'filter': return mapFilterTree(tree, match, map, options) as TTree;
 		case 'item': return mapDocumentTree(tree, match, map) as TTree;
@@ -121,34 +134,50 @@ export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | U
 	return mapValues(tree, match, () => results[next++], options);
 }
 
-/** `filters` as one that matches what any matches; see {@link orFilters}. */
+/** `filters` as one that matches what any matches, refusing a fold mongod would refuse or might; see `orFilters`. */
 export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
 	return orFilters(...filters);
 }
 
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
-export function parseDocument<TSchema extends object = any>(raw: unknown): DocumentTree<TSchema> {
-	return parseDocumentTree(raw) as DocumentTree<TSchema>;
+export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
+	return parseDocumentTree(raw, options) as DocumentTree<TSchema>;
 }
 
 /** `raw` read as an aggregation expression. */
 export function parseExpression(raw: unknown, options: ParseOptions = {}): ExpressionNode {
+	assertDepth(raw);
+
 	return parseExpressionNode(raw, { at: '', resolve: options.resolve });
 }
 
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: ParseOptions = {}): FilterTree<TSchema> {
-	return parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve }) as FilterTree<TSchema>;
+	assertDepth(raw);
+
+	const tree = parseFilterTree(raw, { at: '', grammar: 'filter', prefix: [], resolve: options.resolve }) as FilterTree<TSchema>;
+
+	assertQueryPlan(tree);
+
+	return tree;
 }
 
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ParseOptions & { grammar?: 'aggregation' | 'find' } = {}): ProjectionTree {
+	assertDepth(raw);
+
 	return parseProjectionTree(raw, options);
 }
 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: ParseOptions & { arrayFilters?: readonly unknown[] } = {}): UpdateTree<TSchema> {
-	return parseUpdateTree(raw, options) as UpdateTree<TSchema>;
+	assertDepth(raw);
+	assertDepth(options.arrayFilters, 'arrayFilters');
+
+	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
+	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);
+
+	return parseOperatorUpdate(raw, options) as UpdateTree<TSchema>;
 }
 
 /** `tree` as the clause it stands for: exactly as given where untouched, built from its parts where a transform changed it. */

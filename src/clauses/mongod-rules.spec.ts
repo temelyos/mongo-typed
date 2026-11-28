@@ -1,0 +1,124 @@
+/** The fix round's behaviours, each pinned: what mongod 8.0.17 does, and the library's decisions beside it. */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { and, canonical, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
+
+const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value);
+
+describe('values a DBRef holds', () => {
+	it('maps around a DBRef stored by an update or a document, which is a value of its own', () => {
+		// eslint-disable-next-line perfectionist/sort-objects -- A DBRef gives $ref first.
+		const ref = { $ref: 'users', $id: 'x' };
+
+		assert.deepEqual(serialize(mapValues(parseUpdate({ $set: { owner: ref } }), pathMatcher(['owner.name']), () => 1)), { $set: { owner: ref } });
+		assert.deepEqual(serialize(mapValues(parseDocument({ owner: ref }), pathMatcher(['owner.x']), () => 1)), { owner: ref });
+		assert.deepEqual(serialize(mapValues(parseUpdate({ $set: { owner: ref } }), pathMatcher(['owner']), () => 'y')), { $set: { owner: 'y' } });
+	});
+});
+
+describe('pipeline constants', () => {
+	it('offers every constant a pipeline stores, and puts it back as a constant', () => {
+		const pipeline = [
+			{ $set: { list: ['a', 'b'], literal: { $literal: '$x' }, name: 'n' } },
+			{ $project: { kept: 'k' } },
+			{ $replaceWith: { $mergeObjects: ['$$ROOT', { seen: 's' }] } }
+		];
+		const sites: string[] = [];
+		const mapped = mapValues(parseUpdate(pipeline), () => true, (site) => {
+			sites.push(site.path.raw);
+			return upper(site);
+		});
+
+		assert.deepEqual(sites, ['list', 'literal', 'name', 'kept', 'seen']);
+		assert.deepEqual(serialize(mapped), [
+			{ $set: { list: ['a', 'b'], literal: { $literal: '$X' }, name: 'N' } },
+			{ $project: { kept: 'K' } },
+			{ $replaceWith: { $mergeObjects: ['$$ROOT', { seen: 'S' }] } }
+		]);
+		assert.deepEqual(storedValues(parseUpdate(pipeline)).filter(({ kind }) => kind === 'given').map(({ path }) => path.raw), ['list', 'literal', 'name', 'kept', 'seen']);
+	});
+
+	it('wraps a mapped value in $literal where it would read as an expression, in a pipeline and in $expr', () => {
+		const update = mapValues(parseUpdate([{ $set: { a: 'x', b: 'y', c: 'z' } }]), () => true, ({ path }) => (path.raw === 'a' ? '$path' : path.raw === 'b' ? { $gt: 1 } : ['$p']));
+
+		assert.deepEqual(serialize(update), [{ $set: { a: { $literal: '$path' }, b: { $literal: { $gt: 1 } }, c: { $literal: ['$p'] } } }]);
+		parseUpdate(serialize(update));
+
+		const filter = mapValues(parseFilter({ $expr: { $eq: ['$name', 'a'] } }), pathMatcher(['name']), () => '$other', { expr: true });
+
+		assert.deepEqual(serialize(filter), { $expr: { $eq: ['$name', { $literal: '$other' }] } });
+	});
+});
+
+describe('and() and or()', () => {
+	const near = parseFilter({ loc: { $near: { $geometry: { coordinates: [1, 2], type: 'Point' } } } });
+	const text = parseFilter({ $text: { $search: 'x' } });
+	const name = parseFilter({ name: 'a' });
+
+	it('refuse what mongod\'s planner refuses, or serves only with indexes', () => {
+		assert.throws(() => and(near, near), { message: 'Too many geoNear expressions' });
+		assert.throws(() => and(text, text), { message: 'Too many text expressions' });
+		assert.throws(() => and(text, near), { message: 'text and geoNear not allowed in same query' });
+		assert.throws(() => or(near, name), { message: 'geo $near must be top-level expr' });
+		assert.throws(() => or(text, name), { code: 'InvalidClause' });
+	});
+
+	it('keep what mongod takes', () => {
+		assert.deepEqual(serialize(and(near, name)), { $and: [serialize(near), serialize(name)] });
+		assert.deepEqual(serialize(and(text, name)), { $and: [serialize(text), serialize(name)] });
+	});
+});
+
+describe('upsert seeds', () => {
+	const seeds = (filter: object) => equalityPins(parseFilter(filter), 'mongoSeed').map(({ path, value }) => [path.raw, value]);
+	const long = (text: string) => Object.assign(Object.create(Object.defineProperty({ toString: () => text }, '_bsontype', { value: 'Long' })) as object, {});
+
+	it('compares numbers by value whatever their width, keeping the first', () => {
+		assert.deepEqual(seeds({ n: { $in: [1, long('1')] } }), [['n', 1]]);
+		assert.deepEqual(seeds({ n: { $in: [0, -0] } }), [['n', 0]]);
+		assert.throws(() => seeds({ $and: [{ n: 1 }, { n: long('1') }] }), { code: 'MatchedTwice' });
+	});
+
+	it('refuses $expr anywhere in an upsert\'s query, as mongod does', () => {
+		for (const filter of [{ $expr: true, a: 1 }, { $or: [{ $expr: true }, { a: 2 }] }, { $nor: [{ $expr: true }] }]) {
+			assert.throws(() => seeds(filter), { message: '$expr is not allowed in the query predicate for an upsert' }, JSON.stringify(filter));
+		}
+	});
+
+	it('finds the first path pinned twice without comparing every pair', () => {
+		const filter = Object.fromEntries(Array.from({ length: 20_000 }, (_, index) => [`f${index}`, index]));
+		assert.equal(seeds(filter).length, 20_000);
+		assert.throws(() => seeds({ ...filter, $and: [{ f3: 3 }] }), { message: "cannot infer query fields to set, path 'f3' is matched twice" });
+	});
+});
+
+describe('canonical()', () => {
+	it('rebuilds $expr and element conditions', () => {
+		const filter = parseFilter({ $expr: { $eq: ['$a', 1] }, a: { $elemMatch: { $eq: 5 } } });
+		const rebuilt = canonical(filter);
+
+		assert.deepEqual(serialize(rebuilt), { $expr: { $eq: ['$a', 1] }, a: { $elemMatch: { $eq: 5 } } });
+		assert.notEqual(serialize(rebuilt), serialize(filter));
+	});
+});
+
+describe('the nesting cap', () => {
+	it('refuses a clause nested more than 100 levels deep, in every grammar', () => {
+		let deep: object = { a: 1 };
+
+		for (let level = 1; level < 101; level++) deep = { a: deep };
+
+		assert.throws(() => parseDocument(deep), { code: 'NestingDepth' });
+		assert.throws(() => parseFilter({ a: deep }), { code: 'NestingDepth' });
+		assert.throws(() => parseUpdate({ $set: { a: deep } }), { code: 'NestingDepth' });
+		assert.throws(() => parseExpression({ $literal: deep }), { code: 'NestingDepth' });
+	});
+
+	it('checks wide updates in one pass', () => {
+		const set = Object.fromEntries(Array.from({ length: 20_000 }, (_, index) => [`f${index}.v`, index]));
+
+		assert.doesNotThrow(() => parseUpdate({ $set: set }));
+		assert.throws(() => parseUpdate({ $set: { ...set, f19999: 1 } }), { message: 'Updating the path \'f19999\' would create a conflict at \'f19999\'' });
+	});
+});

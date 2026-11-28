@@ -1,6 +1,6 @@
 import type { ArgNode, ExpressionNode, NamedArgsNode } from './nodes.js';
 
-import { defineField, Plain } from '../helpers.js';
+import { defineField, Plain } from '../shared/objects.js';
 
 function serializeArg(arg: ArgNode<any>): unknown {
 	switch (arg.kind) {

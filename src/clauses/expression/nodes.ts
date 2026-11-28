@@ -3,13 +3,15 @@ import type { FieldPath } from '../path.js';
 
 /** One argument of a named-argument operator, typed by its {@link ArgKind}. */
 export type ArgNode<TKind extends ArgKind> =
-	TKind extends 'expr' ? ExpressionNode
-		: TKind extends 'exprs' ? ArrayExpressionNode
-			: TKind extends 'literal' ? LiteralArgNode
-				: TKind extends 'vars' ? VarsArgNode
-					: BranchesArgNode;
+	TKind extends 'exprs' ? ArrayExpressionNode
+		: TKind extends 'expr' | 'exprList' | 'fieldName' | 'probabilities' ? ExpressionNode
+			: TKind extends 'vars' ? VarsArgNode
+				: TKind extends 'branches' ? BranchesArgNode
+					: LiteralArgNode;
 
-/** A list of expressions: an array literal, or a list argument such as `$function`'s `args`. */
+type ArgOf<TKind> = TKind extends ArgKind ? ArgNode<TKind> : never;
+
+/** A list of expressions: an array literal, or a list argument such as `$zip`'s `inputs`. */
 export interface ArrayExpressionNode {
 	items: readonly ExpressionNode[],
 	kind: 'array',
@@ -18,7 +20,7 @@ export interface ArrayExpressionNode {
 
 /** `$switch`'s branches, each `{ case, then }`. */
 export interface BranchesArgNode {
-	branches: readonly NamedArgsNode<{ case: 'expr', then: 'expr' }>[],
+	branches: readonly NamedArgsNode<{ case: 'expr', then: 'expr' }, 'case' | 'then'>[],
 	kind: 'branches',
 	raw?: readonly unknown[]
 }
@@ -34,9 +36,9 @@ export interface DocumentExpressionNode {
 export type ExpressionNode = ArrayExpressionNode | DocumentExpressionNode | ExprOperatorNode | FieldRefNode | ValueNode | VariableNode;
 
 type ExprNodeBySpec<TOperator, TSpec> =
-	TSpec extends { args: infer TArgs, shape: 'named' } ? NamedOperatorNode<TOperator, TArgs>
-		: TSpec extends { args: infer TArgs, shape: 'either' } ? ListOperatorNode<TOperator> | NamedOperatorNode<TOperator, TArgs>
-			: TSpec extends { shape: 'args' } ? ListOperatorNode<TOperator>
+	TSpec extends { args: infer TArgs, shape: 'named' } ? NamedOperatorNode<TOperator, TArgs, RequiredOf<TSpec, TArgs>>
+		: TSpec extends { args: infer TArgs, shape: 'either' } ? ListOperatorNode<TOperator> | NamedOperatorNode<TOperator, TArgs, RequiredOf<TSpec, TArgs>>
+			: TSpec extends { shape: 'args' | 'one' } ? ListOperatorNode<TOperator>
 				: LiteralOperatorNode<TOperator>;
 
 /** The node of operator `TOperator`, shaped by its entry in `EXPR_OPERATORS`. */
@@ -75,17 +77,19 @@ interface LiteralOperatorNode<TOperator> {
 	value: unknown
 }
 
-/** Named arguments, in the order given. */
-export interface NamedArgsNode<TArgs> {
-	args: { readonly [K in keyof TArgs]?: TArgs[K] extends ArgKind ? ArgNode<TArgs[K]> : never },
+/** Named arguments, in the order given; `TRequired` are those mongod refuses the operator without. */
+export interface NamedArgsNode<TArgs, TRequired extends keyof TArgs = never> {
+	args: { readonly [K in Exclude<keyof TArgs, TRequired>]?: ArgOf<TArgs[K]> } & { readonly [K in TRequired]: ArgOf<TArgs[K]> },
 	raw?: object
 }
 
-interface NamedOperatorNode<TOperator, TArgs> extends NamedArgsNode<TArgs> {
+interface NamedOperatorNode<TOperator, TArgs, TRequired extends keyof TArgs> extends NamedArgsNode<TArgs, TRequired> {
 	form: 'named',
 	kind: 'operator',
 	op: TOperator
 }
+
+type RequiredOf<TSpec, TArgs> = TSpec extends { required: readonly (infer TName)[] } ? TName & keyof TArgs : never;
 
 /** A constant: a number, a string not starting with `$`, a boolean, `null`, a `Date`, a BSON value. */
 export interface ValueNode {

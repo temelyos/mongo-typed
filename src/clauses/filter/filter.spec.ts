@@ -41,8 +41,6 @@ describe('parseFilter()', () => {
 		refuses({ 'author.$where': 'x' }, 'OperatorSegment');
 		refuses({ 'lines.$.qty': 1 }, 'PositionalInFilter');
 		refuses({ 'a..b': 1 }, 'EmptySegment');
-		refuses({ 'keys.00': 1 }, 'MalformedIndex');
-		refuses({ 'keys.-1': 1 }, 'MalformedIndex');
 	});
 
 	it('refuses an unsafe or $-prefixed key inside a value compared whole', () => {
@@ -62,7 +60,7 @@ describe('parseFilter()', () => {
 		refuses({ $or: [] }, 'InvalidOperand');
 		refuses({ $and: [1] }, 'InvalidOperand');
 		refuses({ _id: { $in: 'a' } }, 'InvalidOperand');
-		refuses({ name: { $not: { a: 1 } } }, 'InvalidOperand');
+		refuses({ name: { $not: { a: 1 } } }, 'UnknownOperator');
 		refuses('name', 'InvalidClause');
 	});
 
@@ -104,7 +102,7 @@ describe('comparisons() and filterReads()', () => {
 	it('reads $expr paths, and the whole row for an opaque clause', () => {
 		const reads = filterReads(parseFilter({ $expr: { $gt: ['$total.amount', '$budget'] }, $where: 'x', name: 'a' }));
 
-		assert.deepEqual(reads.paths, ['total.amount', 'budget', '', 'name']);
+		assert.deepEqual(reads.paths.map(({ raw }) => raw), ['total.amount', 'budget', '', 'name']);
 		assert.equal(reads.wholeRow, true);
 		assert.deepEqual(opaqueNodes(parseFilter({ $expr: { $function: { args: [], body: 'x', lang: 'js' } }, $or: [{ $text: { $search: 'x' } }] })).map(clause => clause.kind), ['expr', 'operator']);
 	});

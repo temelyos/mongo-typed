@@ -1,9 +1,9 @@
-import type { DocumentNode, DocumentTree } from './document/document.js';
+/** Every grammar in canonical form: each node rebuilt from its parts, as `serialize` builds one nothing was kept for. */
+import type { DocumentNode, DocumentTree } from './document/nodes.js';
 import type { ArgNode, ExpressionNode, NamedArgsNode } from './expression/nodes.js';
+import type { ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './filter/nodes.js';
 import type { ProjectionEntry, ProjectionTree } from './projection/nodes.js';
 import type { StageField, StageNode, UpdateEntry, UpdateTree } from './update/nodes.js';
-
-import { canonicalFilter } from './filter/transforms.js';
 
 function canonicalArg(arg: ArgNode<any>): ArgNode<any> {
 	switch (arg.kind) {
@@ -12,6 +12,26 @@ function canonicalArg(arg: ArgNode<any>): ArgNode<any> {
 		case 'vars': return { kind: 'vars', vars: arg.vars.map(({ name, value }) => ({ name, value: canonicalExpression(value) })) };
 		default: return canonicalExpression(arg);
 	}
+}
+
+function canonicalClause(clause: FilterClause): FilterClause {
+	switch (clause.kind) {
+		case 'expr': return { expression: canonicalExpression(clause.expression), kind: 'expr' };
+		case 'field': return { condition: canonicalCondition(clause.condition), kind: 'field', path: clause.path };
+		case 'logical': return { arms: clause.arms.map(canonicalFilter), kind: 'logical', op: clause.op };
+		case 'operator': return clause;
+	}
+}
+
+function canonicalCondition(condition: ConditionNode): ConditionNode {
+	if (condition.kind === 'equals') return condition;
+
+	const [only, ...others] = condition.ops;
+
+	// A bare regex is a pattern, and a bare object with `$` keys is operators: only other values mean what `$eq` does.
+	if (only?.op === '$eq' && others.length === 0 && !(only.value instanceof RegExp) && !hasOperatorKey(only.value)) return { kind: 'equals', value: only.value };
+
+	return rebuiltOperators(condition);
 }
 
 export function canonicalDocument<TSchema>(document: DocumentTree<TSchema>): DocumentTree<TSchema> {
@@ -31,23 +51,21 @@ function canonicalEntry(entry: UpdateEntry): UpdateEntry {
 		case '$addToSet':
 		case '$push':
 			return entry.form === 'each' ? { each: entry.each, form: 'each', modifiers: entry.modifiers, op: entry.op, path: entry.path } : entry;
-		case '$pull':
-			return { match: entry.match.kind === 'filter' ? { filter: canonicalFilter(entry.match.filter), kind: 'filter' } : entry.match, op: '$pull', path: entry.path };
+		case '$pull': return { match: canonicalMatch(entry.match), op: '$pull', path: entry.path };
 		case '$pullAll': return { op: '$pullAll', path: entry.path, values: entry.values };
 		default: return entry;
 	}
 }
 
-/** `node` rebuilt from its parts, every part as {@link serialize} builds it when nothing was kept as given. */
 export function canonicalExpression(node: ExpressionNode): ExpressionNode {
 	switch (node.kind) {
 		case 'array': return { items: node.items.map(canonicalExpression), kind: 'array' };
 		case 'document': return { entries: node.entries.map(({ key, value }) => ({ key, value: canonicalExpression(value) })), kind: 'document' };
 		case 'operator': {
-			if (node.form === 'literal') return { ...node, raw: undefined };
-			if (node.form === 'named') return { ...node, ...canonicalNamed(node as NamedArgsNode<object>), raw: undefined } as ExpressionNode;
+			if (node.form === 'literal') return { form: 'literal', kind: 'operator', op: node.op, value: node.value } as ExpressionNode;
+			if (node.form === 'named') return { args: canonicalNamed(node as NamedArgsNode<object>).args, form: 'named', kind: 'operator', op: node.op } as ExpressionNode;
 
-			return { ...node, args: node.args.map(canonicalExpression), raw: undefined } as ExpressionNode;
+			return { args: node.args.map(canonicalExpression), form: node.form, kind: 'operator', op: node.op } as ExpressionNode;
 		}
 		default: return node;
 	}
@@ -59,12 +77,36 @@ function canonicalFields(fields: readonly StageField[]): StageField[] {
 		: { key: field.key, kind: 'value', path: field.path, value: canonicalExpression(field.value) }));
 }
 
-function canonicalNamed<TArgs>(named: NamedArgsNode<TArgs>): NamedArgsNode<TArgs> {
+/** `filter` canonical: `{ $eq: value }` alone read as `value` where that means the same, `$expr` and element conditions rebuilt. */
+export function canonicalFilter<TSchema>(filter: FilterTree<TSchema>): FilterTree<TSchema> {
+	return { clauses: filter.clauses.map(canonicalClause), kind: 'filter' };
+}
+
+/** An element's match rebuilt; a condition on the element keeps its `$eq`, which bare would read as a filter. */
+function canonicalMatch(match: ElementMatchNode): ElementMatchNode {
+	if (match.kind === 'filter') return { filter: canonicalFilter(match.filter), kind: 'filter' };
+
+	return { condition: match.condition.kind === 'equals' ? match.condition : rebuiltOperators(match.condition), kind: 'condition' };
+}
+
+function canonicalNamed<TArgs, TRequired extends keyof TArgs>(named: NamedArgsNode<TArgs, TRequired>): NamedArgsNode<TArgs, TRequired> {
 	const args: Record<string, ArgNode<any>> = {};
 
 	for (const [name, arg] of Object.entries(named.args) as [string, ArgNode<any>][]) args[name] = canonicalArg(arg);
 
-	return { args: args as NamedArgsNode<TArgs>['args'] };
+	return { args: args as NamedArgsNode<TArgs, TRequired>['args'] };
+}
+
+function canonicalOperator(node: FilterOperatorNode): FilterOperatorNode {
+	switch (node.op) {
+		case '$all': return { items: node.items.map(item => (item.kind === 'value' ? item : { kind: 'elemMatch', match: canonicalMatch(item.match) })), op: '$all' };
+		case '$elemMatch': return { match: canonicalMatch(node.match), op: '$elemMatch' };
+		case '$in':
+		case '$nin':
+			return { op: node.op, values: node.values };
+		case '$not': return { condition: node.condition.kind === 'operators' ? rebuiltOperators(node.condition) : node.condition, op: '$not' };
+		default: return node;
+	}
 }
 
 export function canonicalProjection(projection: ProjectionTree): ProjectionTree {
@@ -73,7 +115,7 @@ export function canonicalProjection(projection: ProjectionTree): ProjectionTree 
 
 function canonicalProjectionEntry(entry: ProjectionEntry): ProjectionEntry {
 	switch (entry.kind) {
-		case 'elemMatch': return { filter: canonicalFilter(entry.filter), key: entry.key, kind: 'elemMatch', path: entry.path };
+		case 'elemMatch': return { key: entry.key, kind: 'elemMatch', match: canonicalMatch(entry.match), path: entry.path };
 		case 'expression': return { ...entry, expression: canonicalExpression(entry.expression) };
 		case 'flag': return entry;
 		case 'meta': return { key: entry.key, keyword: entry.keyword, kind: 'meta', path: entry.path };
@@ -103,4 +145,12 @@ export function canonicalUpdate<TSchema>(update: UpdateTree<TSchema>): UpdateTre
 		form: 'operators',
 		kind: 'update'
 	};
+}
+
+function hasOperatorKey(value: unknown): boolean {
+	return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).some(key => key.startsWith('$'));
+}
+
+function rebuiltOperators(condition: Extract<ConditionNode, { kind: 'operators' }>): ConditionNode {
+	return { kind: 'operators', ops: condition.ops.map(canonicalOperator) };
 }

@@ -1,9 +1,12 @@
 import type { ExpressionNode } from '../expression/nodes.js';
-import type { ProjectionEntry } from '../projection/nodes.js';
-import type { StageField, UpdateTree } from './nodes.js';
+import type { UpdateTree } from './nodes.js';
 
+import { constantOf } from '../expression/constant.js';
+import { PathMatch } from '../matcher.js';
 import { UPDATE_OPERATORS } from '../operators/update.js';
 import { FieldPath } from '../path.js';
+import { valuesAt } from '../values-at.js';
+import { projectionLeaves, RowPath, stageConstants, stageFieldLeaves } from './constants.js';
 
 /** A value a write stores, and where it comes from. */
 export interface StoredValue {
@@ -16,8 +19,10 @@ export interface StoredValue {
 	kind: 'computed' | 'expression' | 'given' | 'moved',
 	/** The operator, or the pipeline stage, that stores it. */
 	op: string,
-	/** Where it is stored; `''` for the whole row. */
+	/** Where it is stored; an empty path for the whole row. */
 	path: FieldPath,
+	/** For a value found inside one stored whole (`expand`), the path that whole value is stored at. */
+	storedAt?: FieldPath,
 	/** The value given; the expression for `expression`; the operand for `computed`; nothing for `moved`. */
 	value?: unknown
 }
@@ -28,48 +33,11 @@ export interface UpdateWrite {
 	kind: 'removes' | 'renameFrom' | 'renameTo' | 'stores',
 	/** The operator, or the pipeline stage. */
 	op: string,
-	/** `''` for a stage that writes the whole row. */
+	/** An empty path for a stage that writes the whole row. */
 	path: FieldPath
 }
 
-export const RowPath: FieldPath = { field: '', raw: '', segments: [] };
-
-function projectionLeaves(entries: readonly ProjectionEntry[]): ProjectionEntry[] {
-	return entries.flatMap(entry => (entry.kind === 'nested' ? projectionLeaves(entry.entries) : [entry]));
-}
-
-function stageFields(fields: readonly StageField[]): Extract<StageField, { kind: 'value' }>[] {
-	return fields.flatMap(field => (field.kind === 'nested' ? stageFields(field.entries) : [field]));
-}
-
-function storedExpression(op: string, path: FieldPath, expression: ExpressionNode): StoredValue {
-	if (expression.kind === 'value') return { kind: 'given', op, path, value: expression.value };
-	if (expression.kind === 'operator' && expression.op === '$literal') return { kind: 'given', op, path, value: expression.value };
-
-	return { kind: 'expression', op, path, value: expression };
-}
-
-/**
- * What `update` stores, path by path, and where each value comes from: every operator's, each element `$push` and
- * `$addToSet` add, `$rename`'s target, and each field a pipeline stage computes. Operators that only remove store
- * nothing.
- */
-export function storedValues(update: UpdateTree): StoredValue[] {
-	if (update.form === 'pipeline') {
-		return update.stages.flatMap((stage): StoredValue[] => {
-			switch (stage.op) {
-				case '$addFields':
-				case '$set':
-					return stageFields(stage.fields).map(field => storedExpression(stage.op, field.path, field.value));
-				case '$project':
-					return projectionLeaves(stage.projection.entries).flatMap(entry => (entry.kind === 'expression' ? [storedExpression('$project', entry.path, entry.expression)] : []));
-				case '$replaceRoot': return [storedExpression('$replaceRoot', RowPath, stage.newRoot)];
-				case '$replaceWith': return [storedExpression('$replaceWith', RowPath, stage.value)];
-				case '$unset': return [];
-			}
-		});
-	}
-
+function operatorValues(update: Extract<UpdateTree, { form: 'operators' }>): StoredValue[] {
 	return update.clauses.flatMap(({ entries, op }) => entries.flatMap((entry): StoredValue[] => {
 		switch (entry.op) {
 			case '$addToSet':
@@ -90,6 +58,49 @@ export function storedValues(update: UpdateTree): StoredValue[] {
 	}));
 }
 
+function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): StoredValue[] {
+	return update.stages.flatMap((stage): StoredValue[] => {
+		const stored = (path: FieldPath, value: ExpressionNode): StoredValue => {
+			const constant = constantOf(value);
+
+			return constant ? { kind: 'given', op: stage.op, path, value: constant.value } : { kind: 'expression', op: stage.op, path, value };
+		};
+		const constants = stageConstants(stage).map(({ path, value }): StoredValue => ({ kind: 'given', op: stage.op, path, value }));
+
+		switch (stage.op) {
+			case '$addFields':
+			case '$set':
+				return stageFieldLeaves(stage.fields).map(field => stored(field.path, field.value));
+			case '$project':
+				return projectionLeaves(stage.projection.entries).flatMap(entry => (entry.kind === 'expression' ? [stored(entry.path, entry.expression)] : []));
+			case '$replaceRoot': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.newRoot }, ...constants];
+			case '$replaceWith': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.value }, ...constants];
+			case '$unset': return [];
+		}
+	});
+}
+
+/**
+ * What `update` stores, path by path, and where each value comes from: every operator's, each element `$push` and
+ * `$addToSet` add, `$rename`'s target, each expression a pipeline stage computes, and each constant it stores, those
+ * inside a document `$replaceWith` leaves included. Operators that only remove store nothing. With `expand`, a value
+ * stored whole also gives the values inside it at the paths `expand` matches, so a `$set` of `token` is reported at
+ * `token.ciphertext`.
+ */
+export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
+	const found = update.form === 'pipeline' ? pipelineValues(update) : operatorValues(update);
+
+	if (!options.expand) return found;
+
+	return found.flatMap((stored) => {
+		if (stored.kind !== 'given' && stored.kind !== 'computed') return [stored];
+
+		const inside = valuesAt(stored.value, stored.path, options.expand!).filter(({ path }) => path !== stored.path);
+
+		return [stored, ...inside.map(({ path, value }): StoredValue => ({ kind: stored.kind, op: stored.op, path, storedAt: stored.path, value }))];
+	});
+}
+
 /** Every path `update` writes, in order: each operator's path, a `$rename`'s target after its source, and each path a pipeline stage writes. */
 export function writes(update: UpdateTree): UpdateWrite[] {
 	if (update.form === 'pipeline') {
@@ -97,7 +108,7 @@ export function writes(update: UpdateTree): UpdateWrite[] {
 			switch (stage.op) {
 				case '$addFields':
 				case '$set':
-					return stageFields(stage.fields).map(field => ({ kind: 'stores', op: stage.op, path: field.path }));
+					return stageFieldLeaves(stage.fields).map(field => ({ kind: 'stores', op: stage.op, path: field.path }));
 				case '$project':
 					return stage.projection.mode === 'inclusion'
 						? [{ kind: 'stores', op: '$project', path: RowPath }]

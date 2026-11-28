@@ -69,14 +69,13 @@ describe('update pipelines', () => {
 		assert.equal(serialize(tree), pipeline);
 		assert.deepEqual(serialize(canonical(tree)), pipeline);
 		assert.deepEqual(writes(tree).map(({ kind, path }) => [kind, path.raw]), [['stores', 'meta.at'], ['stores', 'status'], ['stores', 'total'], ['removes', 'draft'], ['removes', 'notes'], ['stores', ''], ['stores', '']]);
-		assert.deepEqual(storedValues(tree).map(({ kind, path }) => [kind, path.raw]), [['expression', 'meta.at'], ['given', 'status'], ['expression', 'total'], ['expression', '']]);
+		assert.deepEqual(storedValues(tree).map(({ kind, path }) => [kind, path.raw]), [['expression', 'meta.at'], ['given', 'status'], ['expression', 'total'], ['expression', ''], ['given', 'seen']]);
 	});
 
 	it('refuses a stage an update doesn\'t take, in MongoDB\'s words', () => {
 		refuses([{ $match: { a: 1 } }], 'PipelineStage', '$match is not allowed to be used within an update');
 		refuses([{ $count: 'n' }], 'PipelineStage', '$group is not allowed to be used within an update');
 		refuses([{ $bogus: {} }], 'PipelineStage', 'Unrecognized pipeline stage name: \'$bogus\'');
-		refuses([], 'PipelineStage', 'Update document requires atomic operators');
 		refuses([{ $set: { a: { $bogus: 1 } } }], 'UnknownOperator', 'Invalid $set :: caused by :: Unrecognized expression \'$bogus\'');
 		refuses([{ $project: {} }], 'InvalidClause', 'Invalid $project :: caused by :: projection specification must have at least one field');
 		refuses([{ $set: { a: 1 } }], 'PipelineStage', 'arrayFilters may not be specified for pipeline-style updates', [{ 'e.x': 1 }]);

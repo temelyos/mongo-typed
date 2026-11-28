@@ -3,75 +3,17 @@ import type { ValueTake } from '../sites.js';
 import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { Context, RootContext, within } from '../context.js';
-import { ClauseError } from '../errors.js';
-import { assertLiteral } from '../literal.js';
+import { constantNode } from '../expression/constant.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
+import { mapList, takeValue } from '../shared/walk.js';
 
-/** What a transform of filter values reaches: `expr` adds the literals an `$expr` compares a matched field with (D12). */
+/** What a transform of filter values reaches: `expr` adds the constants an `$expr` compares a matched field with. */
 export interface FilterValueOptions {
 	expr?: boolean
 }
 
 const exprComparisons = new Set(['$cmp', '$eq', '$gt', '$gte', '$lt', '$lte', '$ne']);
-
-/**
- * `filters` folded into one that matches what each matches: an empty one drops out, a lone one comes back as it is,
- * otherwise `{ $and: [...] }` with each whole, so no key of one can clobber another's.
- */
-export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
-	const kept = filters.filter(filter => filter.clauses.length > 0);
-
-	if (kept.length === 0) return filters[0] ?? { clauses: [], kind: 'filter' };
-	if (kept.length === 1) return kept[0]!;
-
-	return { clauses: [{ arms: kept, kind: 'logical', op: '$and' }], kind: 'filter' };
-}
-
-function canonicalClause(clause: FilterClause): FilterClause {
-	switch (clause.kind) {
-		case 'expr': return { expression: clause.expression, kind: 'expr' };
-		case 'field': return { condition: canonicalCondition(clause.condition), kind: 'field', path: clause.path };
-		case 'logical': return { arms: clause.arms.map(canonicalFilter), kind: 'logical', op: clause.op };
-		case 'operator': return clause;
-	}
-}
-
-function canonicalCondition(condition: ConditionNode): ConditionNode {
-	if (condition.kind === 'equals') return condition;
-
-	const [only, ...others] = condition.ops;
-
-	// A bare regex is a pattern, and a bare object with `$` keys is operators: only other values mean what `$eq` does.
-	if (only?.op === '$eq' && others.length === 0 && !(only.value instanceof RegExp) && !hasOperatorKey(only.value)) return { kind: 'equals', value: only.value };
-
-	return { kind: 'operators', ops: condition.ops.map(canonicalOperator) };
-}
-
-/** `filter` with every node rebuilt from its parts, `{ $eq: value }` alone read as `value` where that means the same. */
-export function canonicalFilter<TSchema>(filter: FilterTree<TSchema>): FilterTree<TSchema> {
-	return { clauses: filter.clauses.map(canonicalClause), kind: 'filter' };
-}
-
-function canonicalMatch(match: ElementMatchNode): ElementMatchNode {
-	return match.kind === 'filter' ? { filter: canonicalFilter(match.filter), kind: 'filter' } : { condition: { ...match.condition }, kind: 'condition' };
-}
-
-function canonicalOperator(node: FilterOperatorNode): FilterOperatorNode {
-	switch (node.op) {
-		case '$all': return { items: node.items.map(item => (item.kind === 'value' ? item : { kind: 'elemMatch', match: canonicalMatch(item.match) })), op: '$all' };
-		case '$elemMatch': return { match: canonicalMatch(node.match), op: '$elemMatch' };
-		case '$in':
-		case '$nin':
-			return { op: node.op, values: node.values };
-		case '$not': return { condition: node.condition.kind === 'operators' ? { kind: 'operators', ops: node.condition.ops.map(canonicalOperator) } : node.condition, op: '$not' };
-		default: return node;
-	}
-}
-
-function hasOperatorKey(value: unknown): boolean {
-	return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).some(key => key.startsWith('$'));
-}
 
 function mapAllItem(item: AllItemNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): AllItemNode {
 	if (item.kind === 'elemMatch') {
@@ -139,7 +81,7 @@ export function mapElementMatch(node: ElementMatchNode, path: FieldPath, match: 
 	return condition === node.condition ? node : { condition, kind: 'condition' };
 }
 
-/** An `$expr`'s literals compared with a field `match` matches: `[$path, value]` in a comparison, the list of `$in`. */
+/** An `$expr`'s constants compared with a field `match` matches: `[$path, value]` in a comparison, the list of `$in`. */
 function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake, context: Context): ExpressionNode {
 	switch (node.kind) {
 		case 'array': {
@@ -168,11 +110,14 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 
 							return items === side.items ? side : { items, kind: 'array' };
 						}
-						if (side.kind !== 'value') return side;
+						const given = side.kind === 'value' || (side.kind === 'operator' && side.op === '$literal') ? side.value : undefined;
 
-						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: side.value });
+						if (given === undefined && side.kind !== 'value') return side;
 
-						return Object.is(value, side.value) ? side : { kind: 'value', value };
+						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: given }, true);
+
+						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression.
+						return Object.is(value, given) ? side : constantNode(value);
 					};
 					const args = mapList(node.args, side => (rowFieldRef(side) ? side : mapLiteral(side)));
 
@@ -197,19 +142,6 @@ export function mapFilterTree<TSchema>(filter: FilterTree<TSchema>, match: PathM
 	const clauses = mapList(filter.clauses, clause => mapClause(clause, match, take, options, context, base));
 
 	return clauses === filter.clauses ? filter : { clauses, kind: 'filter' };
-}
-
-/** @internal `list` with each item mapped; the same list when none changes. */
-export function mapList<T>(list: readonly T[], map: (item: T, index: number) => T): readonly T[] {
-	let result: T[] | undefined;
-
-	for (const [index, item] of list.entries()) {
-		const mapped = map(item, index);
-
-		if (mapped !== item) (result ??= list.slice())[index] = mapped;
-	}
-
-	return result ?? list;
 }
 
 function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): FilterOperatorNode {
@@ -255,34 +187,10 @@ function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch
 	}
 }
 
-/**
- * `filters` folded into one that matches what any matches: a lone one comes back as it is, one matching everything
- * (empty) makes the fold match everything, otherwise `{ $or: [...] }`.
- */
-export function orFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
-	if (filters.length === 0) throw new ClauseError('InvalidClause', '', 'or() needs at least one filter');
-
-	const empty = filters.find(filter => filter.clauses.length === 0);
-
-	if (empty) return empty;
-	if (filters.length === 1) return filters[0]!;
-
-	return { clauses: [{ arms: filters, kind: 'logical', op: '$or' }], kind: 'filter' };
-}
-
 /** `node` as the path of the row it reads, when it is `'$path'` or `'$$ROOT.path'`/`'$$CURRENT.path'`. */
 function rowFieldRef(node: ExpressionNode): FieldPath | undefined {
 	if (node.kind === 'fieldRef') return node.path;
 	if (node.kind === 'variable' && (node.name === 'ROOT' || node.name === 'CURRENT') && node.path) return parsePath(node.path.raw, 'expression');
 
 	return undefined;
-}
-
-/** `take`'s value for `site`, refused where it would read as something else: operators, or a key no field may have. */
-export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0]): unknown {
-	const value = take(site);
-
-	if (!Object.is(value, site.value)) assertLiteral(value, site.path.raw);
-
-	return value;
 }

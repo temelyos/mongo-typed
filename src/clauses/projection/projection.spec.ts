@@ -8,7 +8,8 @@ describe('parseProjection()', () => {
 		for (const projection of [
 			{ 'name': 1, 'owner.name': true, 'score': { $meta: 'textScore' } },
 			{ _id: 0, secret: 0, tags: { $slice: [1, 2] } },
-			{ 'lines': { $elemMatch: { qty: { $gt: 1 } } }, 'tags.$': 1 },
+			{ lines: { $elemMatch: { qty: { $gt: 1 } } }, tags: { $elemMatch: { $gt: 1 } } },
+			{ 'tags.$': 1, 'total': 1 },
 			{ owner: { name: 1 }, total: { $add: ['$a', 1] } }
 		]) {
 			const tree = parseProjection(projection);

@@ -1,0 +1,42 @@
+import type { FilterTree } from './nodes.js';
+
+import { ClauseError } from '../errors.js';
+import { assertQueryPlan } from './plan.js';
+
+/**
+ * `filters` folded into one that matches what each matches: an empty one drops out, a lone one comes back as it is,
+ * otherwise `{ $and: [...] }` with each whole, so no key of one can clobber another's. Refuses a fold mongod would
+ * refuse: two `$near`s, two `$text`s, or `$text` beside `$near`.
+ */
+export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
+	const kept = filters.filter(filter => filter.clauses.length > 0);
+
+	if (kept.length === 0) return filters[0] ?? { clauses: [], kind: 'filter' };
+	if (kept.length === 1) return kept[0]!;
+
+	const folded: FilterTree<TSchema> = { clauses: [{ arms: kept, kind: 'logical', op: '$and' }], kind: 'filter' };
+
+	assertQueryPlan(folded);
+
+	return folded;
+}
+
+/**
+ * `filters` folded into one that matches what any matches: a lone one comes back as it is, one matching everything
+ * (empty) makes the fold match everything, otherwise `{ $or: [...] }`. Refuses a fold mongod would refuse or might:
+ * `$near` under `$or`, and `$text` under `$or`, which mongod serves only where every other arm is indexed.
+ */
+export function orFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
+	if (filters.length === 0) throw new ClauseError('InvalidClause', '', 'or() needs at least one filter');
+
+	const empty = filters.find(filter => filter.clauses.length === 0);
+
+	if (empty) return empty;
+	if (filters.length === 1) return filters[0]!;
+
+	const folded: FilterTree<TSchema> = { clauses: [{ arms: filters, kind: 'logical', op: '$or' }], kind: 'filter' };
+
+	assertQueryPlan(folded, { textUnderOr: true });
+
+	return folded;
+}

@@ -51,7 +51,6 @@ export type BooleanExpr<TInput extends object> =
 	| { $not: [Expr<TInput>] }
 	| { $or: Expr<TInput>[] }
 	| { $regexMatch: { input: StringExpr<TInput>, options?: StringExpr<TInput>, regex: StringExpr<TInput> } }
-	| { $sampleRate: number }
 	| { $setEquals: [ArrayExpr<TInput>, ArrayExpr<TInput>] }
 	| { $setIsSubset: [ArrayExpr<TInput>, ArrayExpr<TInput>] }
 	| { $toBool: Expr<TInput> };
@@ -65,9 +64,9 @@ export type ConditionalExpr<TInput extends object> =
 export type CustomCode = ((...args: any[]) => unknown) | string;
 
 /** Operators that run JavaScript: what they read can't be known from the expression. */
-export type CustomExpr<TInput extends object> =
-	| { $accumulator: { accumulate: CustomCode, accumulateArgs: Expr<TInput>[], finalize?: CustomCode, init: CustomCode, initArgs?: Expr<TInput>[], lang: 'js', merge: CustomCode } }
-	| { $function: { args: Expr<TInput>[], body: CustomCode, lang: 'js' } };
+export interface CustomExpr<TInput extends object> {
+	$function: { args: Expr<TInput> | Expr<TInput>[], body: CustomCode, lang: 'js' }
+}
 
 export type DateExpr<TInput extends object> =
 	| Date
@@ -250,7 +249,7 @@ export type NumericExpr<TInput extends object> =
 	| { $bsonSize: Expr<TInput> }
 	| { $ceil: NumericExpr<TInput> }
 	| { $cmp: [Expr<TInput>, Expr<TInput>] }
-	| { $convert: { input: Expr<TInput>, onError?: Expr<TInput>, onNull?: Expr<TInput>, to: BsonType | BsonTypeNumeric } }
+	| { $convert: { format?: StringExpr<TInput>, input: Expr<TInput>, onError?: Expr<TInput>, onNull?: Expr<TInput>, to: BsonType | BsonTypeNumeric } }
 	| { $cos: NumericExpr<TInput> }
 	| { $cosh: NumericExpr<TInput> }
 	| { $dateDiff: { endDate: DateExpr<TInput>, startDate: DateExpr<TInput>, startOfWeek?: StringExpr<TInput>, timezone?: StringExpr<TInput>, unit: StringExpr<TInput> } }

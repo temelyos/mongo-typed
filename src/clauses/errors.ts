@@ -12,6 +12,7 @@ export type ClauseErrorCode =
 	| 'MatchedTwice'
 	| 'MissingArrayFilter'
 	| 'MixedOperators'
+	| 'NestingDepth'
 	| 'NotPlainData'
 	| 'OperatorSegment'
 	| 'PathConflict'
@@ -19,6 +20,7 @@ export type ClauseErrorCode =
 	| 'PipelineStage'
 	| 'PositionalInFilter'
 	| 'RenameTarget'
+	| 'UndefinedVariable'
 	| 'UnknownOperator'
 	| 'UnsafeKey'
 	| 'UnusedArrayFilter';
@@ -34,6 +36,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'MatchedTwice',
 	'MissingArrayFilter',
 	'MixedOperators',
+	'NestingDepth',
 	'NotPlainData',
 	'OperatorSegment',
 	'PathConflict',
@@ -41,6 +44,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'PipelineStage',
 	'PositionalInFilter',
 	'RenameTarget',
+	'UndefinedVariable',
 	'UnknownOperator',
 	'UnsafeKey',
 	'UnusedArrayFilter'

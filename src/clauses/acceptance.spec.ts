@@ -70,12 +70,19 @@ describe('acceptance: round trip', () => {
 		}
 	});
 
-	it('accepts most of what the arbitraries draw', () => {
-		const filters = fc.sample(arbFilter(), { numRuns: 300, seed: 1 });
-		const updates = fc.sample(arbUpdate(), { numRuns: 300, seed: 1 });
+	it('accepts at least 90% of what each arbitrary draws, so the properties above test parsed trees', () => {
+		const rate = (raws: readonly unknown[], parse: (raw: any) => unknown) => raws.filter(raw => accepted(() => parse(raw)) !== undefined).length / raws.length;
+		const sample = <T>(arbitrary: fc.Arbitrary<T>) => fc.sample(arbitrary, { numRuns: 500, seed: 1 });
 
-		assert.ok(filters.filter(raw => accepted(() => parseFilter(raw))).length > 200, 'filters accepted');
-		assert.ok(updates.filter(({ arrayFilters, update }) => accepted(() => parseUpdate(update, { arrayFilters }))).length > 200, 'updates accepted');
+		for (const [name, found] of [
+			['filters', rate(sample(arbFilter()), parseFilter)],
+			['updates', rate(sample(arbUpdate()), ({ arrayFilters, update }) => parseUpdate(update, { arrayFilters }))],
+			['expressions', rate(sample(arbExpression()), parseExpression)],
+			['projections', rate(sample(arbProjection()), parseProjection)],
+			['documents', rate(sample(arbDocument()), parseDocument)]
+		] as const) {
+			assert.ok(found >= 0.9, `${name}: ${Math.round(found * 100)}% accepted`);
+		}
 	});
 });
 
@@ -87,8 +94,9 @@ describe('acceptance: closure', () => {
 
 			if (!a || !b) return;
 
-			for (const tree of [mapValues(a, () => true, changeEach), mapValues(a, () => true, changeEach, { expr: true }), and(a, b), or(a, b), canonical(a)]) {
-				parseFilter(serialize(tree));
+			// and() and or() refuse a fold mongod's planner refuses; what they return parses.
+			for (const tree of [mapValues(a, () => true, changeEach), mapValues(a, () => true, changeEach, { expr: true }), accepted(() => and(a, b)), accepted(() => or(a, b)), canonical(a)]) {
+				if (tree) parseFilter(serialize(tree));
 			}
 		}), { numRuns: NUM_RUNS });
 

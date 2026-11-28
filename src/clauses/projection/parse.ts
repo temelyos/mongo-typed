@@ -2,10 +2,12 @@ import type { ProjectionEntry, ProjectionTree } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
-import { parseFilterTree } from '../filter/parse.js';
-import { bsonText, isPathUnder, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../helpers.js';
+import { parseElementMatch } from '../filter/parse.js';
 import { META_KEYWORDS, MetaKeyword } from '../operators/projection.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
+import { bsonText, isPathUnder, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
+import { PathTrie } from '../shared/path-trie.js';
+import { numericValue } from '../shared/values.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /** An entry read before the projection's mode is known: a leaf's expression is parsed once the mode allows one. */
@@ -21,15 +23,29 @@ interface Leaf {
 	role: 'computed' | 'excluded' | 'included' | 'neutral'
 }
 
-/** Refuses `path` where it collides with one of `earlier`, as MongoDB words it. */
-export function assertNoCollision(prefix: string, earlier: readonly string[], path: string): void {
-	const other = earlier.find(each => pathsOverlap(each, path));
+/** Refuses `path` where it collides with a path of `earlier`, as MongoDB words it. */
+export function assertNoCollision(prefix: string, earlier: PathTrie, path: string): void {
+	const other = earlier.overlap(path)?.raw;
 
 	if (other === undefined) return;
 
 	throw new ClauseError('PathConflict', path, isPathUnder(other, path)
 		? `${prefix}Path collision at ${path} remaining portion ${path.slice(other.length + 1)}`
 		: `${prefix}Path collision at ${path}`);
+}
+
+/** A find projection takes one positional `.$`, kept with a truthy flag, and none beside `$elemMatch`. */
+function assertPositional(leaves: readonly Leaf[]): void {
+	const positional = leaves.filter(({ path }) => path.segments.at(-1)?.kind === 'positional');
+
+	if (positional.length === 0) return;
+	if (positional.length > 1) throw new ClauseError('InvalidClause', positional[1]!.path.raw, 'Cannot specify more than one positional projection per query.');
+
+	const [leaf] = positional as [Leaf];
+
+	if (leaf.role === 'excluded') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with exclusion');
+	if (leaf.role !== 'included') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with an expression or sub object');
+	if (leaves.some(({ entry }) => entry?.kind === 'elemMatch')) throw new ClauseError('InvalidClause', leaf.path.raw, 'Cannot specify positional operator and $elemMatch.');
 }
 
 /** Refuses a `$`-prefixed, empty or unsafe segment of a stage's field path, in MongoDB's words. */
@@ -44,10 +60,10 @@ export function assertStageFieldPath(stage: string, path: string): void {
 }
 
 /**
- * `raw` read as a projection. A find's (the default) takes `$meta`, `$slice`, `$elemMatch` and a trailing `.$`; an
- * aggregation `$project` stage's reads any operator object as an expression. Refuses what MongoDB refuses reading
- * one: a path collision, an empty sub-projection, exclusion beside inclusion (`_id` aside), an expression in an
- * exclusion, and an unknown operator.
+ * `raw` read as a projection, as mongod 8.0 reads one. A find's (the default) takes `$meta`, `$slice`, `$elemMatch` on
+ * a top-level field, and one positional `.$` (kept, never beside `$elemMatch`); an aggregation `$project` stage's
+ * reads any operator object as an expression. Refuses a path collision, an empty sub-projection, exclusion beside
+ * inclusion (`_id` aside), an expression in an exclusion, and an unknown operator.
  */
 export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver } = {}): ProjectionTree {
 	const grammar = options.grammar ?? 'find';
@@ -59,6 +75,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 	if (Object.keys(raw).length === 0 && isStage) throw invalid('', 'projection specification must have at least one field');
 
 	const leaves: Leaf[] = [];
+	const collisions = new PathTrie();
 	const read = (object: Record<string, unknown>, at: string): Draft[] => ownEntries(object).map(([key, value]): Draft => {
 		const raw = joinPath(at, key);
 
@@ -74,13 +91,17 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 
 		const leaf = readLeaf(key, path, value, isStage, options.resolve);
 
-		assertNoCollision(prefix, leaves.map(other => other.path.raw), raw);
+		assertNoCollision(prefix, collisions, raw);
+		collisions.add(raw);
 		leaves.push(leaf);
 
 		return { kind: 'leaf', leaf };
 	});
 
 	const drafts = read(raw, '');
+
+	if (!isStage) assertPositional(leaves);
+
 	const deciding = leaves.filter(({ path, role }) => role !== 'neutral' && (path.raw !== '_id' || role === 'computed'));
 	const first = deciding[0] ?? leaves.find(leaf => leaf.role !== 'neutral');
 	const mode = first === undefined ? (isStage ? 'inclusion' : 'exclusion') : first.role === 'excluded' ? 'exclusion' : 'inclusion';
@@ -88,7 +109,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 	for (const { given, path: { raw: path }, role } of deciding) {
 		if (mode === 'inclusion' && role === 'excluded') throw invalid(path, `Cannot do exclusion on field ${path} in inclusion projection`);
 		if (mode === 'exclusion' && role === 'included') throw invalid(path, `Cannot do inclusion on field ${path} in exclusion projection`);
-		if (mode === 'exclusion' && role === 'computed') throw invalid(path, `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection`);
+		if (mode === 'exclusion' && role === 'computed') throw invalid(path, isStage ? `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection` : 'Cannot use expression other than $meta in exclusion projection');
 	}
 
 	for (const leaf of leaves) {
@@ -118,22 +139,31 @@ function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean
 
 	switch (only) {
 		case '$elemMatch': {
-			const filter = parseFilterTree(value['$elemMatch'], { at: joinPath(path.raw, '$elemMatch'), grammar: 'filter', prefix: path.raw.split('.'), resolve });
+			if (path.segments.length > 1) throw new ClauseError('InvalidClause', path.raw, 'Cannot use $elemMatch projection on a nested field.');
 
-			return { entry: { filter, key, kind: 'elemMatch', path, raw: value }, given: value, key, path, role: 'included' };
+			const operand = value['$elemMatch'];
+
+			if (!isPlainObject(operand)) throw new ClauseError('InvalidClause', path.raw, `elemMatch: Invalid argument, object required, but got ${typeof operand === 'number' ? 'int' : typeof operand}`);
+
+			const match = parseElementMatch(operand, joinPath(path.raw, '$elemMatch'), { at: path.raw, grammar: 'filter', prefix: [], resolve }, path);
+
+			return { entry: { key, kind: 'elemMatch', match, path, raw: value }, given: value, key, path, role: 'neutral' };
 		}
 		case '$meta': {
 			const keyword = value['$meta'];
 
-			if (!(META_KEYWORDS as readonly unknown[]).includes(keyword)) throw new ClauseError('InvalidOperand', path.raw, `Unsupported argument to $meta: ${bsonText(keyword)}`);
+			if (!(META_KEYWORDS as readonly unknown[]).includes(keyword)) throw new ClauseError('InvalidOperand', path.raw, `Unsupported $meta field: ${String(keyword)}`);
 
 			return { entry: { key, keyword: keyword as MetaKeyword, kind: 'meta', path, raw: value }, given: value, key, path, role: 'neutral' };
 		}
 		case '$slice': {
 			const slice = value['$slice'];
+			const pair = Array.isArray(slice) ? slice.map(numericValue) : [];
+			const isNumber = numericValue(slice) !== undefined;
+			const isPair = pair.length === 2 && pair.every(item => item !== undefined) && pair[1]! > 0;
 
-			if (typeof slice !== 'number' && !(Array.isArray(slice) && slice.length === 2 && slice.every(item => typeof item === 'number'))) {
-				throw new ClauseError('InvalidOperand', path.raw, '$slice takes a number or an array of two numbers');
+			if (!isNumber && !isPair) {
+				throw new ClauseError('InvalidOperand', path.raw, Array.isArray(slice) ? 'First argument to $slice must be an array, but is of type: int' : `Invalid $slice syntax. The given syntax ${bsonText(value)} did not match the find() syntax`);
 			}
 
 			return { entry: { key, kind: 'slice', path, raw: value, value: slice as [number, number] | number }, given: value, key, path, role: 'neutral' };

@@ -1,68 +1,101 @@
 /**
- * The query operators of MongoDB 8.0 (`MONGODB_VERSION`)
- * (https://www.mongodb.com/docs/v8.0/reference/operator/query/), by where they sit and what they take:
- * - `top`: a key of a filter beside field paths (`$and`, `$expr`, `$text`, ...);
- * - `field`: a key of a field's condition (`$eq`, `$in`, `$near`, ...);
- * - `geometry`: a key inside a geospatial operator's operand, kept as part of that operand.
- *
- * Operands: `value` is one value; `values` a list of them; `filters` a nonempty list of filters; `expression` an
- * aggregation expression; `condition` a condition (`$not`); `match` an element filter or condition (`$elemMatch`);
- * `all` a list of values or of `$elemMatch` conditions. `isFieldValue` marks the operands that are values of the
- * field itself, which a transform of field values rewrites.
+ * The query operators of MongoDB 8.0 (https://www.mongodb.com/docs/v8.0/reference/operator/query/), by where they sit
+ * and the operand mongod 8.0.17 takes:
+ * - `place`: `top` is a key of a filter beside its fields (`$and`, `$expr`, `$text`); `field` a key of a field's
+ *   condition; `geometry` a key inside a geospatial operand, kept as part of it;
+ * - `operand`: the rule the parser checks the operand by (see `filter/operands.ts`);
+ * - `isTopLevelOnly`: refused inside `$elemMatch`; `isAlone`: refused beside another operator of its condition;
+ *   `isFieldValue`: the operand is a value of the field, which a transform of values rewrites.
+ * Geometry is checked for its outer shape only: a geospatial operand's coordinates are mongod's to judge.
  */
+
+/** The rules a filter operator's operand is checked by. */
+export type FilterOperand =
+	| 'all'
+	| 'bits'
+	| 'comment'
+	| 'condition'
+	| 'distance'
+	| 'equality'
+	| 'exists'
+	| 'expression'
+	| 'filters'
+	| 'geoIntersects'
+	| 'geometry'
+	| 'geoWithin'
+	| 'jsonSchema'
+	| 'match'
+	| 'mod'
+	| 'near'
+	| 'options'
+	| 'range'
+	| 'regex'
+	| 'sampleRate'
+	| 'size'
+	| 'text'
+	| 'type'
+	| 'values'
+	| 'where';
 
 export interface FilterOperatorSpec {
 	category: 'array' | 'bitwise' | 'comparison' | 'element' | 'evaluation' | 'geospatial' | 'logical' | 'miscellaneous',
+	isAlone?: true,
 	isFieldValue?: true,
-	operand: 'all' | 'condition' | 'expression' | 'filters' | 'match' | 'value' | 'values',
+	isTopLevelOnly?: true,
+	operand: FilterOperand,
 	place: 'field' | 'geometry' | 'top'
 }
 
-// eslint-disable-next-line @temelyos/naming-convention -- Named as MongoDB's operator tables are, beside UNSAFE_KEYS and UPDATE_STAGES.
 export const FILTER_OPERATORS = {
 	$all: { category: 'array', isFieldValue: true, operand: 'all', place: 'field' },
 	$and: { category: 'logical', operand: 'filters', place: 'top' },
-	$bitsAllClear: { category: 'bitwise', operand: 'value', place: 'field' },
-	$bitsAllSet: { category: 'bitwise', operand: 'value', place: 'field' },
-	$bitsAnyClear: { category: 'bitwise', operand: 'value', place: 'field' },
-	$bitsAnySet: { category: 'bitwise', operand: 'value', place: 'field' },
-	$box: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$center: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$centerSphere: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$comment: { category: 'miscellaneous', operand: 'value', place: 'top' },
+	$bitsAllClear: { category: 'bitwise', operand: 'bits', place: 'field' },
+	$bitsAllSet: { category: 'bitwise', operand: 'bits', place: 'field' },
+	$bitsAnyClear: { category: 'bitwise', operand: 'bits', place: 'field' },
+	$bitsAnySet: { category: 'bitwise', operand: 'bits', place: 'field' },
+	$box: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$center: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$centerSphere: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$comment: { category: 'miscellaneous', operand: 'comment', place: 'top' },
 	$elemMatch: { category: 'array', operand: 'match', place: 'field' },
-	$eq: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
-	$exists: { category: 'element', operand: 'value', place: 'field' },
-	$expr: { category: 'evaluation', operand: 'expression', place: 'top' },
-	$geoIntersects: { category: 'geospatial', operand: 'value', place: 'field' },
-	$geometry: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$geoWithin: { category: 'geospatial', operand: 'value', place: 'field' },
-	$gt: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
-	$gte: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
+	$eq: { category: 'comparison', isFieldValue: true, operand: 'equality', place: 'field' },
+	$exists: { category: 'element', operand: 'exists', place: 'field' },
+	$expr: { category: 'evaluation', isTopLevelOnly: true, operand: 'expression', place: 'top' },
+	$geoIntersects: { category: 'geospatial', isAlone: true, operand: 'geoIntersects', place: 'field' },
+	$geometry: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$geoWithin: { category: 'geospatial', isAlone: true, operand: 'geoWithin', place: 'field' },
+	$gt: { category: 'comparison', isFieldValue: true, operand: 'range', place: 'field' },
+	$gte: { category: 'comparison', isFieldValue: true, operand: 'range', place: 'field' },
 	$in: { category: 'comparison', isFieldValue: true, operand: 'values', place: 'field' },
-	$jsonSchema: { category: 'evaluation', operand: 'value', place: 'top' },
-	$lt: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
-	$lte: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
-	$maxDistance: { category: 'geospatial', operand: 'value', place: 'field' },
-	$minDistance: { category: 'geospatial', operand: 'value', place: 'field' },
-	$mod: { category: 'evaluation', operand: 'value', place: 'field' },
-	$ne: { category: 'comparison', isFieldValue: true, operand: 'value', place: 'field' },
-	$near: { category: 'geospatial', operand: 'value', place: 'field' },
-	$nearSphere: { category: 'geospatial', operand: 'value', place: 'field' },
+	$jsonSchema: { category: 'evaluation', operand: 'jsonSchema', place: 'top' },
+	$lt: { category: 'comparison', isFieldValue: true, operand: 'range', place: 'field' },
+	$lte: { category: 'comparison', isFieldValue: true, operand: 'range', place: 'field' },
+	$maxDistance: { category: 'geospatial', operand: 'distance', place: 'field' },
+	$minDistance: { category: 'geospatial', operand: 'distance', place: 'field' },
+	$mod: { category: 'evaluation', operand: 'mod', place: 'field' },
+	$ne: { category: 'comparison', isFieldValue: true, operand: 'range', place: 'field' },
+	$near: { category: 'geospatial', operand: 'near', place: 'field' },
+	$nearSphere: { category: 'geospatial', operand: 'near', place: 'field' },
 	$nin: { category: 'comparison', isFieldValue: true, operand: 'values', place: 'field' },
 	$nor: { category: 'logical', operand: 'filters', place: 'top' },
 	$not: { category: 'logical', operand: 'condition', place: 'field' },
-	$options: { category: 'evaluation', operand: 'value', place: 'field' },
+	$options: { category: 'evaluation', operand: 'options', place: 'field' },
 	$or: { category: 'logical', operand: 'filters', place: 'top' },
-	$polygon: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$regex: { category: 'evaluation', operand: 'value', place: 'field' },
-	$sampleRate: { category: 'miscellaneous', operand: 'value', place: 'top' },
-	$size: { category: 'array', operand: 'value', place: 'field' },
-	$text: { category: 'evaluation', operand: 'value', place: 'top' },
-	$type: { category: 'element', operand: 'value', place: 'field' },
-	$uniqueDocs: { category: 'geospatial', operand: 'value', place: 'geometry' },
-	$where: { category: 'evaluation', operand: 'value', place: 'top' }
+	$polygon: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$regex: { category: 'evaluation', operand: 'regex', place: 'field' },
+	$sampleRate: { category: 'miscellaneous', isTopLevelOnly: true, operand: 'sampleRate', place: 'top' },
+	$size: { category: 'array', operand: 'size', place: 'field' },
+	$text: { category: 'evaluation', isTopLevelOnly: true, operand: 'text', place: 'top' },
+	$type: { category: 'element', operand: 'type', place: 'field' },
+	$uniqueDocs: { category: 'geospatial', operand: 'geometry', place: 'geometry' },
+	$where: { category: 'evaluation', isTopLevelOnly: true, operand: 'where', place: 'top' }
 } as const satisfies Record<`$${string}`, FilterOperatorSpec>;
+
+/** The specifiers `$geoWithin` takes one of; `$geoIntersects` takes `$geometry` alone. */
+export const GEO_WITHIN_SHAPES = ['$box', '$center', '$centerSphere', '$geometry', '$polygon'] as const;
+
+/** The flags `$options` and a regex may carry. */
+export const REGEX_FLAGS = 'imsux';
 
 export type FieldOperator = { [K in keyof typeof FILTER_OPERATORS]: typeof FILTER_OPERATORS[K]['place'] extends 'field' ? K : never }[keyof typeof FILTER_OPERATORS];
 

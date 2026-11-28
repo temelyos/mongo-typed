@@ -17,7 +17,6 @@ export interface UpdateOperatorSpec {
 	stores: 'added' | 'computed' | 'given' | 'moved' | 'nothing'
 }
 
-// eslint-disable-next-line @temelyos/naming-convention -- Named as MongoDB's operator tables are, beside UNSAFE_KEYS and UPDATE_STAGES.
 export const UPDATE_OPERATORS = {
 	$addToSet: { createsPath: true, isArrayOnly: true, stores: 'added' },
 	$bit: { createsPath: true, stores: 'computed' },

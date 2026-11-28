@@ -1,8 +1,8 @@
 import type { ProjectionEntry, ProjectionTree } from './nodes.js';
 
 import { serializeExpression } from '../expression/serialize.js';
-import { serializeFilter } from '../filter/serialize.js';
-import { defineField, Plain } from '../helpers.js';
+import { serializeElementMatch } from '../filter/serialize.js';
+import { defineField, Plain } from '../shared/objects.js';
 
 function serializeEntries(entries: readonly ProjectionEntry[]): Plain {
 	const result: Plain = {};
@@ -14,7 +14,7 @@ function serializeEntries(entries: readonly ProjectionEntry[]): Plain {
 
 function serializeEntry(entry: ProjectionEntry): unknown {
 	switch (entry.kind) {
-		case 'elemMatch': return entry.raw ?? { $elemMatch: serializeFilter(entry.filter) };
+		case 'elemMatch': return entry.raw ?? { $elemMatch: serializeElementMatch(entry.match) };
 		case 'expression': return serializeExpression(entry.expression);
 		case 'flag': return entry.value;
 		case 'meta': return entry.raw ?? { $meta: entry.keyword };

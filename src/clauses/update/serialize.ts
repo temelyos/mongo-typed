@@ -2,8 +2,8 @@ import type { StageField, StageNode, UpdateClause, UpdateEntry, UpdateTree } fro
 
 import { serializeExpression } from '../expression/serialize.js';
 import { serializeCondition, serializeElementMatch } from '../filter/serialize.js';
-import { defineField, Plain } from '../helpers.js';
 import { serializeProjection } from '../projection/serialize.js';
+import { defineField, Plain } from '../shared/objects.js';
 
 function serializeClause(clause: UpdateClause): Plain {
 	if (clause.raw) return clause.raw as Plain;

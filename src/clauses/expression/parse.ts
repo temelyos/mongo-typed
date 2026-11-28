@@ -38,7 +38,7 @@ function parseArg(kind: ArgKind, value: unknown, scope: ExpressionScope): ArgNod
 			if (!Array.isArray(value)) throw new ClauseError('InvalidOperand', scope.at, '$switch requires an array of branches');
 
 			return {
-				branches: value.map((branch, index) => parseNamed('$switch', branch, { case: 'expr', then: 'expr' }, { ...scope, at: joinPath(scope.at, String(index)) })),
+				branches: value.map((branch, index) => parseNamed('$switch', branch, { case: 'expr', then: 'expr' }, { ...scope, at: joinPath(scope.at, String(index)) }, ['case', 'then'])),
 				kind: 'branches',
 				raw: value
 			};
@@ -106,7 +106,7 @@ export function parseExpression(raw: unknown, scope: ExpressionScope = { at: '' 
 	};
 }
 
-function parseNamed(op: string, operand: unknown, args: Readonly<Record<string, ArgKind>>, scope: ExpressionScope): NamedArgsNode<Record<string, ArgKind>> {
+function parseNamed(op: string, operand: unknown, args: Readonly<Record<string, ArgKind>>, scope: ExpressionScope, required: readonly string[] = []): NamedArgsNode<Record<string, ArgKind>> {
 	const entries = documentEntries(operand);
 
 	if (!entries) throw new ClauseError('InvalidOperand', scope.at, `${op} only supports an object as its argument`);
@@ -120,6 +120,10 @@ function parseNamed(op: string, operand: unknown, args: Readonly<Record<string, 
 
 		parsed[name] = parseArg(kind, value, { ...scope, at: joinPath(scope.at, name) });
 	}
+
+	const missing = required.find(name => !Object.hasOwn(parsed, name));
+
+	if (missing !== undefined) throw new ClauseError('InvalidOperand', scope.at, `${op} requires '${missing}' to be specified`);
 
 	return { args: parsed, raw: operand as object };
 }
@@ -139,7 +143,7 @@ function parseOperator(op: string, operand: unknown, raw: object, scope: Express
 			const entries = documentEntries(operand);
 
 			if (entries && entries.length > 0 && !entries[0]![0].startsWith('$')) {
-				return { ...parseNamed(op, operand, spec.args, at), form: 'named', kind: 'operator', op, raw } as ExprOperatorNode;
+				return { ...parseNamed(op, operand, spec.args, at, (spec as { required?: readonly string[] }).required), form: 'named', kind: 'operator', op, raw } as ExprOperatorNode;
 			}
 
 			return (Array.isArray(operand)
@@ -153,7 +157,7 @@ function parseOperator(op: string, operand: unknown, raw: object, scope: Express
 		case 'literal':
 			return { form: 'literal', kind: 'operator', op, raw, value: operand } as ExprOperatorNode;
 		case 'named':
-			return { ...parseNamed(op, operand, spec.args, at), form: 'named', kind: 'operator', op, raw } as ExprOperatorNode;
+			return { ...parseNamed(op, operand, spec.args, at, (spec as { required?: readonly string[] }).required), form: 'named', kind: 'operator', op, raw } as ExprOperatorNode;
 	}
 }
 

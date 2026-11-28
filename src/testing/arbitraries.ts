@@ -68,7 +68,8 @@ function arbCondition(element: fc.Arbitrary<Record<string, unknown>>): fc.Arbitr
 		fc.tuple(fc.constant('$near'), fc.constant({ $geometry: { coordinates: [1, 2], type: 'Point' }, $maxDistance: 10 }))
 	];
 	const operatorObject = fc.uniqueArray(fc.oneof(...operators), { maxLength: 3, minLength: 1, selector: ([op]) => op }).map(entries => Object.fromEntries(entries));
-	const dbRef = fc.string({ maxLength: 4 }).map(id => ({ $id: id, $ref: 'users' }));
+	// eslint-disable-next-line perfectionist/sort-objects -- A DBRef gives $ref first.
+	const dbRef = fc.string({ maxLength: 4 }).map(id => ({ $ref: 'users', $id: id }));
 
 	return fc.oneof({ arbitrary: arbValue, weight: 3 }, { arbitrary: fc.constant(/^a/), weight: 1 }, { arbitrary: operatorObject, weight: 4 }, { arbitrary: dbRef, weight: 1 });
 }
@@ -255,7 +256,12 @@ function operand(op: ExprOperatorName, inner: fc.Arbitrary<unknown>): fc.Arbitra
 				}
 			});
 
-			return fc.subarray(args, { minLength: 1 }).chain(chosen => fc.tuple(...chosen)).map(entries => Object.fromEntries(entries));
+			const required: readonly string[] = (spec as { required?: readonly string[] }).required ?? [];
+			const names = Object.keys(spec.args);
+			const always = args.filter((_, index) => required.includes(names[index]!));
+			const optional = args.filter((_, index) => !required.includes(names[index]!));
+
+			return fc.subarray(optional, { minLength: always.length > 0 ? 0 : 1 }).chain(chosen => fc.tuple(...always, ...chosen)).map(entries => Object.fromEntries(entries));
 		}
 		case 'empty': return fc.constant({});
 		case 'literal': return op === '$meta' ? fc.constantFrom(...META_KEYWORDS) : arbValue;

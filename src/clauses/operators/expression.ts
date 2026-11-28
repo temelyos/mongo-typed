@@ -16,7 +16,8 @@
  * - `literal`: a value taken as it is (`$literal`, `$meta`);
  * - `empty`: `{}` (`$rand`).
  *
- * `isOpaque` marks the operators that run code: what they read can't be known from the expression.
+ * `isOpaque` marks the operators that run code: what they read can't be known from the expression. `required` lists
+ * the named arguments MongoDB refuses an operator without.
  */
 
 export type ArgKind = 'branches' | 'expr' | 'exprs' | 'literal' | 'vars';
@@ -44,16 +45,16 @@ export type ExprCategory =
 	| 'variable';
 
 export type ExprOperatorSpec =
-	| { args: Readonly<Record<string, ArgKind>>, category: ExprCategory, isOpaque?: true, shape: 'either' | 'named' }
+	| { args: Readonly<Record<string, ArgKind>>, category: ExprCategory, isOpaque?: true, required?: readonly string[], shape: 'either' | 'named' }
 	| { category: ExprCategory, shape: 'args' | 'empty' | 'literal' };
 
 const args = <TCategory extends ExprCategory>(category: TCategory) => ({ category, shape: 'args' }) as const;
-const datePart = { args: { date: 'expr', timezone: 'expr' }, category: 'date', shape: 'either' } as const;
-const firstN = { args: { input: 'expr', n: 'expr' }, category: 'array', shape: 'named' } as const;
-const regex = { args: { input: 'expr', options: 'expr', regex: 'expr' }, category: 'string', shape: 'named' } as const;
-const replace = { args: { find: 'expr', input: 'expr', replacement: 'expr' }, category: 'string', shape: 'named' } as const;
-const trim = { args: { chars: 'expr', input: 'expr' }, category: 'string', shape: 'named' } as const;
-const dateMath = { args: { amount: 'expr', startDate: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', shape: 'named' } as const;
+const datePart = { args: { date: 'expr', timezone: 'expr' }, category: 'date', required: ['date'], shape: 'either' } as const;
+const firstN = { args: { input: 'expr', n: 'expr' }, category: 'array', required: ['input', 'n'], shape: 'named' } as const;
+const regex = { args: { input: 'expr', options: 'expr', regex: 'expr' }, category: 'string', required: ['input', 'regex'], shape: 'named' } as const;
+const replace = { args: { find: 'expr', input: 'expr', replacement: 'expr' }, category: 'string', required: ['find', 'input', 'replacement'], shape: 'named' } as const;
+const trim = { args: { chars: 'expr', input: 'expr' }, category: 'string', required: ['input'], shape: 'named' } as const;
+const dateMath = { args: { amount: 'expr', startDate: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', required: ['amount', 'startDate', 'unit'], shape: 'named' } as const;
 
 // eslint-disable-next-line @temelyos/naming-convention -- Named as MongoDB's operator tables are, beside UNSAFE_KEYS and UPDATE_STAGES.
 export const EXPR_OPERATORS = {
@@ -62,6 +63,7 @@ export const EXPR_OPERATORS = {
 		args: { accumulate: 'literal', accumulateArgs: 'exprs', finalize: 'literal', init: 'literal', initArgs: 'exprs', lang: 'literal', merge: 'literal' },
 		category: 'custom',
 		isOpaque: true,
+		required: ['accumulate', 'accumulateArgs', 'init', 'lang', 'merge'],
 		shape: 'named'
 	},
 	$acos: args('trigonometry'),
@@ -88,22 +90,22 @@ export const EXPR_OPERATORS = {
 	$cmp: args('comparison'),
 	$concat: args('string'),
 	$concatArrays: args('array'),
-	$cond: { args: { else: 'expr', if: 'expr', then: 'expr' }, category: 'conditional', shape: 'either' },
-	$convert: { args: { format: 'expr', input: 'expr', onError: 'expr', onNull: 'expr', to: 'expr' }, category: 'type', shape: 'named' },
+	$cond: { args: { else: 'expr', if: 'expr', then: 'expr' }, category: 'conditional', required: ['else', 'if', 'then'], shape: 'either' },
+	$convert: { args: { format: 'expr', input: 'expr', onError: 'expr', onNull: 'expr', to: 'expr' }, category: 'type', required: ['input', 'to'], shape: 'named' },
 	$cos: args('trigonometry'),
 	$cosh: args('trigonometry'),
 	$dateAdd: dateMath,
-	$dateDiff: { args: { endDate: 'expr', startDate: 'expr', startOfWeek: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', shape: 'named' },
+	$dateDiff: { args: { endDate: 'expr', startDate: 'expr', startOfWeek: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', required: ['endDate', 'startDate', 'unit'], shape: 'named' },
 	$dateFromParts: {
 		args: { day: 'expr', hour: 'expr', isoDayOfWeek: 'expr', isoWeek: 'expr', isoWeekYear: 'expr', millisecond: 'expr', minute: 'expr', month: 'expr', second: 'expr', timezone: 'expr', year: 'expr' },
 		category: 'date',
 		shape: 'named'
 	},
-	$dateFromString: { args: { dateString: 'expr', format: 'expr', onError: 'expr', onNull: 'expr', timezone: 'expr' }, category: 'date', shape: 'named' },
+	$dateFromString: { args: { dateString: 'expr', format: 'expr', onError: 'expr', onNull: 'expr', timezone: 'expr' }, category: 'date', required: ['dateString'], shape: 'named' },
 	$dateSubtract: dateMath,
-	$dateToParts: { args: { date: 'expr', iso8601: 'expr', timezone: 'expr' }, category: 'date', shape: 'named' },
-	$dateToString: { args: { date: 'expr', format: 'expr', onNull: 'expr', timezone: 'expr' }, category: 'date', shape: 'named' },
-	$dateTrunc: { args: { binSize: 'expr', date: 'expr', startOfWeek: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', shape: 'named' },
+	$dateToParts: { args: { date: 'expr', iso8601: 'expr', timezone: 'expr' }, category: 'date', required: ['date'], shape: 'named' },
+	$dateToString: { args: { date: 'expr', format: 'expr', onNull: 'expr', timezone: 'expr' }, category: 'date', required: ['date'], shape: 'named' },
+	$dateTrunc: { args: { binSize: 'expr', date: 'expr', startOfWeek: 'expr', timezone: 'expr', unit: 'expr' }, category: 'date', required: ['date', 'unit'], shape: 'named' },
 	$dayOfMonth: datePart,
 	$dayOfWeek: datePart,
 	$dayOfYear: datePart,
@@ -111,12 +113,12 @@ export const EXPR_OPERATORS = {
 	$divide: args('arithmetic'),
 	$eq: args('comparison'),
 	$exp: args('arithmetic'),
-	$filter: { args: { as: 'literal', cond: 'expr', input: 'expr', limit: 'expr' }, category: 'array', shape: 'named' },
+	$filter: { args: { as: 'literal', cond: 'expr', input: 'expr', limit: 'expr' }, category: 'array', required: ['cond', 'input'], shape: 'named' },
 	$first: args('array'),
 	$firstN: firstN,
 	$floor: args('arithmetic'),
-	$function: { args: { args: 'exprs', body: 'literal', lang: 'literal' }, category: 'custom', isOpaque: true, shape: 'named' },
-	$getField: { args: { field: 'expr', input: 'expr' }, category: 'miscellaneous', shape: 'either' },
+	$function: { args: { args: 'exprs', body: 'literal', lang: 'literal' }, category: 'custom', isOpaque: true, required: ['args', 'body', 'lang'], shape: 'named' },
+	$getField: { args: { field: 'expr', input: 'expr' }, category: 'miscellaneous', required: ['field'], shape: 'either' },
 	$gt: args('comparison'),
 	$gte: args('comparison'),
 	$hour: datePart,
@@ -132,7 +134,7 @@ export const EXPR_OPERATORS = {
 	$isoWeekYear: datePart,
 	$last: args('array'),
 	$lastN: firstN,
-	$let: { args: { in: 'expr', vars: 'vars' }, category: 'variable', shape: 'named' },
+	$let: { args: { in: 'expr', vars: 'vars' }, category: 'variable', required: ['in', 'vars'], shape: 'named' },
 	$literal: { category: 'literal', shape: 'literal' },
 	$ln: args('arithmetic'),
 	$log: args('arithmetic'),
@@ -140,10 +142,10 @@ export const EXPR_OPERATORS = {
 	$lt: args('comparison'),
 	$lte: args('comparison'),
 	$ltrim: trim,
-	$map: { args: { as: 'literal', in: 'expr', input: 'expr' }, category: 'array', shape: 'named' },
+	$map: { args: { as: 'literal', in: 'expr', input: 'expr' }, category: 'array', required: ['in', 'input'], shape: 'named' },
 	$max: args('accumulator'),
 	$maxN: firstN,
-	$median: { args: { input: 'expr', method: 'literal' }, category: 'accumulator', shape: 'named' },
+	$median: { args: { input: 'expr', method: 'literal' }, category: 'accumulator', required: ['input', 'method'], shape: 'named' },
 	$mergeObjects: args('object'),
 	$meta: { category: 'text', shape: 'literal' },
 	$millisecond: datePart,
@@ -157,12 +159,12 @@ export const EXPR_OPERATORS = {
 	$not: args('boolean'),
 	$objectToArray: args('object'),
 	$or: args('boolean'),
-	$percentile: { args: { input: 'expr', method: 'literal', p: 'expr' }, category: 'accumulator', shape: 'named' },
+	$percentile: { args: { input: 'expr', method: 'literal', p: 'expr' }, category: 'accumulator', required: ['input', 'method', 'p'], shape: 'named' },
 	$pow: args('arithmetic'),
 	$radiansToDegrees: args('trigonometry'),
 	$rand: { category: 'miscellaneous', shape: 'empty' },
 	$range: args('array'),
-	$reduce: { args: { in: 'expr', initialValue: 'expr', input: 'expr' }, category: 'array', shape: 'named' },
+	$reduce: { args: { in: 'expr', initialValue: 'expr', input: 'expr' }, category: 'array', required: ['in', 'initialValue', 'input'], shape: 'named' },
 	$regexFind: regex,
 	$regexFindAll: regex,
 	$regexMatch: regex,
@@ -175,7 +177,7 @@ export const EXPR_OPERATORS = {
 	$second: datePart,
 	$setDifference: args('set'),
 	$setEquals: args('set'),
-	$setField: { args: { field: 'expr', input: 'expr', value: 'expr' }, category: 'object', shape: 'named' },
+	$setField: { args: { field: 'expr', input: 'expr', value: 'expr' }, category: 'object', required: ['field', 'input', 'value'], shape: 'named' },
 	$setIntersection: args('set'),
 	$setIsSubset: args('set'),
 	$setUnion: args('set'),
@@ -183,7 +185,7 @@ export const EXPR_OPERATORS = {
 	$sinh: args('trigonometry'),
 	$size: args('array'),
 	$slice: args('array'),
-	$sortArray: { args: { input: 'expr', sortBy: 'literal' }, category: 'array', shape: 'named' },
+	$sortArray: { args: { input: 'expr', sortBy: 'literal' }, category: 'array', required: ['input', 'sortBy'], shape: 'named' },
 	$split: args('string'),
 	$sqrt: args('arithmetic'),
 	$stdDevPop: args('accumulator'),
@@ -196,7 +198,7 @@ export const EXPR_OPERATORS = {
 	$substrCP: args('string'),
 	$subtract: args('arithmetic'),
 	$sum: args('accumulator'),
-	$switch: { args: { branches: 'branches', default: 'expr' }, category: 'conditional', shape: 'named' },
+	$switch: { args: { branches: 'branches', default: 'expr' }, category: 'conditional', required: ['branches'], shape: 'named' },
 	$tan: args('trigonometry'),
 	$tanh: args('trigonometry'),
 	$toBool: args('type'),
@@ -216,10 +218,10 @@ export const EXPR_OPERATORS = {
 	$tsIncrement: args('timestamp'),
 	$tsSecond: args('timestamp'),
 	$type: args('type'),
-	$unsetField: { args: { field: 'expr', input: 'expr' }, category: 'object', shape: 'named' },
+	$unsetField: { args: { field: 'expr', input: 'expr' }, category: 'object', required: ['field', 'input'], shape: 'named' },
 	$week: datePart,
 	$year: datePart,
-	$zip: { args: { defaults: 'expr', inputs: 'exprs', useLongestLength: 'literal' }, category: 'array', shape: 'named' }
+	$zip: { args: { defaults: 'expr', inputs: 'exprs', useLongestLength: 'literal' }, category: 'array', required: ['inputs'], shape: 'named' }
 } as const satisfies Record<`$${string}`, ExprOperatorSpec>;
 
 export type ExprOperatorName = keyof typeof EXPR_OPERATORS;

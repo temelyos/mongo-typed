@@ -160,3 +160,32 @@ describe('modelClauses() options', () => {
 		assert.doesNotThrow(() => clauses.parseFilter({ $expr: { $eq: ['$range', '$$id'] } }, { variables: ['id'] }));
 	});
 });
+
+describe('modelClauses() on extreme finite schemas', () => {
+	it('reads paths through 5000-deep chains without the call stack, and a 5000-option union by digits in milliseconds', () => {
+		let intersection: z.ZodType = z.object({ leaf: z.record(z.string(), z.string()) });
+		let list: z.ZodType = z.object({ x: z.record(z.string(), z.string()) });
+		let wrapped: z.ZodType = z.record(z.string(), z.string());
+
+		for (let level = 0; level < 5000; level++) {
+			intersection = z.intersection(z.object({ [`f${level}`]: z.string() }), intersection);
+			list = z.array(list);
+			wrapped = wrapped.optional().nullable();
+		}
+
+		const kinds = (model: z.ZodType<object>, path: string) => fieldConditions(modelClauses(model).parseFilter({ [path]: 1 })).map(({ path: read }) => read.segments.map(({ kind }) => kind));
+
+		assert.deepEqual(kinds(z.object({ d: intersection }), 'd.leaf.2024'), [['field', 'field', 'key']]);
+		assert.deepEqual(kinds(z.object({ d: list }), 'd.x.2024'), [['field', 'field', 'key']]);
+		assert.deepEqual(kinds(z.object({ d: wrapped }), 'd.2024'), [['field', 'key']]);
+
+		const union = z.object({ u: z.union(Array.from({ length: 5000 }, (_, index) => z.object({ [`k${index}`]: z.array(z.string()) }))) });
+		const byModel = modelClauses(union);
+		const started = performance.now();
+
+		for (let round = 0; round < 3; round++) {
+			for (let index = 0; index < 50; index++) byModel.parseFilter({ [`u.k${index}.${index}`]: 'x' });
+		}
+		assert.ok(performance.now() - started < 2000, `took ${performance.now() - started}ms`);
+	});
+});

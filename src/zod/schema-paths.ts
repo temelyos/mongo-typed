@@ -15,12 +15,6 @@ const MAX_SCHEMA_DEPTH = 32;
 /** How many schemas below a lazy reading one segment may visit; past it the segment reads as without a schema. */
 const MAX_VISITS = 512;
 
-/** What one segment's walk may still visit. */
-interface Budget {
-	exhausted: boolean,
-	left: number
-}
-
 /** {@link children}' results, per schema and key: a model's schemas don't change, and clauses name the same paths again and again. */
 const childrenCache = new WeakMap<z.ZodType, Map<string, z.ZodType[]>>();
 
@@ -30,11 +24,27 @@ const fieldsCache = new WeakMap<z.ZodType, Map<string, z.ZodType[]>>();
 /** {@link segmentKinds}' results, per schema and key. */
 const kindsCache = new WeakMap<z.ZodType, Map<string, SegmentKind[]>>();
 
+/** How many keys with a numeric segment each cache above holds, under a limit of their own. */
+const numericCounts = new WeakMap<Map<string, unknown>, number>();
+
 /** Each lazy's schema, resolved once: a getter that builds a new schema on each call would defeat the walks' `seen`. */
 const lazyCache = new WeakMap<z.ZodType, z.ZodType>();
 
 /** The schema types {@link unwrap} sees through to their inner type. */
 const wrapperTypes: ReadonlySet<string> = new Set(['catch', 'default', 'nonoptional', 'nullable', 'optional', 'prefault', 'readonly']);
+
+/** One schema of a walk, with the schemas of itself above it (only those below a lazy, where it may meet them again). */
+interface WalkFrame {
+	above?: WalkStep,
+	depth: number,
+	isRecursive: boolean,
+	schema: z.ZodType
+}
+
+interface WalkStep {
+	schema: z.ZodType,
+	up?: WalkStep
+}
 
 /** Every schema `key` may name below `schema`, unwrapped: one per union or intersection option that declares it. */
 export function children(schema: z.ZodType, key: string): z.ZodType[] {
@@ -43,9 +53,8 @@ export function children(schema: z.ZodType, key: string): z.ZodType[] {
 
 	let found = byKey.get(key);
 	if (!found) {
-		const budget: Budget = { exhausted: false, left: MAX_VISITS };
-		const all = declared(schema, key, new Set(), budget).map(unwrap);
-		found = budget.exhausted ? [] : all.length > 1 ? [...new Set(all)] : all;
+		const all = (declared(schema, key) ?? []).map(unwrap);
+		found = all.length > 1 ? [...new Set(all)] : all;
 		remember(byKey, key, found);
 	}
 	return found;
@@ -55,49 +64,45 @@ export function children(schema: z.ZodType, key: string): z.ZodType[] {
 function crossesLazy(schema: z.ZodType): boolean {
 	let current = schema;
 
-	for (let step = 0; step < 64; step++) {
+	for (;;) {
 		const def = current.def as Def;
 
 		if (def.type === 'lazy') return true;
 		if (!wrapperTypes.has(def.type)) return false;
 		current = def.innerType as z.ZodType;
 	}
-
-	return true;
 }
 
 /**
  * The schemas `schema` declares for `key`, still wrapped; see `children`. A schema met again on the way down (an array
- * or union of itself through `z.lazy`, as `z.json()` is) declares nothing more, so the path reads as without a schema.
+ * or union of itself through `z.lazy`, as `z.json()` is) declares nothing more, so the path reads as without a schema;
+ * `undefined` where the walk below a lazy ran past its bound.
  */
-export function declared(schema: z.ZodType, key: string, seen: ReadonlySet<z.ZodType> = new Set(), budget: Budget = { exhausted: false, left: MAX_VISITS }, isRecursive = false): z.ZodType[] {
-	const unwrapped = unwrap(schema);
-	const recursive = isRecursive || crossesLazy(schema);
-
-	if (!visit(unwrapped, seen, budget, recursive)) return [];
-
-	const below = new Set(seen).add(unwrapped);
-	const def = unwrapped.def as Def;
+export function declared(schema: z.ZodType, key: string): undefined | z.ZodType[] {
 	const isIndex = Digits.test(key);
 
-	switch (def.type) {
-		case 'array': return isIndex ? [def.element as z.ZodType] : declared(def.element as z.ZodType, key, below, budget, recursive);
-		case 'intersection': return [...declared(def.left as z.ZodType, key, below, budget, recursive), ...declared(def.right as z.ZodType, key, below, budget, recursive)];
-		case 'object': {
-			const shape = def.shape as Record<string, z.ZodType>;
-			const catchall = def.catchall as undefined | z.ZodType;
-			if (Object.hasOwn(shape, key)) return [shape[key]!];
-			return catchall && catchall.def.type !== 'never' ? [catchall] : [];
+	return walkSchemas<z.ZodType>(schema, (def) => {
+		switch (def.type) {
+			case 'array': return isIndex ? { found: [def.element as z.ZodType] } : { next: [def.element as z.ZodType] };
+			case 'intersection': return { next: [def.left as z.ZodType, def.right as z.ZodType] };
+			case 'object': {
+				const shape = def.shape as Record<string, z.ZodType>;
+				const catchall = def.catchall as undefined | z.ZodType;
+
+				if (Object.hasOwn(shape, key)) return { found: [shape[key]!] };
+				return { found: catchall && catchall.def.type !== 'never' ? [catchall] : [] };
+			}
+			case 'pipe': return 'reverseTransform' in def ? {} : { next: [def.in as z.ZodType] };
+			case 'record': return { found: [def.valueType as z.ZodType] };
+			case 'tuple': {
+				const item = isIndex ? (def.items as z.ZodType[])[Number(key)] ?? (def.rest as null | z.ZodType) : null;
+
+				return { found: item ? [item] : [] };
+			}
+			case 'union': return { next: def.options as z.ZodType[] };
+			default: return {};
 		}
-		case 'pipe': return 'reverseTransform' in def ? [] : declared(def.in as z.ZodType, key, below, budget, recursive);
-		case 'record': return [def.valueType as z.ZodType];
-		case 'tuple': {
-			const item = isIndex ? (def.items as z.ZodType[])[Number(key)] ?? (def.rest as null | z.ZodType) : null;
-			return item ? [item] : [];
-		}
-		case 'union': return (def.options as z.ZodType[]).flatMap(option => declared(option, key, below, budget, recursive));
-		default: return [];
-	}
+	});
 }
 
 /** The schemas a dotted path may reach, unwrapped; more than one through a union or intersection. */
@@ -116,44 +121,50 @@ export function fieldsAt(model: z.ZodType, path: string): z.ZodType[] {
 	return schemas;
 }
 
-function kindsOf(schema: z.ZodType, text: string, seen: ReadonlySet<z.ZodType>, budget: Budget, isRecursive = false): SegmentKind[] {
-	const unwrapped = unwrap(schema);
-	const recursive = isRecursive || crossesLazy(schema);
-
-	if (!visit(unwrapped, seen, budget, recursive)) return [];
-
-	const below = new Set(seen).add(unwrapped);
-	const def = unwrapped.def as Def;
+/** What `text` is below `schema`, per option; `undefined` where the walk below a lazy ran past its bound. */
+function kindsOf(schema: z.ZodType, text: string): SegmentKind[] | undefined {
 	const isIndex = Digits.test(text);
 
-	switch (def.type) {
-		case 'array': return isIndex ? ['index'] : kindsOf(def.element as z.ZodType, text, below, budget, recursive);
-		case 'intersection': return [...kindsOf(def.left as z.ZodType, text, below, budget, recursive), ...kindsOf(def.right as z.ZodType, text, below, budget, recursive)];
-		case 'object': {
-			const catchall = def.catchall as undefined | z.ZodType;
+	return walkSchemas<SegmentKind>(schema, (def) => {
+		switch (def.type) {
+			case 'array': return isIndex ? { found: ['index'] } : { next: [def.element as z.ZodType] };
+			case 'intersection': return { next: [def.left as z.ZodType, def.right as z.ZodType] };
+			case 'object': {
+				const catchall = def.catchall as undefined | z.ZodType;
 
-			if (Object.hasOwn(def.shape as object, text)) return ['field'];
-			return catchall && catchall.def.type !== 'never' ? ['key'] : [];
+				if (Object.hasOwn(def.shape as object, text)) return { found: ['field'] };
+				return { found: catchall && catchall.def.type !== 'never' ? ['key'] : [] };
+			}
+			case 'pipe': return 'reverseTransform' in def ? {} : { next: [def.in as z.ZodType] };
+			case 'record': return { found: ['key'] };
+			case 'tuple': return { found: isIndex && ((def.items as z.ZodType[])[Number(text)] ?? def.rest) ? ['index'] : [] };
+			case 'union': return { next: def.options as z.ZodType[] };
+			default: return {};
 		}
-		case 'pipe': return 'reverseTransform' in def ? [] : kindsOf(def.in as z.ZodType, text, below, budget, recursive);
-		case 'record': return ['key'];
-		case 'tuple': return isIndex && ((def.items as z.ZodType[])[Number(text)] ?? def.rest) ? ['index'] : [];
-		case 'union': return (def.options as z.ZodType[]).flatMap(option => kindsOf(option, text, below, budget, recursive));
-		default: return [];
-	}
+	});
 }
 
 /**
- * Stores what a key or path of a clause resolved to in one of the caches above, if it is the model's own: it
- * resolves, holds no numeric segment and is at most {@link CACHE_KEY_LENGTH} long, and the cache holds fewer than
- * {@link CACHE_LIMIT}. Keys come from the clause, which may be untrusted; anything else is resolved afresh each time.
- *
- * A numeric segment is an array or tuple position (`tags.0`, `tags.1`, ...), which a clause may name without end, or
- * a numeric object key; a tuple's or an object's schema depends on the number, so it is neither cached nor rewritten
- * to share an entry.
+ * Stores what a key or path of a clause resolved to in one of the caches above: it resolves, is at most
+ * {@link CACHE_KEY_LENGTH} long, and the cache holds fewer than {@link CACHE_LIMIT}. Keys come from the clause, which
+ * may be untrusted; anything else is resolved afresh each time. A key with a numeric segment (a position, which a
+ * clause may name without end, or a numeric key) is kept under a limit of its own, so such keys can't crowd out the
+ * model's own; a tuple's or an object's schema depends on the number, so each is kept as it is spelt.
  */
 function remember<T>(cache: Map<string, T[]>, key: string, found: T[]): void {
-	if (found.length > 0 && cache.size < CACHE_LIMIT && key.length <= CACHE_KEY_LENGTH && !NumericSegment.test(key)) cache.set(key, found);
+	if (found.length === 0 || key.length > CACHE_KEY_LENGTH) return;
+
+	if (!NumericSegment.test(key)) {
+		if (cache.size - (numericCounts.get(cache) ?? 0) < CACHE_LIMIT) cache.set(key, found);
+		return;
+	}
+
+	const count = numericCounts.get(cache) ?? 0;
+
+	if (count < CACHE_LIMIT) {
+		cache.set(key, found);
+		numericCounts.set(cache, count + 1);
+	}
 }
 
 /**
@@ -180,24 +191,25 @@ function segmentKinds(schema: z.ZodType, text: string): SegmentKind[] {
 
 	let found = byKey.get(text);
 	if (!found) {
-		const budget: Budget = { exhausted: false, left: MAX_VISITS };
-		const kinds = kindsOf(schema, text, new Set(), budget);
-		found = budget.exhausted ? [] : [...new Set(kinds)];
+		found = [...new Set(kindsOf(schema, text) ?? [])];
 		remember(byKey, text, found);
 	}
 	return found;
 }
 
-/** `schema` without its wrappers and lazies; a lazy that only ever yields another stops after a bounded number of steps. */
+/** `schema` without its wrappers and lazies, however many; a lazy met again in one chain ends it there. */
 export function unwrap(schema: z.ZodType): z.ZodType {
 	let current = schema;
+	const lazies = new Set<z.ZodType>();
 
-	for (let step = 0; step < 64; step++) {
+	for (;;) {
 		const def = current.def as Def;
 
 		if (wrapperTypes.has(def.type)) {
 			current = def.innerType as z.ZodType;
-		} else if (def.type === 'lazy') {
+		} else if (def.type === 'lazy' && !lazies.has(current)) {
+			lazies.add(current);
+
 			let resolved = lazyCache.get(current);
 			if (!resolved) lazyCache.set(current, resolved = (def.getter as () => z.ZodType)());
 			current = resolved;
@@ -205,19 +217,45 @@ export function unwrap(schema: z.ZodType): z.ZodType {
 			return current;
 		}
 	}
-
-	return current;
 }
 
 /**
- * Whether a walk goes on into `schema`: not met on the way down, and, below a lazy (`recursive`), within the depth and
- * the segment's budget. A schema with no lazy is finite, so it is walked whole.
+ * Walks `schema` depth first, with a stack of its own, so a finite schema of any depth (an intersection or array
+ * chained thousands deep) is read whole without the call stack. `step` says what each unwrapped schema declares
+ * (`found`) and where to go on (`next`), in order. Below a lazy, where a schema may be met again, a schema already on
+ * the way down is passed over, and the walk stops past {@link MAX_SCHEMA_DEPTH} levels or {@link MAX_VISITS} schemas,
+ * coming back `undefined` for the second.
  */
-function visit(schema: z.ZodType, seen: ReadonlySet<z.ZodType>, budget: Budget, recursive: boolean): boolean {
-	if (seen.has(schema)) return false;
-	if (!recursive) return true;
-	if (seen.size > MAX_SCHEMA_DEPTH || budget.exhausted) return false;
-	if (--budget.left < 0) budget.exhausted = true;
+function walkSchemas<T>(schema: z.ZodType, step: (def: Def) => { found?: readonly T[], next?: readonly z.ZodType[] }): T[] | undefined {
+	const found: T[] = [];
+	const stack: WalkFrame[] = [{ depth: 0, isRecursive: false, schema }];
+	let left = MAX_VISITS;
 
-	return !budget.exhausted;
+	while (stack.length > 0) {
+		const frame = stack.pop()!;
+		const unwrapped = unwrap(frame.schema);
+		const isRecursive = frame.isRecursive || crossesLazy(frame.schema);
+
+		if (isRecursive) {
+			let isMet = false;
+
+			for (let at = frame.above; at && !isMet; at = at.up) isMet = at.schema === unwrapped;
+			if (isMet || frame.depth > MAX_SCHEMA_DEPTH) continue;
+			if (--left < 0) return undefined;
+		}
+
+		const above = isRecursive ? { schema: unwrapped, up: frame.above } : frame.above;
+
+		const result = step(unwrapped.def as Def);
+
+		if (result.found) found.push(...result.found);
+
+		const next = result.next ?? [];
+
+		for (let index = next.length - 1; index >= 0; index--) {
+			stack.push({ above, depth: isRecursive ? frame.depth + 1 : frame.depth, isRecursive, schema: next[index]! });
+		}
+	}
+
+	return found;
 }

@@ -88,6 +88,8 @@ export function assertConditionShape(entries: readonly [string, unknown][], at: 
 	if (flags !== '' && ops.includes('$options')) throw new ClauseError('InvalidOperand', at, 'options set in both $regex and $options');
 
 	if (near.length > 0) {
+		// A distance before the near is an operator of nothing to mongod; anything else before it it prints.
+		if (distanceKeys.has(ops[0]!)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${ops[0]}`);
 		if (ops[0] !== near[0]) throw new ClauseError('InvalidOperand', at, `near must be first in: ${bsonText(Object.fromEntries(entries))}`);
 		if (near.length > 1) throw new ClauseError('InvalidOperand', at, `geo near accepts just one argument when querying for a GeoJSON point. Extra field found: ${near[1]}`);
 
@@ -263,12 +265,12 @@ function assertGeometry(op: string, operand: unknown, at: string, shapes: readon
 	const keys = Object.keys(operand);
 
 	if (keys.length === 0) throw new ClauseError('InvalidOperand', at, 'geo query doesn\'t have any geometry');
-	if (keys.length > 1) throw new ClauseError('InvalidOperand', at, `${op} doesn't accept multiple shapes ${op}: ${bsonText(operand)}`);
+	if (keys.length > 1) throw new ClauseError('InvalidOperand', at, `${op} doesn't accept multiple shapes: ${keys.join(', ')}`);
 
 	const [shape] = keys as [string];
 
 	if (!geometryKeys.has(shape)) throw new ClauseError('InvalidOperand', at, `unknown geo specifier: ${shape}: ${bsonText(operand[shape])}`);
-	if (!shapes.includes(shape)) throw new ClauseError('InvalidOperand', at, `${op} not supported with provided geometry: ${bsonText({ [op]: operand })}`);
+	if (!shapes.includes(shape)) throw new ClauseError('InvalidOperand', at, `${op} not supported with provided geometry: ${shape}`);
 
 	const points = legacyShapes[shape];
 	const value = operand[shape];

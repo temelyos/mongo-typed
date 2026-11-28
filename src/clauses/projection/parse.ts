@@ -65,6 +65,10 @@ export function assertStageFieldPath(stage: string, path: string): void {
  * reads any operator object as an expression. Refuses a path collision, an empty sub-projection, exclusion beside
  * inclusion (`_id` aside), an expression in an exclusion, and an unknown operator.
  */
+function isOperatorExpression(value: unknown): boolean {
+	return isPlainObject(value) && Object.keys(value)[0]?.startsWith('$') === true;
+}
+
 export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver, variables?: readonly string[] } = {}): ProjectionTree {
 	const grammar = options.grammar ?? 'find';
 	const isStage = grammar === 'aggregation';
@@ -109,7 +113,8 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 	for (const { given, path: { raw: path }, role } of deciding) {
 		if (mode === 'inclusion' && role === 'excluded') throw invalid(path, `Cannot do exclusion on field ${path} in inclusion projection`);
 		if (mode === 'exclusion' && role === 'included') throw invalid(path, `Cannot do inclusion on field ${path} in exclusion projection`);
-		if (mode === 'exclusion' && role === 'computed') throw invalid(path, isStage ? `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection` : 'Cannot use expression other than $meta in exclusion projection');
+		// mongod prints a bare value it can't exclude beside, and no operator expression's.
+		if (mode === 'exclusion' && role === 'computed') throw invalid(path, isOperatorExpression(given) ? 'Cannot use expression other than $meta in exclusion projection' : `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection`);
 	}
 
 	for (const leaf of leaves) {

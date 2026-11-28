@@ -177,7 +177,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundFour(bson),
 		...roundFive(),
 		...roundSix(),
-		...roundSeven()
+		...roundSeven(),
+		...roundEight()
 	];
 }
 
@@ -188,6 +189,22 @@ function nestedEmpty(depth: number, list = false): unknown {
 	for (let level = 1; level < depth; level++) value = list ? [value] : { a: value };
 
 	return value;
+}
+
+/** The words of three refusals: an exclusion beside an expression, a distance before `$near`, a geometry `$geoIntersects` doesn't take. */
+function roundEight(): ProbeCase[] {
+	return [
+		{ grammar: 'update', name: 'pipeline $project exclusion beside a $literal', raw: [{ $project: { a: 0, b: { $literal: 'S' } } }] },
+		{ grammar: 'update', name: 'pipeline $project exclusion beside an operator', raw: [{ $project: { a: 0, b: { $add: [1, 2] } } }] },
+		{ grammar: 'update', name: 'pipeline $project exclusion beside a bare value', raw: [{ $project: { a: 0, b: 'S' } }] },
+		{ grammar: 'projection', name: 'exclusion beside a $literal', raw: { a: 0, b: { $literal: 'S' } } },
+		{ grammar: 'projection', name: 'exclusion beside an operator', raw: { a: 0, b: { $add: [1, 2] } } },
+		{ grammar: 'projection', name: 'exclusion beside a bare value', raw: { a: 0, b: 'S' } },
+		{ grammar: 'filter', name: '$eq before $near', raw: { pt: { $eq: 1, $near: [1, 2] } } },
+		{ grammar: 'filter', name: '$geoIntersects $box of a string point', raw: { loc: { $geoIntersects: { $box: [[0, 0], ['S', 1]] } } } },
+		{ grammar: 'filter', name: '$geoIntersects $box', raw: { loc: { $geoIntersects: { $box: [[0, 0], [1, 1]] } } } },
+		{ grammar: 'filter', name: '$geoWithin of two shapes', raw: { pt: { $geoWithin: { $box: [[0, 0], [1, 1]], $center: [[0, 0], 1] } } } }
+	];
 }
 
 /** The pre-release probes: upsert depth through an empty $each and constants inside expressions. */

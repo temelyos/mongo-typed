@@ -249,8 +249,11 @@ describe('skipped array filters', () => {
 
 describe('refusal details', () => {
 	const secret = 'planted-secret';
-	/** Wordings where mongod prints the value itself (its probes): an unknown type alias. */
-	const printedByMongod = [/^Unknown type name alias: /];
+	/**
+	 * Wordings where mongod prints the value itself (its probes): an unknown type alias, a bare value beside an
+	 * exclusion, an operator before `$near`, a geo specifier it doesn't know, a `$near` geometry not a Point.
+	 */
+	const printedByMongod = [/^Unknown type name alias: /, /Cannot use an expression [^:]+: .* in an exclusion projection/, /^near must be first in: /, /^unknown geo specifier: /, /^invalid point in geo near query \$geometry argument: /];
 	const plant = (value: unknown): unknown => {
 		if (typeof value === 'string') return value.startsWith('$') ? value : secret;
 		if (Array.isArray(value)) return value.map(plant);
@@ -276,7 +279,19 @@ describe('refusal details', () => {
 			{ code: 'InvalidOperand', grammar: 'filter', raw: { name: { $elemMatch: 'ada@example.com' } } },
 			{ code: 'MixedOperators', grammar: 'update', raw: { $set: { a: 1 }, note: 'salary' } },
 			{ code: 'InvalidClause', grammar: 'filter', raw: 'ada@example.com' },
-			{ code: 'InvalidClause', grammar: 'document', raw: 'ada@example.com' }
+			{ code: 'InvalidClause', grammar: 'document', raw: 'ada@example.com' },
+			// Operator expressions.
+			{ code: 'InvalidClause', grammar: 'projection', raw: { a: 0, b: { $literal: 'ada@example.com' } } },
+			{ code: 'InvalidClause', grammar: 'projection', raw: { a: 0, b: { $concat: ['ada', '@example.com'] } } },
+			{ code: 'PipelineField', grammar: 'update', raw: [{ $project: { a: 0, b: { $literal: 'ada@example.com' } } }] },
+			{ code: 'InvalidOperand', grammar: 'expression', raw: { $abs: ['ada@example.com', 'salary'] } },
+			{ code: 'InvalidOperand', grammar: 'expression', raw: { $dateFromParts: { other: 'ada@example.com', year: 2026 } } },
+			{ code: 'UnknownOperator', grammar: 'filter', raw: { $expr: { $concat: ['ada', { $bogus: 'salary' }] } } },
+			// Geo operands.
+			{ code: 'InvalidOperand', grammar: 'filter', raw: { loc: { $geoIntersects: { $box: [[0, 0], ['ada@example.com', 1]] } } } },
+			{ code: 'InvalidOperand', grammar: 'filter', raw: { pt: { $geoWithin: { $box: [[0, 0], [1, 1]], $center: [['ada@example.com', 0], 1] } } } },
+			{ code: 'UnknownOperator', grammar: 'filter', raw: { pt: { $maxDistance: 5, $near: [1, 2] } } },
+			{ code: 'InvalidOperand', grammar: 'filter', raw: { loc: { $near: { $geometry: { coordinates: 'ada@example.com', type: 'LineString' } } } } }
 		];
 
 		for (const seed of seeds) {

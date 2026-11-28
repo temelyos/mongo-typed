@@ -68,7 +68,7 @@ export function assertRenameTarget(path: FieldPath, to: FieldPath): void {
 }
 
 /** `$push`'s `$sort`: 1 or -1 to sort elements whole, or a nonempty object of 1s and -1s by field. */
-function assertPushSort(sort: unknown, invalid: (detail: string) => ClauseError): void {
+export function assertPushSort(sort: unknown, invalid: (detail: string) => ClauseError): void {
 	if (isPlainObject(sort)) {
 		const directions = Object.values(sort);
 

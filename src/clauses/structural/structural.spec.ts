@@ -118,8 +118,11 @@ describe('structural transforms of a filter', () => {
 	it('mapPaths: closed, exact, and the same tree when no path moves', () => {
 		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
 			const tree = parseFilter(raw);
+			// A tree reading a field by name only is refused whatever moves; any other comes back as it was.
+			const same = accepted(() => mapPaths(tree, () => undefined));
 
-			assert.equal(mapPaths(tree, () => undefined), tree);
+			if (!same) return;
+			assert.equal(same, tree);
 			assert.equal(mapPaths(tree, path => path.raw), tree);
 
 			const moved = accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)));

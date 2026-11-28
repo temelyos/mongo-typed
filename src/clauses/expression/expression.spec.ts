@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { isSameClause } from '../../testing/index.js';
+
 import { canonical, parseExpression, serialize } from '../index.js';
 
 describe('parseExpression()', () => {
@@ -23,7 +25,7 @@ describe('parseExpression()', () => {
 		]) {
 			const node = parseExpression(expression);
 
-			assert.equal(serialize(node), expression);
+			assert.ok(isSameClause(serialize(node), expression));
 			assert.deepEqual(serialize(canonical(node)), expression);
 		}
 	});

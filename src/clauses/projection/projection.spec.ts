@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { isSameClause } from '../../testing/index.js';
+
 import { canonical, parseProjection, serialize } from '../index.js';
 
 describe('parseProjection()', () => {
@@ -14,7 +16,7 @@ describe('parseProjection()', () => {
 		]) {
 			const tree = parseProjection(projection);
 
-			assert.equal(serialize(tree), projection);
+			assert.ok(isSameClause(serialize(tree), projection));
 			assert.deepEqual(serialize(canonical(tree)), projection);
 		}
 	});

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { isSameClause } from '../../testing/index.js';
+
 import type { ClauseErrorCode } from '../errors.js';
 
 import { and, comparisons, equalityPins, fieldConditions, filterReads, mapValues, opaqueNodes, or, parseFilter, pathMatcher, pinnedId, serialize } from '../index.js';
@@ -24,7 +26,7 @@ describe('parseFilter()', () => {
 		]) {
 			const tree = parseFilter(filter);
 
-			assert.equal(serialize(tree), filter);
+			assert.ok(isSameClause(serialize(tree), filter));
 			// A spread node is no parsed one: it serialises from its parts.
 			assert.deepEqual(serialize({ ...tree }), filter);
 		}

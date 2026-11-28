@@ -208,7 +208,7 @@ export function projectionOfPaths(paths: readonly (FieldPath | string)[], option
 	const reading: Reading = { grammar: options.grammar ?? 'find', resolve: options.resolve };
 	const tree = projectionOf(outermost(paths.map(path => (typeof path === 'string' ? path : path.raw))).map(path => flag(path, 1, reading)), 'inclusion', true, reading);
 
-	return finished(tree, options.resolve ? { resolve: options.resolve } : {}, { has: () => false });
+	return finished(tree, options.resolve ? { resolve: options.resolve } : {});
 }
 
 function refuse(path: string): never {

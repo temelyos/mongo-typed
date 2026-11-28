@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { isSameClause } from '../../testing/index.js';
+
 import { canonical, documentValues, mapValues, parseDocument, pathMatcher, serialize } from '../index.js';
 
 describe('parseDocument()', () => {
@@ -8,7 +10,7 @@ describe('parseDocument()', () => {
 		// eslint-disable-next-line perfectionist/sort-objects -- A DBRef gives $ref first.
 		const item = { _id: 'x', lines: [{ productId: 'p', qty: 1 }], meta: { at: new Date(0) }, ref: { $ref: 'users', $id: 'u' } };
 
-		assert.equal(serialize(parseDocument(item)), item);
+		assert.ok(isSameClause(serialize(parseDocument(item)), item));
 		assert.deepEqual(serialize(canonical(parseDocument(item))), item);
 	});
 

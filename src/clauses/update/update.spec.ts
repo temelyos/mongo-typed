@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { isSameClause } from '../../testing/index.js';
+
 import type { ClauseErrorCode } from '../errors.js';
 
 import { canonical, mapValues, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
@@ -19,7 +21,7 @@ describe('parseUpdate()', () => {
 		]) {
 			const tree = parseUpdate(update);
 
-			assert.equal(serialize(tree), update);
+			assert.ok(isSameClause(serialize(tree), update));
 			assert.deepEqual(serialize(canonical(tree)), update);
 		}
 	});
@@ -66,7 +68,7 @@ describe('update pipelines', () => {
 		];
 		const tree = parseUpdate(pipeline);
 
-		assert.equal(serialize(tree), pipeline);
+		assert.ok(isSameClause(serialize(tree), pipeline));
 		assert.deepEqual(serialize(canonical(tree)), pipeline);
 		assert.deepEqual(writes(tree).map(({ kind, path }) => [kind, path.raw]), [['stores', 'meta.at'], ['stores', 'status'], ['stores', 'total'], ['removes', 'draft'], ['removes', 'notes'], ['stores', ''], ['stores', '']]);
 		assert.deepEqual(storedValues(tree).map(({ kind, path }) => [kind, path.raw]), [['expression', 'meta.at'], ['given', 'status'], ['expression', 'total'], ['expression', ''], ['given', 'seen']]);

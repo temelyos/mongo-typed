@@ -16,12 +16,16 @@ type Draft =
 	| { entries: Draft[], key: string, kind: 'nested', path: FieldPath, raw: object }
 	| { kind: 'leaf', leaf: Leaf };
 
-interface Leaf {
+interface Leaf extends ModeLeaf {
 	entry?: ProjectionEntry,
-	given: unknown,
-	key: string,
-	path: FieldPath,
-	role: 'computed' | 'excluded' | 'included' | 'neutral'
+	key: string
+}
+
+/** A leaf as the mode rules read it: its path, what it was given, and whether it keeps, removes, computes, or decides nothing. */
+export interface ModeLeaf {
+	readonly given: unknown,
+	readonly path: FieldPath,
+	readonly role: 'computed' | 'excluded' | 'included' | 'neutral'
 }
 
 /** Refuses `path` where it collides with a path of `earlier`, as MongoDB words it. */
@@ -114,19 +118,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 
 	if (!isStage) assertPositional(leaves);
 
-	// A stage's `$meta` is an expression, but sits beside an exclusion as a find's does, deciding nothing.
-	const deciding = leaves.filter(({ given, path, role }) => role !== 'neutral' && !(role === 'computed' && isMetaExpression(given)) && (path.raw !== '_id' || role === 'computed'));
-	// Nothing else deciding, a stage's $meta makes it an inclusion, as mongod reads it: `_id` alone never decides it.
-	const meta = isStage ? leaves.find(({ given, role }) => role === 'computed' && isMetaExpression(given)) : undefined;
-	const first = deciding[0] ?? meta ?? leaves.find(leaf => leaf.role !== 'neutral');
-	const mode = first === undefined ? (isStage ? 'inclusion' : 'exclusion') : first.role === 'excluded' ? 'exclusion' : 'inclusion';
-
-	for (const { given, path: { raw: path }, role } of deciding) {
-		if (mode === 'inclusion' && role === 'excluded') throw invalid(path, `Cannot do exclusion on field ${path} in inclusion projection`);
-		if (mode === 'exclusion' && role === 'included') throw invalid(path, `Cannot do inclusion on field ${path} in exclusion projection`);
-		// mongod prints a bare value it can't exclude beside, and no operator expression's.
-		if (mode === 'exclusion' && role === 'computed') throw invalid(path, isOperatorExpression(given) ? 'Cannot use expression other than $meta in exclusion projection' : `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection`);
-	}
+	const mode = projectionMode(leaves, isStage);
 
 	for (const leaf of leaves) {
 		if (leaf.role !== 'computed') continue;
@@ -142,6 +134,30 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 	}
 
 	return parsedFrom({ entries: drafts.map(settle), grammar, kind: 'projection', mode }, raw);
+}
+
+/**
+ * The mode `leaves` give a projection, as mongod reads it: the first leaf that decides (keeping or removing a field,
+ * or computing one; `_id` and a find's `$slice`, `$elemMatch` and `$meta` deciding nothing), or, none deciding, a
+ * stage's `$meta` (an inclusion), then `_id`. Refuses a leaf of the other mode, and a computed field in an exclusion.
+ */
+export function projectionMode(leaves: readonly ModeLeaf[], isStage: boolean): ProjectionTree['mode'] {
+	const invalid = (path: string, detail: string) => new ClauseError('InvalidClause', path, `${isStage ? 'Invalid $project :: caused by :: ' : ''}${detail}`);
+	// A stage's `$meta` is an expression, but sits beside an exclusion as a find's does, deciding nothing.
+	const deciding = leaves.filter(({ given, path, role }) => role !== 'neutral' && !(role === 'computed' && isMetaExpression(given)) && (path.raw !== '_id' || role === 'computed'));
+	// Nothing else deciding, a stage's $meta makes it an inclusion, as mongod reads it: `_id` alone never decides it.
+	const meta = isStage ? leaves.find(({ given, role }) => role === 'computed' && isMetaExpression(given)) : undefined;
+	const first = deciding[0] ?? meta ?? leaves.find(leaf => leaf.role !== 'neutral');
+	const mode = first === undefined ? (isStage ? 'inclusion' : 'exclusion') : first.role === 'excluded' ? 'exclusion' : 'inclusion';
+
+	for (const { given, path: { raw: path }, role } of deciding) {
+		if (mode === 'inclusion' && role === 'excluded') throw invalid(path, `Cannot do exclusion on field ${path} in inclusion projection`);
+		if (mode === 'exclusion' && role === 'included') throw invalid(path, `Cannot do inclusion on field ${path} in exclusion projection`);
+		// mongod prints a bare value it can't exclude beside, and no operator expression's.
+		if (mode === 'exclusion' && role === 'computed') throw invalid(path, isOperatorExpression(given) ? 'Cannot use expression other than $meta in exclusion projection' : `Cannot use an expression ${path}: ${bsonText(given)} in an exclusion projection`);
+	}
+
+	return mode;
 }
 
 function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean, resolve?: SegmentResolver): Leaf {

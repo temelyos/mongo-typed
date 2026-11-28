@@ -3,28 +3,31 @@ import { describe, it } from 'node:test';
 
 import type { FilterClause } from '../index.js';
 
+import { serializeFilter } from './serialize.js';
 import { and, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
 
 const defer = { match: pathMatcher(['customer'], { relation: 'within' }) };
-const keep = { deferred: 'keep' } as const;
+// The internal writer: what serialize would write, deferred clauses as given, which it refuses to send.
+const written = serializeFilter;
 const kinds = (clauses: readonly FilterClause[]) => clauses.map(({ kind }) => kind);
 
 describe('deferred clauses', () => {
-	it('keep a clause below a deferred prefix unread, and serialise it back exactly when told to keep it', () => {
+	it('keep a clause below a deferred prefix unread, written back exactly', () => {
 		const raw = { 'customer.name': { $regex: '^a', $unknownToThisSchema: 1 }, 'customer.tags.0': { $deep: { $deeper: 1 } }, 'status': 'open' };
 		const filter = parseFilter(raw, { defer });
 
 		assert.deepEqual(kinds(filter.clauses), ['deferred', 'deferred', 'field']);
-		assert.deepEqual(serialize(filter, keep), raw);
-		assert.deepEqual(serialize(canonical(filter), keep), raw);
-		assert.equal(filter.clauses[0]!.kind === 'deferred' && filter.clauses[0]!.value, raw['customer.name']);
+		assert.deepEqual(written(filter), raw);
+		assert.deepEqual(written(canonical(filter)), raw);
+		assert.deepEqual(filter.clauses[0]!.kind === 'deferred' && filter.clauses[0]!.value, raw['customer.name']);
+		assert.notEqual(filter.clauses[0]!.kind === 'deferred' && filter.clauses[0]!.value, raw['customer.name'], 'a copy: the tree\'s own');
 	});
 
-	it('are refused by serialize unless kept: unread, they are no clause to send', () => {
+	it('are refused by serialize: unread, they are no clause to send', () => {
 		const filter = parseFilter({ 'customer.name': 'a', 'status': 'open' }, { defer });
 
-		assert.throws(() => serialize(filter), { code: 'InvalidClause' });
-		assert.throws(() => serialize(and(filter, parseFilter({ b: 1 }))), { code: 'InvalidClause' });
+		assert.throws(() => serialize(filter), { code: 'TransformRefused' });
+		assert.throws(() => serialize(and(filter, parseFilter({ b: 1 }))), { code: 'TransformRefused' });
 		assert.deepEqual(serialize(split(filter, clause => clause.kind === 'deferred').rest), { status: 'open' });
 	});
 
@@ -87,9 +90,19 @@ describe('deferred clauses', () => {
 	it('are left alone by mapValues and replaceClauses; mapPaths moves their key whole', () => {
 		const filter = parseFilter({ 'customer.name': 'a', 'status': 'open' }, { defer });
 
-		assert.deepEqual(serialize(mapValues(filter, () => true, () => 'changed'), keep), { 'customer.name': 'a', 'status': 'changed' });
-		assert.deepEqual(serialize(mapPaths(filter, path => `moved.${path.raw}`), keep), { 'moved.customer.name': 'a', 'moved.status': 'open' });
-		assert.deepEqual(serialize(replaceClauses(filter, () => true, () => null), keep), { 'customer.name': 'a' });
+		assert.deepEqual(written(mapValues(filter, () => true, () => 'changed')), { 'customer.name': 'a', 'status': 'changed' });
+		assert.deepEqual(written(mapPaths(filter, path => `moved.${path.raw}`)), { 'moved.customer.name': 'a', 'moved.status': 'open' });
+		assert.deepEqual(written(replaceClauses(filter, () => true, () => null)), { 'customer.name': 'a' });
+	});
+
+	it('stay deferred in a clause replaceClauses is handed, and hold a key to its length when moved', () => {
+		const filter = parseFilter({ 'customer.name': 'a', 'status': 'open' }, { defer });
+		const deferred = filter.clauses[0]!;
+		const replaced = replaceClauses(filter, pathMatcher(['status']), () => ({ arms: [{ clauses: [deferred], kind: 'filter' }], kind: 'logical', op: '$and' }));
+
+		assert.deepEqual(deferredParts(replaced).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'a' }, { name: 'a' }] }]]);
+		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => ({ ...deferred, value: JSON.parse('{"__proto__": 1}') })), { code: 'UnsafeKey' });
+		assert.throws(() => mapPaths(filter, path => (path.raw === 'customer.name' ? `customer.${'x.'.repeat(180)}name` : undefined)), { code: 'InvalidClause' });
 	});
 
 	it('are handed over by deferredParts, relative to their prefix', () => {
@@ -97,7 +110,7 @@ describe('deferred clauses', () => {
 		const { matched, rest } = split(filter, clause => clause.kind === 'deferred');
 
 		assert.deepEqual(serialize(rest), { status: 'open' });
-		assert.deepEqual(serialize(matched, keep), { $and: [{ 'customer.name': 'b' }, { 'customer.tier': 2 }, { 'customer.name': 'a' }] });
+		assert.deepEqual(written(matched), { $and: [{ 'customer.name': 'b' }, { 'customer.tier': 2 }, { 'customer.name': 'a' }] });
 		assert.deepEqual(deferredParts(matched).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'b' }, { tier: 2 }, { name: 'a' }] }]]);
 		assert.deepEqual(deferredParts(filter).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'b' }, { tier: 2 }, { name: 'a' }] }]]);
 	});

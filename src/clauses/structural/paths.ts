@@ -6,21 +6,23 @@ import type { ConditionNode, ElementMatchNode, FilterClause, FilterTree } from '
 import type { ProjectionEntry, ProjectionTree } from '../projection/nodes.js';
 import type { TreeOptions } from '../shared/raw.js';
 import type { ArrayFilterEntry, OperatorUpdateTree, UpdateClause, UpdateEntry, UpdateTree } from '../update/nodes.js';
-import type { Translate } from './expressions.js';
+import type { Translate, UnfollowedReads } from './expressions.js';
 
 import { ClauseError } from '../errors.js';
+import { MAX_FIELD_PATH } from '../expression/parse.js';
+import { serializeExpression } from '../expression/serialize.js';
 import { MAX_FILTER_PATH } from '../filter/parse.js';
 import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../path.js';
-import { assertNoCollision } from '../projection/parse.js';
+import { assertNoCollision, assertStageFieldPath, ModeLeaf, projectionMode } from '../projection/parse.js';
 import { kept } from '../shared/brand.js';
-import { defineField, isPlainObject, ownEntries, Plain } from '../shared/objects.js';
+import { defineField, isPathUnder, isPlainObject, ownEntries, Plain } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
-import { optionsOf } from '../shared/raw.js';
+import { optionsOf, readWith } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { mapList } from '../shared/walk.js';
-import { assertNoConflicts, assertRenameTarget } from '../update/operators.js';
+import { assertNoConflicts, assertPushSort, assertRenameTarget } from '../update/operators.js';
 import { assertUpsertDepth } from '../update/upsert.js';
-import { mapExpressionPaths, readsUnseen } from './expressions.js';
+import { mapExpressionPaths, unfollowedReads } from './expressions.js';
 
 /** What a path a {@link mapPaths} map is given is. Every path it is given is a path from the root. */
 export interface PathSite {
@@ -35,11 +37,19 @@ export interface PathSite {
 /** What a map returns: a path, written or parsed, or `undefined` to keep the one given. */
 export type PathMap = (path: FieldPath, site: PathSite) => FieldPath | string | undefined;
 
-/** A map at work: what it moved, and whether the tree reads a field it can't follow. */
+/** A map at work: the schema new paths are read by, the paths it moved, and what the tree reads that no move can follow. */
 interface Mapping {
 	readonly map: PathMap,
+	/** Each path moved, from where to where, both from the root. */
+	readonly moved: { readonly from: string, readonly to: string }[],
 	readonly options: TreeOptions,
-	readonly state: { isMoved: boolean, isUnseen: boolean }
+	readonly reads: UnfollowedReads,
+	readonly resolve: SegmentResolver | undefined
+}
+
+/** How {@link mapPaths} reads a path a map returns as a string: `resolve`, another schema's, for a move into it. */
+export interface MapPathsOptions {
+	readonly resolve?: SegmentResolver
 }
 
 /** The paths of one filter, from its own root: the row's, an array filter's identifier, a `$pull`'s element. */
@@ -73,17 +83,18 @@ export function assertArrayFilterUse(update: OperatorUpdateTree): void {
 
 /** The space of the elements of the array at `from` (and, moved, at `to`): its paths read below them. */
 function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, prefix: readonly string[]): Space {
-	const translate = rootTranslate(mapping, 'field', 'filter');
+	// The array may sit below a positional segment (`xs.$.items`): its whole paths are read as an update's.
+	const translate = rootTranslate(mapping, 'field', 'update');
 
 	return {
-		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.options.resolve }),
+		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
 		translate: (path) => {
 			const moved = translate(joinFieldPaths(from, path));
 
 			if (!moved) return undefined;
 			if (!moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
 
-			return parsePath(moved.raw.slice(to.raw.length + 1), 'filter', { prefix, resolve: mapping.options.resolve });
+			return parsePath(moved.raw.slice(to.raw.length + 1), 'filter', { prefix, resolve: mapping.resolve });
 		}
 	};
 }
@@ -130,9 +141,9 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 		let found: string | undefined;
 
 		for (const list of lists.get(identifier) ?? []) {
-			const whole = parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.options.resolve });
+			const whole = parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.resolve });
 			const next = mapping.map(whole, { role: 'arrayFilter' });
-			const moved = next === undefined ? whole : typeof next === 'string' ? parsePath(next, 'update', { resolve: mapping.options.resolve }) : next;
+			const moved = next === undefined ? whole : typeof next === 'string' ? parsePath(next, 'update', { resolve: mapping.resolve }) : next;
 			const at = moved.segments.findIndex(segment => segment.kind === 'filtered' && segment.identifier === identifier);
 
 			if (at < 0) throw refused(moved.raw, `'${moved.raw}' no longer names $[${identifier}], whose array filter reads '${path.raw}'`);
@@ -144,7 +155,7 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 		}
 
 		if (found === undefined || found === path.raw) return undefined;
-		mapping.state.isMoved = true;
+		mapping.moved.push({ from: path.raw, to: found });
 
 		return parsePath(found, 'arrayFilter', { resolve });
 	};
@@ -194,6 +205,7 @@ function mapDeferred(clause: Extract<FilterClause, { kind: 'deferred' }>, mappin
 
 	if (path === clause.path && prefix === clause.prefix) return clause;
 	if (!path.raw.startsWith(`${prefix.raw}.`)) throw refused(path.raw, `The deferred clause at '${path.raw}' would leave its prefix '${prefix.raw}'`);
+	if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', path.raw, 'FieldPath is too long');
 
 	return { kind: 'deferred', path, prefix, value: clause.value };
 }
@@ -219,9 +231,9 @@ function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Space, fr
 		switch (clause.kind) {
 			case 'deferred': return mapDeferred(clause, mapping);
 			case 'expr': {
-				if (readsUnseen(clause.expression)) mapping.state.isUnseen = true;
+				unfollowedReads(clause.expression, mapping.reads);
 
-				const expression = mapExpressionPaths(clause.expression, rootTranslate(mapping, 'reference', 'expression'));
+				const expression = mapExpressionPaths(clause.expression, referenceTranslate(mapping));
 
 				return expression === clause.expression ? clause : { expression, kind: 'expr' };
 			}
@@ -246,7 +258,7 @@ function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Space, fr
 				return arms === clause.arms ? clause : { arms, kind: 'logical', op: clause.op };
 			}
 			case 'operator':
-				if (clause.op === '$where' || clause.op === '$jsonSchema') mapping.state.isUnseen = true;
+				if (clause.op === '$where' || clause.op === '$jsonSchema') mapping.reads.isByName = true;
 				return clause;
 		}
 	});
@@ -271,18 +283,21 @@ function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Space, fr
  * update's paths, `$rename` targets, `$pull` conditions' and `$push` `$sort`s' fields, and its array filters' fields,
  * written as the lists they filter; a projection's paths (a nested entry whose leaves move written as dotted keys),
  * its `$elemMatch`es' fields and the paths its expressions read. A path below an array filter, an element filter or a
- * `$pull` must stay below it. A string `map` returns is read as the tree was, by its schema. Refused
- * (`TransformRefused`) where it moves a path while the tree reads fields no path names (`$where`, `$jsonSchema`, an
- * expression reading by name), which it can't follow; where two paths would land on one key; and for a pipeline,
- * whose paths sit in expressions.
+ * `$pull` must stay below it. A string `map` returns is read by the tree's schema, or by `options.resolve` for a move into
+ * another one, which the tree is then read by. Refused (`TransformRefused`): a tree that reads a field by name only
+ * (`$where`, `$jsonSchema`, `$getField` and its kin, a script), whatever moves; a move while an expression reads the
+ * row whole (`$$ROOT`, `$$CURRENT`, or either rebound), or reads below a path through a variable (`$$this.qty` over
+ * `$lines`, a `$let` variable bound to a path) where the move lies below that path; a pipeline, whose paths sit in
+ * expressions. As the parse refuses it: two paths landing on one key, a path too long, a result the grammar's rules refuse.
  */
-export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>(tree: TTree, map: PathMap): TTree {
-	const mapping: Mapping = { map, options: optionsOf(tree), state: { isMoved: false, isUnseen: false } };
+export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>(tree: TTree, map: PathMap, options: MapPathsOptions = {}): TTree {
+	const stored = optionsOf(tree);
+	const mapping: Mapping = { map, moved: [], options: stored, reads: { below: new Set(), isByName: false, isWholeRow: false }, resolve: options.resolve ?? stored.resolve };
 	let next: TTree;
 
 	switch (tree.kind) {
 		case 'filter': {
-			const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.options.resolve }), translate: rootTranslate(mapping, 'field', 'filter') };
+			const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), translate: rootTranslate(mapping, 'field', 'filter') };
 
 			next = mapFilter(tree, space, undefined, undefined, mapping) as TTree;
 			break;
@@ -296,22 +311,38 @@ export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>
 			break;
 	}
 
-	if (mapping.state.isMoved && mapping.state.isUnseen) throw refused('', 'The clause reads fields no path of it names ($where, $jsonSchema, an expression reading by name): moved paths can\'t follow them');
+	const { below, isByName, isWholeRow } = mapping.reads;
 
-	return next === tree ? tree : kept(next, tree);
+	if (isByName) throw refused('', 'The clause reads a field by name only ($where, $jsonSchema, $getField and its kin, a script): mapPaths can\'t follow it');
+	if (mapping.moved.length > 0 && isWholeRow) throw refused('', 'An expression reads the row whole ($$ROOT, $$CURRENT): moved paths would change what it reads');
+
+	// A path below one a variable reads below may move only with it, its place below the variable's path kept.
+	for (const base of below) {
+		const to = base === '' ? '' : mapping.moved.find(({ from }) => from === base)?.to ?? base;
+		const broken = mapping.moved.find(({ from, to: moved }) => isPathUnder(base, from) && moved !== (to === '' ? '' : `${to}.`) + (base === '' ? from : from.slice(base.length + 1)));
+
+		if (broken) throw refused(broken.from, `An expression reads below '${base}' through a variable: moving '${broken.from}' can't follow it`);
+	}
+	if (next === tree) return tree;
+
+	const result = kept(next, tree);
+
+	return options.resolve ? readWith(result, { ...optionsOf(result), resolve: options.resolve }) : result;
 }
 
 function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: FieldPath): ProjectionEntry {
 	switch (entry.kind) {
 		case 'elemMatch': {
+			if (path.segments.length > 1) throw new ClauseError('InvalidClause', path.raw, 'Cannot use $elemMatch projection on a nested field.');
+
 			const match = mapElementMatch(entry.match, elementSpace(mapping, entry.path, path, texts(path)), undefined, undefined, mapping);
 
 			return match === entry.match && path === entry.path ? entry : { ...entry, key: path === entry.path ? entry.key : path.raw, match, path };
 		}
 		case 'expression': {
-			if (readsUnseen(entry.expression)) mapping.state.isUnseen = true;
+			unfollowedReads(entry.expression, mapping.reads);
 
-			const expression = mapExpressionPaths(entry.expression, rootTranslate(mapping, 'reference', 'expression'));
+			const expression = mapExpressionPaths(entry.expression, referenceTranslate(mapping));
 
 			return expression === entry.expression && path === entry.path ? entry : { ...entry, expression, key: path === entry.path ? entry.key : path.raw, path };
 		}
@@ -320,7 +351,8 @@ function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: Fiel
 }
 
 function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping): ProjectionTree {
-	const translate = rootTranslate(mapping, 'field', projection.grammar === 'aggregation' ? 'expression' : 'projection');
+	// A stage's field paths are checked as the stage checks them, before they are read.
+	const translate = projection.grammar === 'aggregation' ? rootTranslate(mapping, 'field', 'expression', true, raw => assertStageFieldPath('$project', raw)) : rootTranslate(mapping, 'field', 'projection');
 	const leaves = (entry: ProjectionEntry): ProjectionEntry[] => (entry.kind === 'nested' ? entry.entries.flatMap(leaves) : [entry]);
 	const entries = projection.entries.flatMap((entry) => {
 		const each = leaves(entry);
@@ -335,17 +367,24 @@ function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping): Proje
 
 	if (entries.length === projection.entries.length && entries.every((entry, index) => entry === projection.entries[index])) return projection;
 
+	const isStage = projection.grammar === 'aggregation';
 	const collisions = new PathTrie();
+	const modeLeaves: ModeLeaf[] = [];
 
 	for (const leaf of entries.flatMap(leaves)) {
 		// A positional `a.$` keeps an element of `a`: it collides with `a` and every path below it.
 		const field = leaf.path.segments.at(-1)?.kind === 'positional' ? leaf.path.raw.slice(0, -2) : leaf.path.raw;
 
-		assertNoCollision('', collisions, field);
+		if (isStage) assertStageFieldPath('$project', leaf.path.raw);
+		assertNoCollision(isStage ? 'Invalid $project :: caused by :: ' : '', collisions, field);
 		collisions.add(field);
+		modeLeaves.push(modeLeafOf(leaf));
 	}
 
-	return { ...projection, entries };
+	// A move of `_id` may change what decides the mode: it is read again, as the parse reads it.
+	const mode = projectionMode(modeLeaves, isStage);
+
+	return { ...projection, entries, mode };
 }
 
 /** `$push`'s `$sort` by the fields of its elements, those fields moved. */
@@ -359,12 +398,17 @@ function mapPushSort(entry: Extract<UpdateEntry, { form: 'each' }>, path: FieldP
 
 		for (const [key, direction] of ownEntries(modifier.value)) {
 			const moved = space.translate(parsePath(key, 'filter'));
+			const next = moved?.raw ?? key;
 
 			if (moved) isChanged = true;
-			defineField(sort, moved?.raw ?? key, direction);
+			if (Object.hasOwn(sort, next)) throw new ClauseError('PathConflict', next, `The $sort would name '${next}' twice`);
+			defineField(sort, next, direction);
 		}
 
-		return isChanged ? { key: '$sort', value: sort } : modifier;
+		if (!isChanged) return modifier;
+		assertPushSort(sort, detail => new ClauseError('InvalidOperand', path.raw, detail));
+
+		return { key: '$sort', value: sort };
 	});
 
 	return modifiers === entry.modifiers && path === entry.path ? entry : { ...entry, modifiers, path };
@@ -411,7 +455,7 @@ function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): OperatorU
 		return { entries, op: clause.op };
 	});
 	const { lists } = listsOf(update.clauses, undefined);
-	const { read } = listsOf(clauses, mapping.options.resolve);
+	const { read } = listsOf(clauses, mapping.resolve);
 	const arrayFilters = mapList(update.arrayFilters, entry => mapArrayFilter(entry, lists, read, mapping));
 
 	if (clauses === update.clauses && arrayFilters === update.arrayFilters) return update;
@@ -430,21 +474,45 @@ function refused(path: string, detail: string): ClauseError {
 }
 
 /** `mapping`'s map as a translation of paths from the root, a string it returns read in `grammar`, by the tree's schema or, `isSchemaRead` false, without. */
-function rootTranslate(mapping: Mapping, role: PathSite['role'], grammar: PathGrammar, isSchemaRead = true): Translate {
-	const resolve = isSchemaRead ? mapping.options.resolve : undefined;
+function rootTranslate(mapping: Mapping, role: PathSite['role'], grammar: PathGrammar, isSchemaRead = true, check?: (raw: string) => void): Translate {
+	const resolve = isSchemaRead ? mapping.resolve : undefined;
 
 	return (path) => {
 		const next = mapping.map(path, { role });
 
 		if (next === undefined) return undefined;
 
+		check?.(typeof next === 'string' ? next : next.raw);
+
 		const parsed = typeof next === 'string' ? parsePath(next, grammar, { resolve }) : next;
 
 		if (parsed.raw === path.raw) return undefined;
-		mapping.state.isMoved = true;
+		mapping.moved.push({ from: path.raw, to: parsed.raw });
 
 		return parsed;
 	};
+}
+
+/** `mapping`'s map for the paths an expression reads: each from the root, read in the expression grammar, held to its length. */
+function referenceTranslate(mapping: Mapping): Translate {
+	const translate = rootTranslate(mapping, 'reference', 'expression');
+
+	return (path) => {
+		const moved = translate(path);
+
+		if (moved && moved.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', moved.raw, 'FieldPath is too long');
+
+		return moved;
+	};
+}
+
+/** `leaf` as the projection mode rules read it, as the parse reads it. */
+function modeLeafOf(leaf: ProjectionEntry): ModeLeaf {
+	switch (leaf.kind) {
+		case 'expression': return { given: serializeExpression(leaf.expression), path: leaf.path, role: 'computed' };
+		case 'flag': return { given: leaf.value, path: leaf.path, role: leaf.value ? 'included' : 'excluded' };
+		default: return { given: undefined, path: leaf.path, role: 'neutral' };
+	}
 }
 
 /** The segments of `path` a schema reads by: its positional ones left out. */

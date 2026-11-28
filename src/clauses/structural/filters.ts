@@ -11,17 +11,17 @@ import type { TreeOptions } from '../shared/raw.js';
 import { RootContext, within } from '../context.js';
 import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
-import { parseFilterTree } from '../filter/parse.js';
+import { MAX_FILTER_PATH, parseFilterTree } from '../filter/parse.js';
 import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
-import { FieldPath, joinFieldPaths } from '../path.js';
+import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
 import { kept } from '../shared/brand.js';
-import { freezeTree } from '../shared/freeze.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertDepth, mapList } from '../shared/walk.js';
+import { assertLiteral } from '../shared/values.js';
+import { assertDepth, copyChecked, mapList } from '../shared/walk.js';
 
 /** Where a clause sits: the logical operators and element filters above it, and the array path it is read below. */
 export interface ClauseSite {
@@ -235,18 +235,60 @@ function mapElementMatch(match: ElementMatchNode, path: FieldPath, walk: Walk, c
 	return filter === match.filter ? match : { filter, kind: 'filter' };
 }
 
+/** Whether `clause` holds a deferred clause: is one, or has one in a logical arm. */
+function holdsDeferred(clause: FilterClause): boolean {
+	return clause.kind === 'deferred' || (clause.kind === 'logical' && clause.arms.some(arm => arm.clauses.some(holdsDeferred)));
+}
+
 /**
  * `clause` parsed where it lands: in a filter object `depth` levels down, below `site.base`, read by `options`' schema
- * and variables, frozen as a parse leaves it. A deferred clause stays deferred below its prefix.
+ * and variables, from a copy, as a parse reads one. A deferred clause it holds, where it is or in a logical arm, stays
+ * deferred: its key read in its place, its value checked as plain data, as a parse defers one.
  */
 function parsedAt(clause: FilterClause, site: ClauseSite, depth: number, options: TreeOptions): FilterClause {
-	const raw = rawOf(clause);
-	const walked = assertDepth(raw, clauseKey(clause), 'filter', depth - 1);
+	const isDeferring = holdsDeferred(clause);
+	const raw = rawOf(isDeferring ? withKeysOnly(clause) : clause);
 	const prefix = site.base ? site.base.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text) : [];
-	const defer = clause.kind === 'deferred' ? { match: (path: FieldPath) => path.raw === clause.prefix.raw } : undefined;
-	const [parsed] = parseFilterTree(raw, { at: site.base?.raw ?? '', defer, grammar: 'filter', prefix, resolve: options.resolve, variables: variablesInScope(options.variables) }).clauses;
 
-	return freezeTree(parsed!, value => walked.has(value));
+	if (isDeferring) assertDepth(rawOf(clause), clauseKey(clause), 'filter', depth - 1);
+
+	// What it reads is a copy: the tree's values are its own.
+	const [parsed] = parseFilterTree(copyChecked(raw, clauseKey(clause), 'filter', depth - 1), { at: site.base?.raw ?? '', grammar: 'filter', prefix, resolve: options.resolve, variables: variablesInScope(options.variables) }).clauses;
+
+	return isDeferring ? restoreDeferred(parsed!, clause) : parsed!;
+}
+
+/** `parsed`, the clause read with each deferred clause of `given` as its key alone, with those deferred clauses back in place. */
+function restoreDeferred(parsed: FilterClause, given: FilterClause): FilterClause {
+	if (given.kind === 'deferred') {
+		const path = parsePath(given.path.raw, 'filter');
+
+		if (!path.raw.startsWith(`${given.prefix.raw}.`)) throw new ClauseError('InvalidClause', path.raw, `The deferred clause at '${path.raw}' doesn't lie below its prefix '${given.prefix.raw}'`);
+		if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', path.raw, 'FieldPath is too long');
+		assertLiteral(given.value, path.raw, true);
+
+		return { kind: 'deferred', path, prefix: given.prefix, value: copyChecked(given.value, path.raw, 'filter') };
+	}
+	if (given.kind !== 'logical' || parsed.kind !== 'logical' || !holdsDeferred(given)) return parsed;
+
+	const arms = parsed.arms.map((arm, index) => {
+		const clauses = given.arms[index]!.clauses;
+
+		// Two clauses of one key in an arm write one: no parse reads both.
+		if (clauses.length !== arm.clauses.length) throw new ClauseError('PathConflict', given.op, 'An arm of the clause names one key twice');
+
+		return { ...arm, clauses: arm.clauses.map((inner, at) => restoreDeferred(inner, clauses[at]!)) };
+	});
+
+	return { arms, kind: 'logical', op: parsed.op };
+}
+
+/** `clause` with each deferred clause it holds as a field clause on its key alone: what a parse checks of one. */
+function withKeysOnly(clause: FilterClause): FilterClause {
+	if (clause.kind === 'deferred') return { condition: { kind: 'equals', value: null }, kind: 'field', path: clause.path };
+	if (clause.kind !== 'logical') return clause;
+
+	return { arms: clause.arms.map(arm => ({ ...arm, clauses: arm.clauses.map(withKeysOnly) })), kind: 'logical', op: clause.op };
 }
 
 /** `clause` as the one-key filter it writes. */

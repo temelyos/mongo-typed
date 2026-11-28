@@ -5,45 +5,50 @@ import { isSameNumber } from './shared/values.js';
 export type BsonEquals = (left: unknown, right: unknown) => boolean;
 
 /**
- * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
- * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
- * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
+ * How strictly two values are compared:
+ * - `bson`, as MongoDB compares them: numbers by value whatever their width, an object's keys in order, strings by a
+ *   collation's `equals` when given;
+ * - `value`, as one value read in memory: deep, an object's keys in any order, a key holding `undefined` as absent;
+ * - `write`, as what a store keeps: BSON types (`1` and `Long(1)` differ), prototypes and key order all count.
  */
-export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
-	if (equals && typeof a === 'string' && typeof b === 'string') return equals(a, b);
+type Strictness = 'bson' | 'value' | 'write';
 
-	// mongod compares numbers by value whatever their width: 1, Long(1), Double(1) and Decimal128('1.0') are one.
-	const isSame = isSameNumber(a, b);
+function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEquals): boolean {
+	if (strictness === 'bson') {
+		if (equals && typeof a === 'string' && typeof b === 'string') return equals(a, b);
 
-	if (isSame !== undefined) return isSame;
-	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, index) => isSameBson(value, b[index], equals));
+		// mongod compares numbers by value whatever their width: 1, Long(1), Double(1) and Decimal128('1.0') are one.
+		const number = isSameNumber(a, b);
 
-	if (isPlainObject(a) && isPlainObject(b)) {
-		const keys = Object.keys(a);
-		const others = Object.keys(b);
-
-		return keys.length === others.length && keys.every((key, index) => key === others[index] && isSameBson(a[key], b[key], equals));
+		if (number !== undefined) return number;
 	}
 
-	return isSameValue(a, b);
-}
-
-/** Whether `a` and `b` are one value, compared deeply; an object's keys in any order. */
-export function isSameValue(a: unknown, b: unknown): boolean {
-	if (Object.is(a, b) || a === b) return true;
-	if (a === undefined || b === undefined) return false;
+	if (Object.is(a, b) || (strictness !== 'write' && a === b)) return true;
 	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-	if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => isSameValue(value, b[index]));
+	if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => isSame(value, b[index], strictness, equals));
+	if (strictness === 'write' && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
 
 	if (isPlainObject(a) || isPlainObject(b)) {
 		if (!isPlainObject(a) || !isPlainObject(b)) return false;
 
-		const keys = Object.keys(a).filter(key => a[key] !== undefined);
-		const others = Object.keys(b).filter(key => b[key] !== undefined);
+		if (strictness === 'value') {
+			const keys = Object.keys(a).filter(key => a[key] !== undefined);
+			const others = Object.keys(b).filter(key => b[key] !== undefined);
 
-		return keys.length === others.length && keys.every(key => Object.hasOwn(b, key) && isSameValue(a[key], b[key]));
+			return keys.length === others.length && keys.every(key => Object.hasOwn(b, key) && isSame(a[key], b[key], strictness));
+		}
+
+		const keys = Object.keys(a);
+		const others = Object.keys(b);
+
+		return keys.length === others.length && keys.every((key, index) => key === others[index] && isSame(a[key], b[key], strictness, equals));
 	}
 
+	return isSameLeaf(a, b, strictness);
+}
+
+/** Two values that are neither lists nor plain objects: dates by time, regexes by source and flags, bytes by content, a class's values by its `equals`. */
+function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 	if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
 	if (a instanceof RegExp || b instanceof RegExp) return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
 
@@ -57,10 +62,26 @@ export function isSameValue(a: unknown, b: unknown): boolean {
 	}
 
 	if (Object.getPrototypeOf(a) === Object.getPrototypeOf(b) && typeof (a as { equals?: unknown }).equals === 'function') return (a as { equals(other: unknown): boolean }).equals(b);
+	// What a store keeps of a value with no `equals` is unknown: only the same object is the same write.
+	if (strictness === 'write') return false;
 
 	const toJson = (value: object) => (value as { toJSON?: () => unknown }).toJSON;
 
-	return typeof toJson(a) === 'function' && typeof toJson(b) === 'function' && isSameValue(toJson(a)!.call(a), toJson(b)!.call(b));
+	return typeof toJson(a) === 'function' && typeof toJson(b) === 'function' && isSame(toJson(a)!.call(a), toJson(b)!.call(b), 'value');
+}
+
+/**
+ * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
+ * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
+ * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
+ */
+export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
+	return isSame(a, b, 'bson', equals);
+}
+
+/** Whether `a` and `b` are one value, compared deeply; an object's keys in any order. */
+export function isSameValue(a: unknown, b: unknown): boolean {
+	return isSame(a, b, 'value');
 }
 
 /**
@@ -68,20 +89,5 @@ export function isSameValue(a: unknown, b: unknown): boolean {
  * `1` and `Long(1)` differ, and `{ p, q }` and `{ q, p }` do.
  */
 export function isSameWrite(a: unknown, b: unknown): boolean {
-	if (Object.is(a, b)) return true;
-	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-	if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => isSameWrite(value, b[index]));
-	if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-
-	if (isPlainObject(a) && isPlainObject(b)) {
-		const keys = Object.keys(a);
-		const others = Object.keys(b);
-
-		return keys.length === others.length && keys.every((key, index) => key === others[index] && isSameWrite(a[key], b[key]));
-	}
-
-	if (a instanceof Date) return Object.is(a.getTime(), (b as Date).getTime());
-	if (a instanceof RegExp) return a.source === (b as RegExp).source && a.flags === (b as RegExp).flags;
-
-	return typeof (a as { equals?: unknown }).equals === 'function' && (a as { equals(other: unknown): boolean }).equals(b);
+	return isSame(a, b, 'write');
 }

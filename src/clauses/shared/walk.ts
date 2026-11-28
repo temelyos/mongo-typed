@@ -2,7 +2,7 @@ import type { FieldPath } from '../path.js';
 import type { ValueTake } from '../sites.js';
 
 import { ClauseError } from '../errors.js';
-import { isPlainObject } from './objects.js';
+import { defineField, isPlainObject, Plain } from './objects.js';
 import { assertLiteral } from './values.js';
 
 /**
@@ -14,11 +14,6 @@ import { assertLiteral } from './values.js';
 export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, filter: 200, projection: 200, update: 198 } as const;
 
 export type DepthGrammar = keyof typeof MAX_DEPTH;
-
-/** The objects and lists a depth check walked: a clause's own values, which a parse never writes to. */
-export interface Walked {
-	has(value: object): boolean
-}
 
 /**
  * Refuses `list` at its first hole, an index it doesn't own: BSON holds no sparse list, so no clause is one, and a
@@ -36,18 +31,62 @@ export function assertDense(list: readonly unknown[], at: string): void {
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
  * many times over is walked once.
  */
-export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): Walked {
+export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): void {
+	walkDepth(raw, at, grammar, outerDepth);
+}
+
+/**
+ * `raw` copied, refused as {@link assertDepth} refuses it, in the same walk: what a parse reads, so a tree's values
+ * are its own and the caller may change its object after. Objects keep their prototype (a null one too), a node shared
+ * stays shared, and a leaf a caller could change in place is copied (a `Date`, a `RegExp`, a typed array or `Buffer`);
+ * any other value of a class (a BSON value, read as one whole) is kept as it is.
+ */
+export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): unknown {
+	const copies = new Map<object, unknown>();
+
+	walkDepth(raw, at, grammar, outerDepth, copies);
+
+	return copyOf(raw, copies);
+}
+
+function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
+	if (isContainer(value)) return copies.get(value);
+	if (value instanceof Date) return new Date(value.getTime());
+	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+	if (ArrayBuffer.isView(value) && typeof (value.constructor as { from?: unknown }).from === 'function') return (value.constructor as { from(source: unknown): unknown }).from(value);
+
+	return value;
+}
+
+/** A copy of `value`, a container whose own containers are copied already. */
+function copyContainer(value: Map<unknown, unknown> | object, copies: ReadonlyMap<object, unknown>): unknown {
+	if (Array.isArray(value)) return value.map(item => copyOf(item, copies));
+	if (value instanceof Map) return new Map([...value].map(([key, item]) => [key, copyOf(item, copies)]));
+
+	const prototype = Object.getPrototypeOf(value) as object | null;
+	const copy = (prototype === Object.prototype ? {} : Object.create(prototype)) as Plain;
+
+	for (const key of Object.keys(value)) {
+		const item = (value as Plain)[key];
+
+		if (key === '__proto__') defineField(copy, key, copyOf(item, copies));
+		else copy[key] = copyOf(item, copies);
+	}
+
+	return copy;
+}
+
+function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): void {
 	const limit = MAX_DEPTH[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
 	const heights = new Map<object, number>();
-	const empties = new Set<object>();
 	const refuse = () => new ClauseError('NestingDepth', at, `The clause nests more than ${limit} levels deep`);
 	const visit = (value: unknown, depth: number): number => {
 		if (!isContainer(value)) return 0;
 		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
 		if (grammar === 'document' && isEmpty(value)) {
-			empties.add(value);
+			if (copies && !copies.has(value)) copies.set(value, copyContainer(value, copies));
 			return 0;
 		}
 
@@ -82,14 +121,13 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 		}
 		open.delete(value);
 		heights.set(value, height);
+		copies?.set(value, copyContainer(value, copies));
 
 		return height;
 	};
 
 	// An expression computes a field: it starts a level down, or as many as sit above it.
 	visit(raw, 1 + outerDepth);
-
-	return { has: value => heights.has(value) || empties.has(value) };
 }
 
 /**

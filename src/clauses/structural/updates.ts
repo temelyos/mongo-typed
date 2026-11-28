@@ -12,9 +12,8 @@ import { assertTransformMatch, PathMatcher } from '../matcher.js';
 import { FieldPath } from '../path.js';
 import { isSameWrite } from '../same-value.js';
 import { kept } from '../shared/brand.js';
-import { freezeTree } from '../shared/freeze.js';
 import { optionsOf } from '../shared/raw.js';
-import { assertDepth } from '../shared/walk.js';
+import { assertDepth, copyChecked } from '../shared/walk.js';
 import { assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
 import { serializeUpdate } from '../update/serialize.js';
 import { assertUpsertDepth } from '../update/upsert.js';
@@ -57,7 +56,8 @@ export function moveEntry<TUpdate extends UpdateTree>(update: TUpdate, from: { r
 	const written = serializeUpdate({ arrayFilters: [], clauses: [{ entries: [entry], op: from.op }], form: 'operators', kind: 'update' }) as Record<string, Record<string, unknown>>;
 	const without = tree.clauses.flatMap(each => (each !== clause ? [each] : each.entries.length === 1 ? [] : [{ entries: each.entries.filter(item => item !== entry), op: each.op }]));
 
-	return kept(withEntry(tree, without, { op: to, path: raw, value: written[from.op]![raw] }), update) as TUpdate;
+	// The value is the tree's own already: it isn't copied again.
+	return kept(withEntry(tree, without, { op: to, path: raw, value: written[from.op]![raw] }, true), update) as TUpdate;
 }
 
 function operatorsOf(update: UpdateTree, name: string): OperatorUpdateTree {
@@ -69,10 +69,10 @@ function operatorsOf(update: UpdateTree, name: string): OperatorUpdateTree {
 /**
  * `update` without the entries `test` claims: at a path a matcher matches (by `exact` or `within`; at either end of a
  * `$rename`), or those a test of `(entry, clause)` claims. A clause left empty is dropped, and an array filter no path
- * names any longer. An update left with no entry is refused (`TransformRefused`): `{}` would replace the row, so the
- * caller decides to skip the write.
+ * names any longer. An update left with no entry comes back `undefined`: `{}` would replace the row, so the caller
+ * skips the write.
  */
-export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test: EntryTest): TUpdate {
+export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test: EntryTest): TUpdate | undefined {
 	if (typeof test !== 'function') assertTransformMatch(test);
 
 	const tree = operatorsOf(update, 'removeEntries');
@@ -85,7 +85,11 @@ export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test:
 	});
 	const isChanged = clauses.length !== tree.clauses.length || clauses.some((clause, index) => clause !== tree.clauses[index]);
 
-	return isChanged ? kept(withClauses(tree, clauses), update) as TUpdate : update;
+	if (!isChanged) return update;
+
+	const next = withClauses(tree, clauses);
+
+	return next && kept(next, update) as TUpdate;
 }
 
 /**
@@ -101,17 +105,23 @@ export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: New
 	return next === tree ? update : kept(next, update) as TUpdate;
 }
 
-/** `tree` with `clauses`, `entry` parsed alone and set among them; `tree` itself where it changes nothing. */
-function withEntry(tree: OperatorUpdateTree, clauses: readonly UpdateClause[], entry: NewEntry): OperatorUpdateTree {
+/**
+ * `tree` with `clauses`, `entry` parsed alone and set among them; `tree` itself where it changes nothing. Its value is
+ * copied as a parse copies one, unless it is the tree's own (`isOwn`).
+ */
+function withEntry(tree: OperatorUpdateTree, clauses: readonly UpdateClause[], entry: NewEntry, isOwn = false): OperatorUpdateTree {
 	const options = optionsOf(tree);
 	const raw = typeof entry.path === 'string' ? entry.path : entry.path.raw;
 	const identifiers = new Set([...raw.matchAll(/\$\[([^\]]+)\]/g)].map(([, identifier]) => identifier));
 	const filters = tree.arrayFilters.filter(each => !('kind' in each) && identifiers.has(each.identifier));
-	const statement = { [entry.op]: { [raw]: entry.value } };
+	const given = { [entry.op]: { [raw]: entry.value } };
 	// Every entry sits two levels down, under its operator: alone, it nests as deep as among the others.
-	const walked = assertDepth(statement, '', 'update');
+	const statement = isOwn ? given : copyChecked(given, '', 'update') as typeof given;
+
+	if (isOwn) assertDepth(given, '', 'update');
+
 	const parsed = parseOperatorUpdate(statement, { arrayFilters: filters.map(each => ('kind' in each ? each.value : serializeFilter(each.filter))), resolve: options.resolve, variables: options.variables });
-	const [added] = freezeTree(parsed.clauses[0]!, value => walked.has(value)).entries;
+	const [added] = parsed.clauses[0]!.entries;
 	const at = clauses.findIndex(clause => clause.op === entry.op);
 	let next: UpdateClause[];
 
@@ -145,10 +155,10 @@ function isSameEntry(a: UpdateEntry, b: UpdateEntry): boolean {
 
 /**
  * `update` with `clauses`, its array filters kept where a path still names their identifier and dropped where none
- * does (mongod refuses an unused one). An update left with no entry is refused.
+ * does (mongod refuses an unused one). An update left with no entry is `undefined`.
  */
-function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[]): OperatorUpdateTree {
-	if (clauses.length === 0) throw new ClauseError('TransformRefused', '', 'The update would write nothing: {} replaces the row, so skip the write instead');
+function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[]): OperatorUpdateTree | undefined {
+	if (clauses.length === 0) return undefined;
 
 	const used = new Set<string>();
 
@@ -170,10 +180,10 @@ function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[
 
 /**
  * `update` without the clauses of the operators `ops`: an update's clauses of operators, a pipeline's stages. An array
- * filter no path names any longer is dropped. An update of operators left with none is refused; a pipeline left empty
- * stays (it changes nothing).
+ * filter no path names any longer is dropped. An update of operators left with none comes back `undefined`, so the
+ * caller skips the write; a pipeline left empty stays (it changes nothing).
  */
-export function withoutUpdateOperator<TUpdate extends UpdateTree>(update: TUpdate, ops: ReadonlySet<string>): TUpdate {
+export function withoutUpdateOperator<TUpdate extends UpdateTree>(update: TUpdate, ops: ReadonlySet<string>): TUpdate | undefined {
 	if (update.form === 'pipeline') {
 		const stages = update.stages.filter(stage => !ops.has(stage.op));
 
@@ -182,5 +192,9 @@ export function withoutUpdateOperator<TUpdate extends UpdateTree>(update: TUpdat
 
 	const clauses = update.clauses.filter(clause => !ops.has(clause.op));
 
-	return clauses.length === update.clauses.length ? update : kept(withClauses(update, clauses), update) as TUpdate;
+	if (clauses.length === update.clauses.length) return update;
+
+	const next = withClauses(update, clauses);
+
+	return next && kept(next, update) as TUpdate;
 }

@@ -33,7 +33,7 @@ export const SystemVariables: ReadonlySet<string> = new Set(['CLUSTER_TIME', 'CU
 const NATURAL_PARTS = ['day', 'month', 'year'];
 const ISO_PARTS = ['isoDayOfWeek', 'isoWeek', 'isoWeekYear'];
 /** The most segments mongod takes in an expression's field path. */
-const MAX_FIELD_PATH = 199;
+export const MAX_FIELD_PATH = 199;
 
 function arityText(op: string, [min, max]: readonly [number, null | number], count: number): string {
 	if (min === max) return `Expression ${op} takes exactly ${min} arguments. ${count} were passed in.`;

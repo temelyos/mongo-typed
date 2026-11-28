@@ -89,34 +89,125 @@ export function mapExpressionPaths(node: ExpressionNode, translate: Translate): 
 	}
 }
 
+/** What of an expression's reads a move of paths can't follow. */
+export interface UnfollowedReads {
+	/** Paths whose fields it reads through a variable (`$$line.qty` over `$lines`): moving a path below one breaks it; `''` the row's. */
+	readonly below: Set<string>,
+	/** It reads a field by name (`$getField` and its kin) or runs a script: no move can follow it. */
+	isByName: boolean,
+	/** It reads the row whole (`$$ROOT`, `$$CURRENT`), or rebinds either: any move changes what it reads. */
+	isWholeRow: boolean
+}
+
 const byName: ReadonlySet<string> = new Set(['$getField', '$setField', '$unsetField']);
-const rowNames: ReadonlySet<unknown> = new Set(['CURRENT', 'ROOT']);
+const rowNames: ReadonlySet<string> = new Set(['CURRENT', 'ROOT']);
 
-/**
- * Whether `node` reads a field of the row no path of it names, so moving paths can't follow it: a `$getField`,
- * `$setField` or `$unsetField` (each names its field as a string), a script, `ROOT` or `CURRENT` rebound by `$let`
- * or an iteration's `as`. A variable bound outside it reads no field of the row.
- */
-export function readsUnseen(node: ExpressionNode): boolean {
-	const stack: unknown[] = [node];
+/** The stored path `node` stands for, under `scope`'s variables: a reference's, a variable's; `undefined` for a value computed. */
+function baseOf(node: ExpressionNode | undefined, scope: ReadonlyMap<string, string | undefined>): string | undefined {
+	if (node?.kind === 'fieldRef') return node.path.raw;
+	if (node?.kind !== 'variable') return undefined;
 
-	while (stack.length > 0) {
-		const each = stack.pop() as { args?: Record<string, { kind?: unknown, value?: unknown } | undefined>, form?: unknown, kind?: unknown, op?: string, vars?: readonly { name: string }[] } | null;
+	const base = scope.has(node.name) ? scope.get(node.name) : rowNames.has(node.name) ? '' : undefined;
 
-		if (each === null || typeof each !== 'object') continue;
-		if (Array.isArray(each)) {
-			stack.push(...each);
-			continue;
-		}
-		if (each.kind === 'operator' && typeof each.op === 'string') {
-			if (byName.has(each.op) || 'isOpaque' in EXPR_OPERATORS[each.op as ExprOperatorName]) return true;
-			if (each.form === 'named' && rowNames.has(each.args?.['as']?.value)) return true;
-		}
-		if (each.kind === 'vars' && each.vars?.some(({ name }) => rowNames.has(name))) return true;
-		// A constant's value is data, never an operator.
-		if (each.kind === 'value' || each.kind === 'literal' || each.form === 'literal') continue;
-		stack.push(...Object.values(each));
+	if (base === undefined) return undefined;
+
+	return node.path ? (base === '' ? node.path.raw : `${base}.${node.path.raw}`) : base;
+}
+
+function readArg(arg: ArgNode<any> | undefined, scope: ReadonlyMap<string, string | undefined>, found: UnfollowedReads): void {
+	if (!arg) return;
+
+	switch (arg.kind) {
+		case 'branches':
+			for (const branch of arg.branches) for (const each of Object.values(branch.args)) readArg(each as ArgNode<any>, scope, found);
+			return;
+		case 'literal': return;
+		case 'vars':
+			for (const { value } of arg.vars) readNode(value, scope, found);
+			return;
+		default: readNode(arg, scope, found);
 	}
+}
 
-	return false;
+function readNode(node: ExpressionNode, scope: ReadonlyMap<string, string | undefined>, found: UnfollowedReads): void {
+	switch (node.kind) {
+		case 'array':
+			for (const item of node.items) readNode(item, scope, found);
+			return;
+		case 'document':
+			for (const { value } of node.entries) readNode(value, scope, found);
+			return;
+		case 'fieldRef':
+		case 'value':
+			return;
+		case 'variable': {
+			const isRow = rowNames.has(node.name) && !scope.has(node.name);
+
+			if (isRow) {
+				if (!node.path) found.isWholeRow = true;
+				return;
+			}
+
+			const base = scope.get(node.name);
+
+			// A variable standing for a stored path, read below it: the move can't follow what it reads there.
+			if (base !== undefined && node.path) found.below.add(base);
+			else if (base === '') found.isWholeRow = true;
+			return;
+		}
+		case 'operator': {
+			if (byName.has(node.op) || 'isOpaque' in EXPR_OPERATORS[node.op as ExprOperatorName]) found.isByName = true;
+			if (node.form === 'literal') return;
+			if (node.form !== 'named') {
+				for (const arg of node.args) readNode(arg, scope, found);
+				return;
+			}
+
+			const args = node.args as Record<string, ArgNode<any> | undefined>;
+			const inner = new Map(scope);
+
+			switch (node.op) {
+				case '$let': {
+					const vars = args['vars'];
+
+					for (const { name, value } of vars?.kind === 'vars' ? vars.vars : []) {
+						readNode(value, scope, found);
+						if (rowNames.has(name)) found.isWholeRow = true;
+						inner.set(name, baseOf(value, scope));
+					}
+					readArg(args['in'], inner, found);
+					return;
+				}
+				case '$filter':
+				case '$map':
+				case '$reduce': {
+					const as = args['as'];
+					const name = node.op === '$reduce' ? 'this' : as?.kind === 'literal' && typeof as.value === 'string' ? as.value : 'this';
+
+					if (rowNames.has(name)) found.isWholeRow = true;
+					inner.set(name, baseOf(args['input'] as ExpressionNode | undefined, scope));
+					if (node.op === '$reduce') inner.set('value', undefined);
+
+					for (const [key, arg] of Object.entries(args)) readArg(arg, key === 'in' || key === 'cond' ? inner : scope, found);
+					return;
+				}
+				case '$sortArray': {
+					const base = baseOf(args['input'] as ExpressionNode | undefined, scope);
+
+					// Sorting by the elements' fields names them: a move below the array can't follow.
+					if (base !== undefined && args['sortBy']?.kind === 'literal' && typeof args['sortBy'].value === 'object') found.below.add(base);
+					break;
+				}
+			}
+
+			for (const arg of Object.values(args)) readArg(arg, scope, found);
+		}
+	}
+}
+
+/** What of `node`'s reads a move of paths can't follow, added to `found`. */
+export function unfollowedReads(node: ExpressionNode, found: UnfollowedReads): UnfollowedReads {
+	readNode(node, new Map(), found);
+
+	return found;
 }

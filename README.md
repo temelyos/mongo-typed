@@ -320,7 +320,7 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   - **Renamed:** a filter's fields (below `$elemMatch` too) and a deferred clause's key, whole; an update's paths,
     `$rename` targets, `$pull` conditions' and `$push` `$sort`s' fields, and its array filters' fields, read as the
     lists they filter; a projection's paths and `$elemMatch` fields; every plain reference an expression holds (`'$a'`,
-    `'$ROOT.a'`, `'$CURRENT.a'`). Renamed paths are read by the tree's schema, or by `resolve` for a move into
+    `'$$ROOT.a'`, `'$$CURRENT.a'`). Renamed paths are read by the tree's schema, or by `resolve` for a move into
     another, which then reads the tree.
   - **A projection's `_id`:** where a rename moves `_id`, the projection shows the moved `_id` exactly when it showed
     `_id` before, and always hides the row's own `_id`: `{ a: 1 }` under `'' → doc` is

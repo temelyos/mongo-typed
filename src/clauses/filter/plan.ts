@@ -13,7 +13,9 @@ const nearOps = new Set(['$near', '$nearSphere']);
 /**
  * Refuses `filter` where mongod's planner refuses it, whatever the indexes: more than one `$near`/`$nearSphere`, one
  * under `$or`, `$nor`, `$not` or `$elemMatch`, more than one `$text`, one under `$nor`, and `$text` beside `$near`.
- * With `textUnderOr`, `$text` under `$or` too, which mongod serves only when every other arm is indexed.
+ * With `textUnderOr`, `$text` under `$or` too, which mongod serves only when every other arm is indexed: knowing
+ * nothing of the indexes, that refuses some `$or`s mongod serves. A `$and` or `$or` of one arm is that arm, as mongod
+ * reads it.
  */
 export function assertQueryPlan(filter: FilterTree, options: { textUnderOr?: boolean } = {}): void {
 	const found: Placement[] = [];
@@ -36,7 +38,9 @@ export function assertQueryPlan(filter: FilterTree, options: { textUnderOr?: boo
 function collect(filter: FilterTree, under: Placement['under'], found: Placement[]): void {
 	for (const clause of filter.clauses) {
 		if (clause.kind === 'logical') {
-			for (const arm of clause.arms) collect(arm, clause.op === '$and' ? under : [...under, clause.op], found);
+			const isSame = clause.op === '$and' || (clause.op === '$or' && clause.arms.length === 1);
+
+			for (const arm of clause.arms) collect(arm, isSame ? under : [...under, clause.op], found);
 		} else if (clause.kind === 'operator' && clause.op === '$text') {
 			found.push({ op: '$text', under });
 		} else if (clause.kind === 'field') {

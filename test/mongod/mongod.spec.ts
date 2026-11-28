@@ -14,6 +14,7 @@ import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilte
 import { bsonStandIn, isSameClause } from '../../src/testing/index.js';
 import { decodeFixture, encodeFixture } from '../fixture-codec.js';
 import { probeCases } from './cases.js';
+import { laterProbes } from './later-cases.js';
 import { moreProbes } from './more-cases.js';
 
 type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
@@ -141,7 +142,7 @@ function spelled(value: unknown): string {
 
 describe(`mongod ${version}: the probes`, () => {
 	it('sends each probe as recorded, key order included', () => {
-		const probes = [...probeCases(standInBson), ...moreProbes(standInBson)];
+		const probes = [...probeCases(standInBson), ...moreProbes(standInBson), ...laterProbes(standInBson)];
 		const changed = probes.flatMap((probe, at) => {
 			const recorded = cases[at];
 

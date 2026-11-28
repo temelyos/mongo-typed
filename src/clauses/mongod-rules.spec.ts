@@ -68,6 +68,17 @@ describe('and() and or()', () => {
 		assert.deepEqual(serialize(and(near, name)), { $and: [serialize(near), serialize(name)] });
 		assert.deepEqual(serialize(and(text, name)), { $and: [serialize(text), serialize(name)] });
 	});
+
+	it('read a $and or $or of one arm as that arm, as mongod does', () => {
+		const point = { $geometry: { coordinates: [1, 2], type: 'Point' } };
+
+		for (const filter of [{ $or: [{ loc: { $near: point } }] }, { $and: [{ $or: [{ loc: { $near: point } }] }] }, { $or: [{ $or: [{ $text: { $search: 'x' } }] }] }]) {
+			assert.doesNotThrow(() => parseFilter(filter), JSON.stringify(filter));
+		}
+		assert.throws(() => parseFilter({ $or: [{ loc: { $near: point } }, { a: 1 }] }), { message: 'geo $near must be top-level expr' });
+		assert.throws(() => parseFilter({ $nor: [{ loc: { $near: point } }] }), { message: 'geo $near must be top-level expr' });
+		assert.doesNotThrow(() => or(parseFilter({ $or: [{ $text: { $search: 'x' } }] })));
+	});
 });
 
 describe('upsert seeds', () => {

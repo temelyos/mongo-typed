@@ -24,7 +24,8 @@ export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]):
 /**
  * `filters` folded into one that matches what any matches: a lone one comes back as it is, one matching everything
  * (empty) makes the fold match everything, otherwise `{ $or: [...] }`. Refuses a fold mongod would refuse or might:
- * `$near` under `$or`, and `$text` under `$or`, which mongod serves only where every other arm is indexed.
+ * `$near` under `$or`, and `$text` under `$or`, which mongod serves only where every other arm is indexed; knowing
+ * nothing of the indexes, or() refuses it whether they are or not.
  */
 export function orFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
 	if (filters.length === 0) throw new ClauseError('InvalidClause', '', 'or() needs at least one filter');

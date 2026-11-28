@@ -1,14 +1,16 @@
 /**
  * Records what mongod answers for each probe of cases.ts into recorded.json: accepted (with the row an upsert seeds),
- * or its error. Needs MONGOD_BIN and MONGODB_DRIVER (see mongod.ts).
- * Run: npx tsx --tsconfig ./tsconfig.build.json test/mongod/record-mongod.ts
+ * or its error. Needs MONGOD_BIN and MONGODB_DRIVER (see mongod.ts). With `--later`, only later-cases.ts's probes are
+ * asked again, and the others' records kept.
+ * Run: npx tsx --tsconfig ./tsconfig.build.json test/mongod/record-mongod.ts [--later]
  */
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 import type { Recorded } from '../fixture-codec.js';
 
-import { encodeFixture } from '../fixture-codec.js';
+import { decodeFixture, encodeFixture } from '../fixture-codec.js';
 import { probeCases } from './cases.js';
+import { laterProbes } from './later-cases.js';
 import { startMongod } from './mongod.js';
 import { moreProbes } from './more-cases.js';
 
@@ -35,10 +37,14 @@ async function outcome(run: () => Promise<unknown>): Promise<Recorded> {
 	}
 }
 
-const recorded = [];
 const info = await db.command({ buildInfo: 1 });
+const earlier = [...probeCases(mongod.bson), ...moreProbes(mongod.bson)];
+const isLaterOnly = process.argv.includes('--later');
+const recorded: unknown[] = isLaterOnly
+	? (decodeFixture(readFileSync(new URL('recorded.json', import.meta.url), 'utf8')) as { cases: unknown[] }).cases.slice(0, earlier.length)
+	: [];
 
-for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson)]) {
+for (const probe of [...(isLaterOnly ? [] : earlier), ...laterProbes(mongod.bson)]) {
 	const result = await outcome(async () => {
 		switch (probe.grammar) {
 			case 'document':
@@ -77,5 +83,5 @@ for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson)]) {
 }
 
 writeFileSync(new URL('recorded.json', import.meta.url), `${encodeFixture({ cases: recorded, version: info.version })}\n`);
-console.log(`mongod ${info.version}: ${recorded.length} probes, ${recorded.filter(entry => 'error' in entry.outcome).length} refused`);
+console.log(`mongod ${info.version}: ${recorded.length} probes, ${recorded.filter(entry => 'error' in (entry as { outcome: object }).outcome).length} refused`);
 await mongod.stop();

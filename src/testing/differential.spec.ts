@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { differential } from './differential.js';
+import { differential, differentialAsync } from './differential.js';
 
 const NUMBERS = fc.integer({ max: 50, min: -50 });
 
@@ -35,5 +35,11 @@ describe('differential()', () => {
 
 		assert.ok(report.allowed['negatives']! > 0);
 		assert.throws(() => differential((n: number) => n, (n: number) => n, NUMBERS, { allow: { fixed: () => true } }), /allowed differences that explained no input: fixed/);
+	});
+
+	it('refuses a function that returns a promise, which differentialAsync awaits', async () => {
+		assert.throws(() => differential((n: number) => n, async (n: number) => n, NUMBERS, { numRuns: 5 }), /use differentialAsync/);
+		assert.equal((await differentialAsync((n: number) => n * 2, async (n: number) => n + n, NUMBERS, { numRuns: 20 })).runs, 20);
+		await assert.rejects(differentialAsync(async (n: number) => Math.abs(n), async (n: number) => n, NUMBERS), /they returned differently/);
 	});
 });

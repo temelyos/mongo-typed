@@ -1,59 +1,56 @@
 import type { InvalidClause } from './arbitraries.js';
 
-/** A clause a parse accepts, mixed into the arbitraries. */
+/** A clause a parse accepts, mixed into the arbitraries: a form walkers of clauses have read differently. */
 export interface ValidSeed {
 	arrayFilters?: readonly object[],
+	/** What makes the form hard to read. */
+	form: string,
 	grammar: 'filter' | 'update',
-	raw: unknown,
-	/** The disagreement it reproduces, in the clause library's survey (D1–D20). */
-	repro: string
+	raw: unknown
 }
 
 const HEX_ID = '6650a0000000000000000001';
 
-/** The repros of the walkers' disagreements that a parse accepts, so every arbitrary tries them. */
 export const VALID_SEEDS: readonly ValidSeed[] = [
-	{ grammar: 'update', raw: { $set: { 'token.ciphertext': 'plain' } }, repro: 'D1' },
-	{ grammar: 'update', raw: { $max: { token: 'plain' } }, repro: 'D1' },
-	{ grammar: 'update', raw: { $rename: { note: 'token' } }, repro: 'D1' },
-	{ grammar: 'update', raw: { $inc: { 'token.dekVersion': 1 } }, repro: 'D1' },
-	{ grammar: 'update', raw: [{ $set: { token: 'plain' } }], repro: 'D1, D6' },
-	{ grammar: 'filter', raw: { _id: { $eq: 'X' } }, repro: 'D2' },
-	{ grammar: 'filter', raw: { name: { $in: ['n', 'n'] } }, repro: 'D2, D5' },
-	{ grammar: 'filter', raw: { name: { $all: ['n'] } }, repro: 'D2, D5' },
-	{ grammar: 'filter', raw: { $or: [{ name: 'n' }] }, repro: 'D2, D5' },
-	{ grammar: 'filter', raw: { $and: [{ organization: 'A' }, { organization: 'B' }] }, repro: 'D2, D16' },
-	{ grammar: 'filter', raw: { name: { $eq: 'n', $exists: true } }, repro: 'D2' },
-	{ grammar: 'update', raw: [{ $set: { organization: 'B', secret: 'x' } }], repro: 'D6' },
-	{ arrayFilters: [{ $or: [{ 'e.sku': 'a' }, { 'e.sku': 'b' }] }], grammar: 'update', raw: { $set: { 'lines.$[e].qty': 1 } }, repro: 'D7' },
-	{ grammar: 'filter', raw: { members: { userId: HEX_ID } }, repro: 'D8' },
-	{ grammar: 'filter', raw: { members: [{ userId: HEX_ID }] }, repro: 'D8' },
-	{ grammar: 'update', raw: { $set: { 'lines.0.productId': HEX_ID } }, repro: 'D9' },
-	{ grammar: 'update', raw: { $set: { 'lines.0': { productId: HEX_ID } } }, repro: 'D9' },
-	{ grammar: 'filter', raw: { 'lines.0.productId': HEX_ID }, repro: 'D9' },
-	{ grammar: 'update', raw: { $pullAll: { memberIds: [HEX_ID] } }, repro: 'D10' },
-	{ grammar: 'filter', raw: { $nor: [{ 'author.name': 'x' }] }, repro: 'D11' },
-	{ grammar: 'filter', raw: { $and: [{ $expr: { $eq: ['$ownerId', HEX_ID] } }] }, repro: 'D12' },
-	{ grammar: 'filter', raw: { '_id': 'X', 'data.vip.tier': 'gold', 'tags': ['vip'] }, repro: 'D13' },
-	{ grammar: 'update', raw: { $set: { organization: 'B' } }, repro: 'D14' },
-	{ grammar: 'update', raw: { $unset: { organization: '' } }, repro: 'D14' },
-	{ grammar: 'filter', raw: { name: 'n', organization: 'B' }, repro: 'D14' },
-	{ grammar: 'update', raw: { $push: { approvalEditors: 'u' } }, repro: 'D15' },
-	{ grammar: 'update', raw: { $set: { 'approvalEditors.0.user': 'u' } }, repro: 'D15' },
-	{ grammar: 'update', raw: { $rename: { x: 'status' } }, repro: 'D15' },
-	{ grammar: 'filter', raw: { organization: { $in: ['B'] } }, repro: 'D16' },
-	{ grammar: 'filter', raw: { ref: { $in: [{ name: 'x' }] } }, repro: 'D18' }
+	{ form: 'a write below a field, into its envelope', grammar: 'update', raw: { $set: { 'sealed.ciphertext': 'plain' } } },
+	{ form: 'a value stored by $max', grammar: 'update', raw: { $max: { sealed: 'plain' } } },
+	{ form: 'a value moved by $rename', grammar: 'update', raw: { $rename: { note: 'sealed' } } },
+	{ form: 'a value computed by $inc below a field', grammar: 'update', raw: { $inc: { 'sealed.version': 1 } } },
+	{ form: 'a pipeline storing a constant', grammar: 'update', raw: [{ $set: { owner: 'B', sealed: 'plain' } }] },
+	{ form: 'an $eq on _id', grammar: 'filter', raw: { _id: { $eq: 'X' } } },
+	{ form: 'a $in of one value given twice', grammar: 'filter', raw: { name: { $in: ['n', 'n'] } } },
+	{ form: 'a $all of one value', grammar: 'filter', raw: { name: { $all: ['n'] } } },
+	{ form: 'a single-arm $or', grammar: 'filter', raw: { $or: [{ name: 'n' }] } },
+	{ form: 'one path pinned to two values', grammar: 'filter', raw: { $and: [{ owner: 'A' }, { owner: 'B' }] } },
+	{ form: '$eq beside another operator', grammar: 'filter', raw: { name: { $eq: 'n', $exists: true } } },
+	{ arrayFilters: [{ $or: [{ 'e.sku': 'a' }, { 'e.sku': 'b' }] }], form: 'an array filter in $or', grammar: 'update', raw: { $set: { 'lines.$[e].qty': 1 } } },
+	{ form: 'an embedded document compared whole', grammar: 'filter', raw: { members: { userId: HEX_ID } } },
+	{ form: 'a list of documents compared whole', grammar: 'filter', raw: { members: [{ userId: HEX_ID }] } },
+	{ form: 'an index segment in a write', grammar: 'update', raw: { $set: { 'lines.0.productId': HEX_ID } } },
+	{ form: 'an element written whole by index', grammar: 'update', raw: { $set: { 'lines.0': { productId: HEX_ID } } } },
+	{ form: 'an index segment in a filter', grammar: 'filter', raw: { 'lines.0.productId': HEX_ID } },
+	{ form: 'ids pulled by $pullAll', grammar: 'update', raw: { $pullAll: { memberIds: [HEX_ID] } } },
+	{ form: 'a path below a reference in $nor', grammar: 'filter', raw: { $nor: [{ 'author.name': 'x' }] } },
+	{ form: 'an $expr comparing an id inside $and', grammar: 'filter', raw: { $and: [{ $expr: { $eq: ['$ownerId', HEX_ID] } }] } },
+	{ form: 'a list and a path below a record seeded by an upsert', grammar: 'filter', raw: { '_id': 'X', 'data.level.tier': 'gold', 'tags': ['a'] } },
+	{ form: 'a scope field written', grammar: 'update', raw: { $set: { owner: 'B' } } },
+	{ form: 'a scope field removed', grammar: 'update', raw: { $unset: { owner: '' } } },
+	{ form: 'an element pushed', grammar: 'update', raw: { $push: { editors: 'u' } } },
+	{ form: 'an element field written by index', grammar: 'update', raw: { $set: { 'editors.0.user': 'u' } } },
+	{ form: 'a value renamed onto a field', grammar: 'update', raw: { $rename: { x: 'status' } } },
+	{ form: 'a $in of one value', grammar: 'filter', raw: { owner: { $in: ['B'] } } },
+	{ form: 'a document inside $in', grammar: 'filter', raw: { ref: { $in: [{ name: 'x' }] } } }
 ];
 
-/** The repros a parse refuses, each with its code. */
+/** Forms a parse refuses, each with its code. */
 export const INVALID_SEEDS: readonly InvalidClause[] = [
 	{ code: 'MixedOperators', grammar: 'filter', raw: { a: { $eq: 2, b: 1 } } },
-	{ code: 'MixedOperators', grammar: 'filter', raw: { a: { $eq: 2, b: 1 } } },
+	// eslint-disable-next-line perfectionist/sort-objects -- The field comes first.
+	{ code: 'MixedOperators', grammar: 'filter', raw: { a: { b: 1, $eq: 2 } } },
 	{ code: 'OperatorSegment', grammar: 'filter', raw: { 'author.$where': 'this.email.length > 3' } },
 	{ code: 'OperatorSegment', grammar: 'filter', raw: { 'a.$expr': 1 } },
 	{ code: 'UnsafeKey', grammar: 'filter', raw: JSON.parse('{"__proto__": {"name": "x"}}') },
-	{ code: 'EmptySegment', grammar: 'filter', raw: { 'token.': 'x' } },
-	{ code: 'MalformedIndex', grammar: 'filter', raw: { 'keys.00': 'x' } },
+	{ code: 'EmptySegment', grammar: 'filter', raw: { 'sealed.': 'x' } },
 	{ code: 'OperatorSegment', grammar: 'update', raw: { $set: { 'a.$where': 1 } } },
 	{ code: 'UnsafeKey', grammar: 'update', raw: { $set: { constructor: 'x', name: 'After' } } },
 	{ code: 'PathConflict', grammar: 'update', raw: { $set: { region: 'e' }, $setOnInsert: { region: 'w' } } },

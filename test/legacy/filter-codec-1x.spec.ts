@@ -9,9 +9,9 @@ import { z } from 'zod';
 
 import type { ClauseErrorCode } from '../../src/clauses/errors.js';
 
-import { isClauseError, parseFilter } from '../../src/clauses/index.js';
+import { isClauseError } from '../../src/clauses/index.js';
 import { arbFilter, arbInvalid, INVALID_SEEDS, isSameClause, VALID_SEEDS } from '../../src/testing/index.js';
-import { pathSpace } from '../../src/zod/clauses.js';
+import { modelClauses, pathSpace } from '../../src/zod/clauses.js';
 import { filterCodec } from '../../src/zod/filter-codec.js';
 import { objFilter } from './obj-filter.js';
 
@@ -22,11 +22,17 @@ const isoDate = z.codec(z.iso.datetime(), z.date(), { decode: value => new Date(
 const model = z.object({
 	config: z.object({ password: z.string(), theme: z.string() }),
 	createdAt: isoDate,
+	labels: z.record(z.string(), z.string()),
 	lines: z.array(z.object({ at: z.date(), qty: z.number() })),
+	meta: z.json(),
 	name: z.string(),
 	owner: z.object({ _id: z.string(), name: z.string() }),
+	ref: z.object({ $id: z.string(), $ref: z.string() }),
+	status: z.union([z.object({ at: isoDate, kind: z.literal('done') }), z.object({ kind: z.literal('open'), note: z.string() })]),
 	tags: z.array(z.string())
 });
+
+const clauses = modelClauses(model);
 
 const FORBIDDEN = ['config.password', 'owner'] as const;
 
@@ -36,7 +42,10 @@ const OPTIONS = [{}, { untrusted: true }, { forbidden: true }, { forbidden: true
 const DECIDED: readonly ClauseErrorCode[] = ['EmptySegment', 'MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnknownOperator', 'UnsafeKey'];
 
 /** mongod 8.0's operand, arity, depth and variable rules, from the tables. */
-const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidClause', 'InvalidIdentifier', 'InvalidOperand', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'UndefinedVariable'];
+const TABLE_CHECKS: readonly ClauseErrorCode[] = ['InvalidIdentifier', 'InvalidOperand', 'MalformedIndex', 'MatchedTwice', 'NestingDepth', 'UndefinedVariable'];
+
+/** The clauses mongod refuses whole (its planner, top-level-only operators, path length), by its words. */
+const clauseRefusals = /^(Too many geoNear expressions|geo \$near must be top-level expr|Too many text expressions|text expression not allowed in nor|text and geoNear not allowed in same query|\$\w+ can only be applied to the top-level document|FieldPath is too long)$/;
 
 const values = fc.oneof(
 	fc.constantFrom('2026-10-01T00:00:00.000Z', 'not a date', 'x', ''),
@@ -44,45 +53,114 @@ const values = fc.oneof(
 	fc.integer({ max: 9, min: -9 }),
 	fc.constant(null),
 	fc.record({ password: fc.constant('p'), theme: fc.constant('t') }),
-	fc.record({ at: fc.constant('2026-10-01T00:00:00.000Z'), qty: fc.integer({ max: 3, min: 0 }) })
+	fc.record({ at: fc.constant('2026-10-01T00:00:00.000Z'), qty: fc.integer({ max: 3, min: 0 }) }),
+	fc.constant(Object.fromEntries([['$ref', 'users'], ['$id', 'x']]))
 );
 
-/** Whether `value` holds a BSON value (a `_bsontype` on its prototype) at any depth. */
-function holdsBson(value: unknown): boolean {
-	if (value === null || typeof value !== 'object') return false;
-	if (typeof (value as { _bsontype?: unknown })._bsontype === 'string') return true;
+/** The own keys of every BSON value (a `_bsontype` on its prototype) `value` holds, at any depth. */
+function bsonKeys(value: unknown, found = new Set<string>()): Set<string> {
+	if (value === null || typeof value !== 'object') return found;
+	if (typeof (value as { _bsontype?: unknown })._bsontype === 'string') {
+		for (const key of Object.keys(value)) found.add(key);
+		return found;
+	}
 
-	return Object.values(value).some(holdsBson);
+	for (const item of Object.values(value)) bsonKeys(item, found);
+
+	return found;
 }
 
+/**
+ * Whether 1.x's extra issues are each a BSON value's own property, below a path both name: 1.x walked such a value
+ * as a document and named its properties below a forbidden path.
+ */
+function bsonPropertiesOnly(filter: unknown, old: Outcome, next: Outcome): boolean {
+	if (old.ok || next.ok) return false;
+
+	const keys = bsonKeys(filter);
+	const named = new Set(next.messages.map(message => message.slice(0, message.indexOf(': '))));
+	const extra = old.messages.filter(message => !next.messages.includes(message));
+
+	return keys.size > 0 && extra.length > 0 && next.messages.every(message => old.messages.includes(message)) && extra.every((message) => {
+		const path = message.slice(0, message.indexOf(': '));
+		const cut = path.lastIndexOf('.');
+
+		return cut > 0 && keys.has(path.slice(cut + 1)) && named.has(path.slice(0, cut));
+	});
+}
+
+/** Whether 1.x's extra issues are each at a path comparing a DBRef, which 2.0 leaves as it is. */
+function dbRefIssuesOnly(filter: unknown, old: Outcome, next: Outcome): boolean {
+	if (old.ok) return false;
+
+	const paths = dbRefPaths(filter);
+	const left = [...old.messages];
+
+	for (const message of next.ok ? [] : next.messages) {
+		const at = left.indexOf(message);
+
+		if (at < 0) return false;
+		left.splice(at, 1);
+	}
+
+	return left.length > 0 && left.every(message => paths.has(message.slice(0, message.indexOf(': '))));
+}
+
+/** The paths of `filter` comparing a DBRef, bare or under an operator, through logical arms. */
+function dbRefPaths(filter: unknown, found = new Set<string>()): Set<string> {
+	if (filter === null || typeof filter !== 'object') return found;
+
+	const isRef = (value: unknown) => value !== null && typeof value === 'object' && Object.keys(value).join() === '$ref,$id';
+
+	for (const [key, value] of Object.entries(filter)) {
+		if (Array.isArray(value) && key.startsWith('$')) {
+			for (const arm of value) dbRefPaths(arm, found);
+		} else if (!key.startsWith('$') && (isRef(value) || (value !== null && typeof value === 'object' && Object.values(value).some(operand => isRef(operand) || (Array.isArray(operand) && operand.some(isRef)))))) {
+			found.add(key);
+		}
+	}
+
+	return found;
+}
+
+/** What `schema` answers for `filter`: its data, its issues, or what it threw (1.x overflows on a schema of itself). */
 function outcome(schema: z.ZodType, filter: unknown): Outcome {
-	const result = schema.safeParse(filter);
-
-	return result.success ? { data: result.data, ok: true } : { messages: result.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`), ok: false };
-}
-
-/** The code the clause parse refuses `filter` with, and where. */
-function refusal(filter: unknown): undefined | { code: ClauseErrorCode, path: string } {
 	try {
-		parseFilter(filter);
-		return undefined;
+		const result = schema.safeParse(filter);
+
+		return result.success ? { data: result.data, ok: true } : { messages: result.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`), ok: false };
 	} catch (error) {
-		return isClauseError(error) ? { code: error.code, path: error.path } : undefined;
+		return { messages: [`threw: ${error instanceof Error ? error.message : String(error)}`], ok: false };
 	}
 }
 
-/** Refused by the clause parse with one of `codes`, in the parse's words. */
-const parseRefuses = (codes: readonly ClauseErrorCode[]) => (filter: unknown, _old: Outcome, next: Outcome) => {
-	const refused = refusal(filter);
+/** How the model's clause parse refuses `filter`: its code, path and words. */
+function refusal(filter: unknown): undefined | { code: ClauseErrorCode, message: string, path: string } {
+	try {
+		clauses.parseFilter(filter);
+		return undefined;
+	} catch (error) {
+		return isClauseError(error) ? { code: error.code, message: error.message, path: error.path } : undefined;
+	}
+}
 
-	return !next.ok && !!refused && codes.includes(refused.code) && next.messages.length === 1;
+/** Refused by the clause parse with one of `codes` (or an `InvalidClause` matching `clauses`), its one issue the parse's own. */
+const parseRefuses = (codes: readonly ClauseErrorCode[], clauseRefusals?: RegExp) => (filter: unknown, _old: Outcome, next: Outcome) => {
+	const refused = refusal(filter);
+	const isListed = !!refused && (codes.includes(refused.code) || (refused.code === 'InvalidClause' && !!clauseRefusals?.test(refused.message)));
+
+	return !next.ok && isListed && isSameClause(next.messages, [`${refused.path}: ${refused.message}`]);
 };
 
 const differences: Readonly<Record<string, (filter: unknown, old: Outcome, next: Outcome) => boolean>> = {
+	// 1.x overflowed its stack walking a schema of itself (z.json()); 2.0 reads it.
+	'1.x overflowed on a schema of itself': (_, old) => !old.ok && old.messages.length === 1 && old.messages[0] === 'threw: Maximum call stack size exceeded',
 	// 1.x walked a BSON value's own properties as a document's fields and named each below a forbidden path.
-	'a BSON value read as one value': (filter, old, next) => !old.ok && !next.ok && holdsBson(filter) && next.messages.every(message => old.messages.includes(message)),
+	'a BSON value read as one value': bsonPropertiesOnly,
+	// A11: a DBRef is a reference, which no field's codec converts; 1.x converted it and reported where it couldn't.
+	'a DBRef left unconverted (A11)': dbRefIssuesOnly,
 	'a decided parse refusal (Q1–Q2)': parseRefuses(DECIDED),
-	'a table check (mongod 8.0)': parseRefuses(TABLE_CHECKS),
+	'a table check (mongod 8.0)': parseRefuses(TABLE_CHECKS, clauseRefusals),
 	'the forbiddenFields option renamed forbiddenPaths': (_, old, next) => !old.ok && !next.ok
 		&& isSameClause(old.messages.map(message => message.replace('forbiddenFields', 'forbiddenPaths')), next.messages)
 };
@@ -104,7 +182,10 @@ describe('filterCodec against 1.x objFilter', () => {
 			{ $expr: { $eq: ['$name', 'x'] } },
 			{ 'owner.name': 'x' },
 			{ config: { password: 'p', theme: 't' } },
-			{ 'createdAt': { $gte: '2026-10-01T00:00:00.000Z' }, 'lines.at': '2026-10-01T00:00:00.000Z' }
+			{ 'createdAt': { $gte: '2026-10-01T00:00:00.000Z' }, 'lines.at': '2026-10-01T00:00:00.000Z' },
+			{ 'labels.2024': 'x', 'meta.a.b': 1, 'status.at': '2026-10-01T00:00:00.000Z' },
+			{ ref: Object.fromEntries([['$ref', 'users'], ['$id', 'x']]) },
+			{ owner: Object.fromEntries([['$ref', 'users'], ['$id', 'x'], ['name', 'n']]) }
 		];
 
 		for (const filter of filters) {

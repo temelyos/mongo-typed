@@ -3,9 +3,10 @@ import type { DocumentNode, DocumentTree } from './nodes.js';
 import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
+import { freezesWhenBuilt, frozenIfBuiltIn } from '../shared/freeze.js';
 import { parsedFrom } from '../shared/raw.js';
 import { valueKind } from '../shared/values.js';
-import { assertDepth, sparseList } from '../shared/walk.js';
+import { assertDepth, sparseList, Walked } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
@@ -37,7 +38,12 @@ function assertStorable(value: unknown, path: string, checked: WeakSet<object>):
 	}
 }
 
-/** `node` with `key` built by `build` the first time it is read. */
+/** A document's values: what a value node holds, never frozen with the nodes. */
+function isDocumentValue(_value: object, parent: object, key: string): boolean {
+	return key === 'value' && (parent as { kind?: unknown }).kind === 'value';
+}
+
+/** `node` with `key` built by `build` the first time it is read, and frozen then if `node` is. */
 function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, build: () => unknown): TNode {
 	let built: unknown;
 	let isBuilt = false;
@@ -47,14 +53,14 @@ function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, bu
 		enumerable: true,
 		get: () => {
 			if (!isBuilt) {
-				built = build();
+				built = frozenIfBuiltIn(node, build());
 				isBuilt = true;
 			}
 			return built;
 		}
 	});
 
-	return node;
+	return freezesWhenBuilt(node, key, isDocumentValue);
 }
 
 /**
@@ -62,10 +68,10 @@ function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, bu
  * regex, a `__proto__`, `constructor` or `prototype` key, a `$`-prefixed key outside a DBRef, and nesting past 180
  * levels. Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
  */
-export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentResolver } = {}): DocumentTree {
+export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentResolver } = {}): { tree: DocumentTree, walked: Walked } {
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonType(raw)}`);
 
-	assertDepth(raw, '', 'document');
+	const walked = assertDepth(raw, '', 'document');
 
 	const id = raw['_id'];
 
@@ -74,7 +80,7 @@ export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentReso
 
 	const root: FieldPath = options.resolve ? { field: '', isDeclared: true, raw: '', segments: [] } : { field: '', raw: '', segments: [] };
 
-	return { kind: 'item', root: readNode(raw, root, [], options.resolve) as DocumentTree['root'] };
+	return { tree: { kind: 'item', root: readNode(raw, root, [], options.resolve) as DocumentTree['root'] }, walked };
 }
 
 /**

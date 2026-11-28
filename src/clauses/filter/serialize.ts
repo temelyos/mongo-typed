@@ -4,7 +4,7 @@ import { serializeExpression } from '../expression/serialize.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
-function clauseKey(clause: FilterClause): string {
+export function clauseKey(clause: FilterClause): string {
 	switch (clause.kind) {
 		case 'deferred':
 		case 'field':
@@ -14,7 +14,7 @@ function clauseKey(clause: FilterClause): string {
 	}
 }
 
-function serializeClause(clause: FilterClause): unknown {
+export function serializeClause(clause: FilterClause): unknown {
 	switch (clause.kind) {
 		case 'deferred': return clause.value;
 		case 'expr': return serializeExpression(clause.expression);

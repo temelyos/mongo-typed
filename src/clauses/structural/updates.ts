@@ -1,40 +1,48 @@
 /**
  * The structural transforms of an update of operators: each returns a new tree, sharing every node it leaves alone,
- * and the same tree when it changes nothing. A change mongod would refuse (a conflict, an array filter left unused or
- * missing) is refused as the parse refuses it.
+ * and the same tree when it changes nothing. An entry a transform adds is parsed alone, read as the tree was (its
+ * schema, its variables, whether it upserts); what the change can break besides (a conflict with another path, the
+ * array filters' use) is checked; nothing it leaves alone is read again.
  */
-import type { ArrayFilterEntry, OperatorUpdateTree, UpdateClause, UpdateEntry, UpdateTree } from '../update/nodes.js';
+import type { OperatorUpdateTree, UpdateClause, UpdateEntry, UpdateTree } from '../update/nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { serializeFilter } from '../filter/serialize.js';
-import { PathMatcher } from '../matcher.js';
+import { assertTransformMatch, PathMatcher } from '../matcher.js';
 import { FieldPath } from '../path.js';
+import { isSameWrite } from '../same-value.js';
 import { kept } from '../shared/brand.js';
-import { parseOperatorUpdate } from '../update/operators.js';
+import { freezeTree } from '../shared/freeze.js';
+import { optionsOf } from '../shared/raw.js';
+import { assertDepth } from '../shared/walk.js';
+import { assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
 import { serializeUpdate } from '../update/serialize.js';
+import { assertUpsertDepth } from '../update/upsert.js';
+import { assertArrayFilterUse } from './paths.js';
 
-/** Which entries a transform acts on: those at a path a matcher matches, or those a test of each entry claims. */
-export type EntryMatch = ((entry: UpdateEntry, clause: UpdateClause) => boolean) | PathMatcher;
+/**
+ * Which entries a transform acts on: those a matcher (`pathMatcher`, by `exact` or `within`) matches, at either end of a
+ * `$rename`, or those a test of `(entry, clause)` claims.
+ */
+export type EntryTest = ((entry: UpdateEntry, clause: UpdateClause) => boolean) | PathMatcher;
 
-function arrayFiltersOf(entries: readonly ArrayFilterEntry[]): unknown[] {
-	return entries.map(entry => ('kind' in entry ? entry.value : serializeFilter(entry.filter)));
+/** An entry {@link setEntry} writes: `{ [op]: { [path]: value } }`. */
+export interface NewEntry {
+	readonly op: UpdateClause['op'],
+	readonly path: FieldPath | string,
+	readonly value: unknown
 }
 
-/** `update` checked as a parse checks one: it serialises, with its array filters, to an update that parses. */
-export function checkedUpdate<TUpdate extends OperatorUpdateTree>(update: TUpdate): TUpdate {
-	parseOperatorUpdate(serializeUpdate(update) as Record<string, unknown>, { arrayFilters: arrayFiltersOf(update.arrayFilters) });
+function isClaimed(test: EntryTest, entry: UpdateEntry, clause: UpdateClause): boolean {
+	if (typeof test === 'function') return test(entry, clause);
 
-	return update;
-}
-
-function isClaimed(match: EntryMatch, entry: UpdateEntry, clause: UpdateClause): boolean {
-	return typeof match === 'function' ? match(entry, clause) : match.matches(entry.path);
+	return test.matches(entry.path) || (entry.op === '$rename' && test.matches(entry.to));
 }
 
 /**
  * `update` with the entry `from.op` has at `from.path` moved to operator `to`, its value as given (`$set` to
- * `$setOnInsert`, say). Refused where `to` doesn't take that value, as the parse refuses it, or where `from` names
- * no entry.
+ * `$setOnInsert`, say). Refused (`TransformRefused`) where `from` names no entry, or either operator is `$rename`,
+ * whose entry is a path, not a value; where `to` doesn't take the value, as the parse refuses it.
  */
 export function moveEntry<TUpdate extends UpdateTree>(update: TUpdate, from: { readonly op: UpdateClause['op'], readonly path: FieldPath | string }, to: UpdateClause['op']): TUpdate {
 	const tree = operatorsOf(update, 'moveEntry');
@@ -42,70 +50,106 @@ export function moveEntry<TUpdate extends UpdateTree>(update: TUpdate, from: { r
 	const clause = tree.clauses.find(each => each.op === from.op);
 	const entry = clause?.entries.find(each => each.path.raw === raw);
 
-	if (!clause || !entry) throw new ClauseError('InvalidClause', raw, `The update has no ${from.op} entry at '${raw}' to move`);
+	if (!clause || !entry) throw new ClauseError('TransformRefused', raw, `The update has no ${from.op} entry at '${raw}' to move`);
+	if (from.op === '$rename' || to === '$rename') throw new ClauseError('TransformRefused', raw, 'moveEntry moves a value: $rename\'s entry is a path');
 	if (to === from.op) return update;
 
 	const written = serializeUpdate({ arrayFilters: [], clauses: [{ entries: [entry], op: from.op }], form: 'operators', kind: 'update' }) as Record<string, Record<string, unknown>>;
-	const value = written[from.op]![raw];
 	const without = tree.clauses.flatMap(each => (each !== clause ? [each] : each.entries.length === 1 ? [] : [{ entries: each.entries.filter(item => item !== entry), op: each.op }]));
 
-	return kept(setEntry({ ...tree, clauses: without }, to, raw, value), update) as unknown as TUpdate;
+	return kept(withEntry(tree, without, { op: to, path: raw, value: written[from.op]![raw] }), update) as TUpdate;
 }
 
 function operatorsOf(update: UpdateTree, name: string): OperatorUpdateTree {
-	if (update.form === 'pipeline') throw new ClauseError('InvalidClause', '', `${name} takes an update of operators; a pipeline's writes sit in its stages`);
+	if (update.form === 'pipeline') throw new ClauseError('TransformRefused', '', `${name} takes an update of operators; a pipeline's writes sit in its stages`);
 
 	return update;
 }
 
 /**
- * `update` without the entries `match` claims: those at a path a matcher (`pathMatcher`) matches, or those a test of
- * `(entry, clause)` claims. A clause left empty is dropped, and an array filter no path names any longer.
+ * `update` without the entries `test` claims: at a path a matcher matches (by `exact` or `within`; at either end of a
+ * `$rename`), or those a test of `(entry, clause)` claims. A clause left empty is dropped, and an array filter no path
+ * names any longer. An update left with no entry is refused (`TransformRefused`): `{}` would replace the row, so the
+ * caller decides to skip the write.
  */
-export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, match: EntryMatch): TUpdate {
+export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test: EntryTest): TUpdate {
+	if (typeof test !== 'function') assertTransformMatch(test);
+
 	const tree = operatorsOf(update, 'removeEntries');
 	const clauses = tree.clauses.flatMap((clause) => {
-		const entries = clause.entries.filter(entry => !isClaimed(match, entry, clause));
+		const entries = clause.entries.filter(entry => !isClaimed(test, entry, clause));
 
 		if (entries.length === clause.entries.length) return [clause];
 
 		return entries.length === 0 ? [] : [{ entries, op: clause.op }];
 	});
-
 	const isChanged = clauses.length !== tree.clauses.length || clauses.some((clause, index) => clause !== tree.clauses[index]);
 
 	return isChanged ? kept(withClauses(tree, clauses), update) as TUpdate : update;
 }
 
 /**
- * `update` with `op`'s entry at `path` set to `value`, as `{ [op]: { [path]: value } }` reads: replacing the entry
- * `op` has there, or added after `op`'s others (a clause of `op` added last when it has none). Refused where mongod
- * would refuse the result: a conflict with another path, an array filter `path` names that `update` lacks.
+ * `update` with the entry `entry.op` has at `entry.path` set to `entry.value`, as `{ [op]: { [path]: value } }` reads:
+ * replacing the entry `op` has there, or added after `op`'s others (a clause of `op` added last when it has none). The
+ * same tree comes back where that entry is there already. Refused where mongod would refuse the result: a conflict with
+ * another path, an array filter `path` names that `update` lacks, a depth past an update's.
  */
-export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, op: UpdateClause['op'], path: FieldPath | string, value: unknown): TUpdate {
+export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: NewEntry): TUpdate {
 	const tree = operatorsOf(update, 'setEntry');
-	const raw = typeof path === 'string' ? path : path.raw;
-	const identifiers = [...raw.matchAll(/\$\[([^\]]+)\]/g)].map(([, identifier]) => identifier);
-	const filters = tree.arrayFilters.filter(entry => !('kind' in entry) && identifiers.includes(entry.identifier));
-	const [entry] = parseOperatorUpdate({ [op]: { [raw]: value } }, { arrayFilters: arrayFiltersOf(filters) }).clauses[0]!.entries;
-	const at = tree.clauses.findIndex(clause => clause.op === op);
-	let clauses: UpdateClause[];
+	const next = withEntry(tree, tree.clauses, entry);
 
-	if (at < 0) {
-		clauses = [...tree.clauses, { entries: [entry!], op }];
-	} else {
-		const { entries } = tree.clauses[at]!;
-		const same = entries.findIndex(each => each.path.raw === raw);
-		const next = same < 0 ? [...entries, entry!] : entries.map((each, index) => (index === same ? entry! : each));
-
-		clauses = tree.clauses.map((clause, index) => (index === at ? { entries: next, op } : clause));
-	}
-
-	return kept(withClauses(tree, clauses), update) as TUpdate;
+	return next === tree ? update : kept(next, update) as TUpdate;
 }
 
-/** The identifiers `$[identifier]` segments name across `clauses`, `$rename` targets included. */
-function usedIdentifiers(clauses: readonly UpdateClause[]): Set<string> {
+/** `tree` with `clauses`, `entry` parsed alone and set among them; `tree` itself where it changes nothing. */
+function withEntry(tree: OperatorUpdateTree, clauses: readonly UpdateClause[], entry: NewEntry): OperatorUpdateTree {
+	const options = optionsOf(tree);
+	const raw = typeof entry.path === 'string' ? entry.path : entry.path.raw;
+	const identifiers = new Set([...raw.matchAll(/\$\[([^\]]+)\]/g)].map(([, identifier]) => identifier));
+	const filters = tree.arrayFilters.filter(each => !('kind' in each) && identifiers.has(each.identifier));
+	const statement = { [entry.op]: { [raw]: entry.value } };
+	// Every entry sits two levels down, under its operator: alone, it nests as deep as among the others.
+	const walked = assertDepth(statement, '', 'update');
+	const parsed = parseOperatorUpdate(statement, { arrayFilters: filters.map(each => ('kind' in each ? each.value : serializeFilter(each.filter))), resolve: options.resolve, variables: options.variables });
+	const [added] = freezeTree(parsed.clauses[0]!, value => walked.has(value)).entries;
+	const at = clauses.findIndex(clause => clause.op === entry.op);
+	let next: UpdateClause[];
+
+	if (at < 0) {
+		next = [...clauses, { entries: [added!], op: entry.op }];
+	} else {
+		const { entries } = clauses[at]!;
+		const same = entries.findIndex(each => each.path.raw === raw);
+
+		if (same >= 0 && clauses === tree.clauses && isSameEntry(entries[same]!, added!)) return tree;
+
+		const updated = same < 0 ? [...entries, added!] : entries.map((each, index) => (index === same ? added! : each));
+
+		next = clauses.map((clause, index) => (index === at ? { entries: updated, op: entry.op } : clause));
+	}
+
+	assertNoConflicts(next);
+
+	const result: OperatorUpdateTree = { ...tree, clauses: next };
+
+	if (options.upsert) assertUpsertDepth({ ...result, clauses: [{ entries: [added!], op: entry.op }] });
+
+	return result;
+}
+
+function isSameEntry(a: UpdateEntry, b: UpdateEntry): boolean {
+	const write = (entry: UpdateEntry) => serializeUpdate({ arrayFilters: [], clauses: [{ entries: [entry], op: entry.op }], form: 'operators', kind: 'update' });
+
+	return a.op === b.op && isSameWrite(write(a), write(b));
+}
+
+/**
+ * `update` with `clauses`, its array filters kept where a path still names their identifier and dropped where none
+ * does (mongod refuses an unused one). An update left with no entry is refused.
+ */
+function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[]): OperatorUpdateTree {
+	if (clauses.length === 0) throw new ClauseError('TransformRefused', '', 'The update would write nothing: {} replaces the row, so skip the write instead');
+
 	const used = new Set<string>();
 
 	for (const { entries } of clauses) {
@@ -116,34 +160,27 @@ function usedIdentifiers(clauses: readonly UpdateClause[]): Set<string> {
 		}
 	}
 
-	return used;
-}
-
-/**
- * `update` with `clauses`, its array filters kept where a path still names their identifier and dropped where none
- * does (mongod refuses an unused one); checked.
- */
-function withClauses<TUpdate extends OperatorUpdateTree>(update: TUpdate, clauses: readonly UpdateClause[]): TUpdate {
-	const used = usedIdentifiers(clauses);
 	const arrayFilters = update.arrayFilters.filter(entry => 'kind' in entry || used.has(entry.identifier));
+	const next: OperatorUpdateTree = { ...update, arrayFilters: arrayFilters.length === update.arrayFilters.length ? update.arrayFilters : arrayFilters, clauses };
 
-	return checkedUpdate({ ...update, arrayFilters: arrayFilters.length === update.arrayFilters.length ? update.arrayFilters : arrayFilters, clauses });
+	assertArrayFilterUse(next);
+
+	return next;
 }
 
 /**
- * `update` without the clauses of operator `op`, or those `op` claims: an update's clauses of operators, a
- * pipeline's stages. An array filter no path names any longer is dropped.
+ * `update` without the clauses of the operators `ops`: an update's clauses of operators, a pipeline's stages. An array
+ * filter no path names any longer is dropped. An update of operators left with none is refused; a pipeline left empty
+ * stays (it changes nothing).
  */
-export function withoutUpdateOperator<TUpdate extends UpdateTree>(update: TUpdate, op: ((op: string) => boolean) | string): TUpdate {
-	const isDropped = typeof op === 'string' ? (name: string) => name === op : op;
-
+export function withoutUpdateOperator<TUpdate extends UpdateTree>(update: TUpdate, ops: ReadonlySet<string>): TUpdate {
 	if (update.form === 'pipeline') {
-		const stages = update.stages.filter(stage => !isDropped(stage.op));
+		const stages = update.stages.filter(stage => !ops.has(stage.op));
 
 		return stages.length === update.stages.length ? update : kept({ ...update, stages }, update);
 	}
 
-	const clauses = update.clauses.filter(clause => !isDropped(clause.op));
+	const clauses = update.clauses.filter(clause => !ops.has(clause.op));
 
 	return clauses.length === update.clauses.length ? update : kept(withClauses(update, clauses), update) as TUpdate;
 }

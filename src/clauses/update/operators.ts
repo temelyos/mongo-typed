@@ -4,7 +4,7 @@ import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
 import { parseElementMatch, parseFilterTree } from '../filter/parse.js';
 import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
-import { IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
+import { FieldPath, IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
@@ -40,7 +40,7 @@ export function arrayFilterIdentifiers(filter: unknown): string[] {
 }
 
 /** Refuses two paths one update writes that conflict, as mongod words it: the later path, and where. */
-function assertNoConflicts(clauses: readonly UpdateClause[]): void {
+export function assertNoConflicts(clauses: readonly UpdateClause[]): void {
 	const written = new PathTrie();
 
 	for (const { entries } of clauses) {
@@ -53,6 +53,18 @@ function assertNoConflicts(clauses: readonly UpdateClause[]): void {
 			}
 		}
 	}
+}
+
+/** Refuses a `$rename` from `path` to `to` as mongod does: a positional end, a target too long, the same path, or one along the other. */
+export function assertRenameTarget(path: FieldPath, to: FieldPath): void {
+	const key = path.raw;
+	const value = to.raw;
+
+	if (path.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The source field for $rename may not be dynamic: ${key}`);
+	if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The destination field for $rename may not be dynamic: ${value}`);
+	if (to.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', key, "Field paths cannot contain more than 255 '.'");
+	if (value === key) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
+	if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
 }
 
 /** `$push`'s `$sort`: 1 or -1 to sort elements whole, or a nonempty object of 1s and -1s by field. */
@@ -243,10 +255,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 
 			const to = parsePath(value, 'update', { resolve: options.resolve });
 
-			if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', at, `The destination field for $rename may not be dynamic: ${value}`);
-			if (to.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', at, "Field paths cannot contain more than 255 '.'");
-			if (value === key) throw new ClauseError('RenameTarget', at, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
-			if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', at, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
+			assertRenameTarget(path, to);
 
 			return { op, path, to };
 		}
@@ -261,7 +270,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
  * `raw`, an object of operators, read as an update as mongod 8.0 reads one: refuses an operator outside
  * `UPDATE_OPERATORS` or beside a field, a clause that isn't an object, operands of the wrong shape, two paths that
  * conflict, a `$rename` to no string or along its own path, and array filters that are missing, unused, given twice
- * or misnamed. `{}`, which mongod reads as replacing the row with an empty one, is an update of no clauses.
+ * or misnamed. `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
  */
 export function parseOperatorUpdate(raw: Record<string, unknown>, options: OperatorParseOptions): OperatorUpdateTree {
 	const keys = Object.keys(raw);
@@ -272,7 +281,8 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 
 		throw new ClauseError('MixedOperators', '', `An update mixes operators with fields: '${offending}' beside '${keys[0]}'`);
 	}
-	if (keys.length > 0 && operators === 0) throw new ClauseError('InvalidClause', '', 'Update document requires atomic operators');
+	if (keys.length === 0) throw new ClauseError('InvalidClause', '', 'An empty update replaces the row with an empty one: an update of operators names at least one');
+	if (operators === 0) throw new ClauseError('InvalidClause', '', 'Update document requires atomic operators');
 
 	const clauses = ownEntries(raw).map(([op, clause]) => parseClause(op, clause, options));
 

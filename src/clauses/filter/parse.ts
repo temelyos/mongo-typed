@@ -5,11 +5,10 @@ import { parseExpression } from '../expression/parse.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
-import { bsonType, defineField, isPlainObject, joinPath, ownEntries, Plain } from '../shared/objects.js';
+import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
-import { MAX_DEPTH } from '../shared/walk.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -43,7 +42,7 @@ export interface FilterScope {
 const logical = new Set(['$and', '$nor', '$or']);
 
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
-const MAX_FILTER_PATH = 180;
+export const MAX_FILTER_PATH = 180;
 
 const NEAR_REFUSAL = '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.';
 
@@ -79,7 +78,8 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 /**
  * The clause `key` holds left for a later parse, where a path strictly above it is one `scope` defers below: its key
  * checked as a path alone (unsafe and `$`-prefixed segments, its length), read without the schema, which isn't its;
- * `value` kept as given.
+ * `value` kept as given, checked as plain data of no grammar: no unsafe key, no hole, nothing holding itself
+ * (operators allowed). Its depth counts with the filter's.
  */
 function deferredClause(key: string, value: unknown, at: string, scope: FilterScope): DeferredNode | undefined {
 	const parts = key.split('.');
@@ -92,6 +92,7 @@ function deferredClause(key: string, value: unknown, at: string, scope: FilterSc
 		const path = keyPath(key, at, { ...scope, resolve: undefined });
 
 		if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+		assertLiteral(value, at, true);
 
 		return { kind: 'deferred', path, prefix, value };
 	}
@@ -104,14 +105,6 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
 
 	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
-}
-
-function isDeferred(key: string, scope: FilterScope): boolean {
-	try {
-		return deferredClause(key, undefined, '', scope) !== undefined;
-	} catch {
-		return false;
-	}
 }
 
 /**
@@ -286,31 +279,3 @@ function parseOperators(value: Record<string, unknown>, at: string, scope: Filte
 	return parsedFrom({ kind: 'operators', ops: entries.map(([op, operand]) => parseOperator(op, operand, joinPath(at, op), scope, path)) }, value);
 }
 
-/**
- * `raw` with each value its parse would defer set aside (as `null`), so a depth check leaves those to the later parse.
- * Read as deep as a filter may nest; a key the parse would refuse is kept, for the parse to refuse.
- */
-export function withoutDeferred(raw: unknown, scope: FilterScope, depth = 1): unknown {
-	if (!isPlainObject(raw) || !scope.defer || depth > MAX_DEPTH.filter) return raw;
-
-	let copy: Plain | undefined;
-
-	for (const [key, value] of ownEntries(raw)) {
-		let next = value;
-
-		if (key === '$and' && Array.isArray(value) && armDefer(key, scope)) {
-			const arms = value.map(arm => withoutDeferred(arm, scope, depth + 2));
-
-			if (arms.some((arm, index) => arm !== value[index])) next = arms;
-		} else if (!key.startsWith('$') && isDeferred(key, scope)) {
-			next = null;
-		}
-
-		if (next !== value) {
-			copy ??= { ...raw };
-			defineField(copy, key, next);
-		}
-	}
-
-	return copy ?? raw;
-}

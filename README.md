@@ -224,7 +224,7 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   so the depth mongod refuses at is the one the parse refuses at. Alone, an expression counts itself below the one
   field it computes.
 - `parseUpdate(raw, { arrayFilters, upsert })`: with `upsert`, the row the update may insert is held to a document's
-  depth (`UpdateParseOptions`).
+  depth (`UpdateParseOptions`). `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
 - `parseProjection(raw, { grammar: 'aggregation' })` reads a `$project` stage's projection; the default is a find's.
 - `parseArrayFilters(raw)` reads an update's `arrayFilters` on their own, with every refusal that needs no statement
   (each an object with one valid, distinct identifier, of the array-filter grammar, within its depth; a `null` or `undefined` one
@@ -261,17 +261,20 @@ matches by `exact` or `within` only, and visits a node a value shares once per p
 ### Structural transforms
 
 These change a tree's shape: parse once, change the tree, `serialize` once. Each is pure: it gives back a new tree,
-sharing every node it leaves alone, or the tree it was given when nothing changes. Its output always parses, a node it
-leaves alone serialises exactly as given, and a change mongod would refuse is refused with the `ClauseError` the parse
-would give.
+sharing every node it leaves alone, or the tree it was given when nothing changes. A clause or entry a transform adds
+is parsed where it lands, read as the tree was (its schema, its `variables`, its depth); what the change can break
+besides is checked (two clauses on one key, a conflict between update paths, the array filters' use, the planner's
+rules, the depth a wrap adds), with the `ClauseError` the parse would give; what it leaves alone is never read again,
+and serialises exactly as given. A refusal the library makes of its own, where mongod would take the result but it
+isn't what the transform was asked for, is `TransformRefused`.
 
 ```ts
-import { filterOf, flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed';
+import { flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed';
 
-const filter = filterOf({ $and: [{ owner: 'u1' }, { status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] });
+const filter = parseFilter({ $and: [{ owner: 'u1' }, { status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] });
 
-// Rename or move paths: a filter's fields, an update's paths and $rename targets, a projection's paths.
-serialize(mapPaths(filter, path => `doc.${path.raw}`)); // { $and: [{ 'doc.owner': 'u1' }, …], $or: [{ 'doc.owner': 'u2' }, …] }
+// Move every path the tree reads or writes; the map is given each one from the root.
+serialize(mapPaths(filter, path => `doc.${path.raw}`)); // { $and: [{ 'doc.owner': 'u1' }, { 'doc.status': 'open' }], $or: [{ 'doc.owner': 'u2' }, { 'doc.total': 1 }] }
 
 // Replace or drop field clauses, through logical arms and $elemMatch. An arm left empty drops out of $and, drops the
 // whole $or (an empty arm matches every row), and is refused in $nor.
@@ -281,15 +284,15 @@ serialize(replaceClauses(filter, pathMatcher(['status']), () => null)); // { $an
 const { held, matched, rest } = split(filter, clause => clause.kind === 'field' && clause.path.raw === 'owner');
 // matched: { owner: 'u1' }; rest: { $and: [{ status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] }; held: [the $or]
 
-serialize(flatten(filterOf({ $and: [{ a: 1 }, { b: 1 }], c: 1 }))); // { a: 1, b: 1, c: 1 }
-serialize(withoutOperator(filterOf({ a: 1, $comment: 'x' }), '$comment')); // { a: 1 }
+serialize(flatten(parseFilter({ $and: [{ a: 1 }, { b: 1 }], c: 1 }))); // { c: 1, a: 1, b: 1 }
+serialize(withoutOperator(parseFilter({ a: 1, $comment: 'x' }), ['$comment', '$text'])); // { a: 1 }
 
 const update = parseUpdate({ $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2 } }, { arrayFilters: [{ 'e.k': 1 }] });
 
-serialize(setEntry(update, '$set', 'b', 2)); // { $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2, b: 2 } }
+serialize(setEntry(update, { op: '$set', path: 'b', value: 2 })); // { $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2, b: 2 } }
 serialize(removeEntries(update, pathMatcher(['xs'], { relation: 'within' }))); // { $inc: { n: 1 }, $set: { a: 1 } }, its array filter dropped
 serialize(moveEntry(update, { op: '$set', path: 'a' }, '$setOnInsert')); // { $inc: …, $set: { 'xs.$[e].v': 2 }, $setOnInsert: { a: 1 } }
-serialize(withoutOperator(update, '$inc')); // an update's operator, or a pipeline's stage
+serialize(withoutOperator(update, '$inc')); // an update's operators, or a pipeline's stages
 
 serialize(mergeProjections(parseProjection({ a: 1 }), parseProjection({ _id: 0, b: 1 }))); // { a: 1, b: 1 }: what either shows
 serialize(narrowProjection(parseProjection({ a: 1, 'b.c': 1 }), parseProjection({ b: 1 }))); // { 'b.c': 1 }: what both show
@@ -298,29 +301,43 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
 ```
 
 - `split(filter, predicate, { through })` reaches `$and` arms (`through: 'and'`, the default) or the top alone
-  (`'top'`); `matched` and `rest` together match what `filter` matched.
-- `setEntry` and `moveEntry` refuse a conflict as the parse does; `removeEntries` and `withoutOperator` drop an array
-  filter no path names any longer, which mongod would refuse. `removeEntries` takes a `pathMatcher` or a test of
-  `(entry, clause)`. A pipeline's paths sit in expressions: `mapPaths`, `setEntry`, `removeEntries` and `moveEntry`
-  refuse one.
-- An array filter's field reaches a `mapPaths` map as written, from its identifier (`e.k`, with `role: 'arrayFilter'`);
-  a field below `$elemMatch` as relative to its array, with `site.base`.
+  (`'top'`); `matched` and `rest` together match what `filter` matched. A clause the predicate claims inside an `$or`
+  or `$nor` (or, with `'top'`, an `$and`) can't move: `held` lists the clauses that keep one, so a caller that must
+  move every claimed clause knows which it couldn't.
+- `mapPaths(tree, map)` moves every path, each given to `map` from the root: a filter's fields (below `$elemMatch`
+  too), the paths `$expr` reads (`'$a'`, `'$$ROOT.a'`), a deferred clause's key whole; an update's paths, `$rename`
+  targets, `$pull` conditions' and `$push` `$sort`s' fields, and its array filters' fields, written as the lists they
+  filter (`xs.$[e].k` for `e.k`); a projection's paths, its `$elemMatch`es' fields, and the paths its expressions
+  read. A path below an array, an array filter or a `$pull` stays below it. It refuses (`TransformRefused`) to move a
+  path while the tree reads fields no path names (`$where`, `$jsonSchema`, `$getField` and its kin, a script), which it
+  can't follow, and a pipeline, whose paths sit in expressions.
+- `setEntry(update, { op, path, value })` replaces or adds one entry; the same tree comes back where that entry is
+  there already. `moveEntry` moves an entry's value to another operator (`$rename`, whose entry is a path, refused).
+  `removeEntries` takes a `pathMatcher` (by `exact` or `within`; a `$rename` matched by either end) or a test of
+  `(entry, clause)`. `removeEntries` and `withoutOperator` drop an array filter no path names any longer, which mongod
+  would refuse; one that would leave an update of operators with no entry refuses (`TransformRefused`), as `{}` would
+  replace the row: skip the write instead. A pipeline left empty changes nothing, and stays.
+- `withoutOperator(tree, op | ops)` takes operator names only (`replaceClauses` drops clauses by a test). It refuses
+  to empty an `$or` arm, which would widen the filter to every row.
+- `flatten` lifts clauses and adds none: it never refuses a filter a parse took.
 - The projection algebra reads projections by path, a path covering what lies below it. Merging: both keeping, the
-  union, `$meta` beating `1`, a `$slice` or `$elemMatch` beside `1` giving the whole field; both removing, what both
-  remove; one of each, what the removing one removes and the keeping one doesn't keep. Narrowing: the intersection, a
-  spec of the allowed one kept. `_id` shows in a merge if either shows it, in a narrowing only if both do. A result no
-  projection can say (keeping a field but removing one below it, a spec inside an exclusion, a computed field in a
-  narrowing, whose reads it can't hold back) is refused; so is an `_id` read in part or with a spec.
-- `filterOf(raw)` and `updateOf(raw)` are `parseFilter` and `parseUpdate`, named as builders; `projectionOf` takes a
-  list of paths, or a raw projection.
+  union, `$meta` beating `1`, a `$slice`, `$elemMatch` or positional `a.$` beside `1` giving the whole field; both
+  removing, what both remove; one of each, what the removing one removes and the keeping one doesn't keep. Narrowing:
+  the intersection, a spec of the allowed one kept. `_id` shows in a merge if either shows it, in a narrowing only if
+  both do. A positional `a.$` is a spec at `a`, covering what lies below it. A result no projection can say is refused
+  (`TransformRefused`): keeping a field but removing one below it, the matched element minus a field, a spec inside an
+  exclusion, a computed field in a narrowing (whose reads it can't hold back), an `_id` read in part or with a spec.
+- `projectionOf(paths)` builds a projection keeping `paths`.
 
 ### A node's source
 
 A parsed node keeps what it was parsed from, so `serialize` writes it back exactly, key order and spelling included.
-That source lives beside the tree, not on it: node types are read-only and have no `raw` field (a path's or a field
-reference's `raw` is its spelling, part of the node). A node keeps its source only while it is the node that was
-parsed: a transform rebuilds each node it changes, and its ancestors, from their parts. A node spread and edited by
-hand is a new node, so it serialises its edit, never the stale source:
+That source lives beside the tree, not on it, in a store two copies of this major share (two builds, two installs
+round-trip one another's trees exactly). Node types are read-only and have no `raw` field (a path's or a field
+reference's `raw` is its spelling, part of the node), and a parse freezes the nodes it makes, so an edit in place
+throws rather than serialising a source that no longer says what the node does. A transform rebuilds each node it
+changes, and its ancestors, from their parts. A node spread and edited by hand is a new node, so it serialises its
+edit:
 
 ```ts
 const filter = parseFilter({ status: { $in: ['open', 'held'] } });
@@ -329,15 +346,20 @@ const edited = { ...filter, clauses: [{ ...filter.clauses[0], condition: { kind:
 serialize(edited); // { status: 'closed' }
 ```
 
+The values a clause holds are never frozen: they are the caller's own objects, and the source a node writes back is
+the object the caller passed. A caller that goes on changing that object after the parse changes what the tree
+serialises; parse a copy where that may happen. A clone of a tree (`structuredClone`, a deep copy) is new objects
+throughout: it carries neither the brand nor the sources, and serialises from its parts.
+
 ### Tree brand
 
 Every root a parse makes (a filter, an update, a projection, an expression, a document, and each array filter) carries
-a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`. `isClauseTree(value)` checks it, and
-`isFilterTree`, `isUpdateTree`, `isProjectionTree`, `isExpressionTree`, `isDocumentTree` and `isArrayFilterNode` check
-it with the grammar. A transform's output keeps the brand when its inputs carry it. A tree built by hand, or spread from
-a parsed one, carries none, and nor does a plain object of a tree's shape: a raw filter on a `kind` field is not a
-tree. `Symbol.for` makes two copies of the library (two builds, two installs) read one another's trees; the version
-keeps another major's apart. The brand stays out of `Object.keys`, JSON and spreads.
+a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`: it means "made and checked by this
+library", by a parse or by a transform of a tree that carried it. `isClauseTree(value)` checks it, and `isFilterTree`,
+`isUpdateTree`, `isProjectionTree`, `isExpressionTree`, `isDocumentTree` and `isArrayFilterNode` check it with the
+grammar. A tree built by hand, spread from a parsed one, or cloned, carries none, and nor does a plain object of a
+tree's shape: a raw filter on a `kind` field is not a tree. `Symbol.for` makes two copies of the library read one
+another's trees; the version keeps another major's apart. The brand stays out of `Object.keys`, JSON and spreads.
 
 ### Deferred clauses
 
@@ -346,21 +368,26 @@ by the wrong schema, reads it wrongly (digit segments, declared paths) or wastes
 
 ```ts
 const filter = modelClauses(ticket).parseFilter(raw, { defer: { match: pathMatcher(['account'], { relation: 'within' }) } });
-const { deferred, rest } = split(filter, clause => clause.kind === 'deferred');
+const { matched, rest } = split(filter, clause => clause.kind === 'deferred');
 
-for (const { filter: part, prefix } of deferred) modelClauses(account).parseFilter(part); // keys relative to `prefix`
+for (const { prefix, raw: part } of deferredParts(matched)) modelClauses(account).parseFilter(part); // keys relative to `prefix`
 ```
 
 - A field clause whose path lies strictly below a matched prefix (`account.name` below `account`) becomes a
   `DeferredNode`: its path and its value as given. The prefix itself (`{ account: 'a1' }`) is read as ever.
 - Only where every row must satisfy it: the filter's top and its `$and` arms (`through: 'and'`, the default), or the
   top alone (`through: 'top'`). Never inside `$or`, `$nor`, `$not` or `$elemMatch`: those read as ever.
-- The key itself is still checked (unsafe and `$`-prefixed segments, its length). The value's operators and depth are
-  the later parse's to check.
-- `serialize` writes a deferred clause back exactly. Queries report it as opaque at its path (`opaqueNodes`,
-  `filterReads`), never as a pin or a comparison; `mapValues`, `mapPaths` and `replaceClauses` leave it alone.
-- `split` hands claimed deferred clauses over in `deferred`, grouped by prefix, each a filter relative to it. The later
-  parse's `ClauseError` paths are relative to that prefix too: prefix them with `prefix.raw` to report them.
+- The key itself is checked (unsafe and `$`-prefixed segments, its length), and the value as plain data of no
+  grammar: no unsafe key, no hole, nothing holding itself, within the filter's depth; its operators are the later
+  parse's to check.
+- A deferred clause is unread, so it is no clause to send: `serialize` refuses a filter still holding one, unless
+  told `{ deferred: 'keep' }`. Split the deferred part off (or parse it, and rejoin it through `and()`) before the
+  filter reaches a driver.
+- Queries report it as opaque at its path (`opaqueNodes`, `filterReads`), never as a pin or a comparison;
+  `mapValues` and `replaceClauses` leave it alone, and `mapPaths` moves its key whole.
+- `deferredParts(filter)` hands the deferred clauses at its top and in its `$and` arms over, grouped by prefix, each
+  a filter (`raw`) relative to it. The later parse's `ClauseError` paths are relative to that prefix too: prefix them
+  with `prefix.raw` to report them.
 
 ### Errors
 
@@ -388,6 +415,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `RefusedPlan` | a filter mongod's planner refuses: two `$near`s, `$near` under `$or`, two `$text`s, `$text` beside `$near` |
 | `RenameTarget` | a `$rename` target mongod refuses |
 | `SparseArray` | a list with holes, which BSON can't hold |
+| `TransformRefused` | a transform's result the library won't give, though mongod might take it: one wider than asked (an `$or` arm emptied), one no clause can say (a projection's), an update emptied, a path moved where the tree reads fields no path names |
 | `UndefinedVariable` | a variable no scope defines |
 | `UnknownOperator` | an operator MongoDB 8.0 doesn't document |
 | `UnsafeKey` | `__proto__`, `constructor` or `prototype` |

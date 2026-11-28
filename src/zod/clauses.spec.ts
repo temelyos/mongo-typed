@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
-import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serialize, serializeArrayFilters, split, writes } from '../clauses/index.js';
+import { comparisons, deferredParts, documentValues, fieldConditions, mapPaths, mapValues, parseFilter, pathMatcher, serialize, serializeArrayFilters, setEntry, split, writes } from '../clauses/index.js';
 import { arbUpdate } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
@@ -217,12 +217,33 @@ describe('modelClauses(): a filter deferring a part to another model', () => {
 
 	it('reads the deferred part, split off, as the other model reads it whole', () => {
 		const filter = modelClauses(ticket).parseFilter(raw, { defer: { match: modelClauses(ticket).pathMatcher(['account'], { relation: 'within' }) } });
-		const { deferred, rest } = split(filter, clause => clause.kind === 'deferred');
-		const [part] = deferred;
+		const { matched, rest } = split(filter, clause => clause.kind === 'deferred');
+		const [part] = deferredParts(matched);
 
 		assert.deepEqual(serialize(rest), { status: 'open' });
 		assert.equal(part!.prefix.raw, 'account');
-		assert.deepEqual(modelClauses(account).parseFilter(part!.filter), modelClauses(account).parseFilter({ 'name': { $regex: '^a' }, 'quotas.0': 1, 'seats.0.level': { $gte: 2 } }));
-		assert.deepEqual(fieldConditions(modelClauses(account).parseFilter(part!.filter)).map(({ path }) => path.segments.map(({ kind }) => kind)), [['field'], ['field', 'key'], ['field', 'index', 'field']]);
+		assert.deepEqual(modelClauses(account).parseFilter(part!.raw), modelClauses(account).parseFilter({ 'name': { $regex: '^a' }, 'quotas.0': 1, 'seats.0.level': { $gte: 2 } }));
+		assert.deepEqual(fieldConditions(modelClauses(account).parseFilter(part!.raw)).map(({ path }) => path.segments.map(({ kind }) => kind)), [['field'], ['field', 'key'], ['field', 'index', 'field']]);
+	});
+});
+
+describe('modelClauses(): transforms read what they add by the model', () => {
+	const kindsOf = (path: { segments: readonly { kind: string }[] }) => path.segments.map(({ kind }) => kind);
+
+	it('reads a path setEntry adds by the schema', () => {
+		const update = setEntry(clauses.parseUpdate({ $set: { 'labels.07': 'x' } }), { op: '$set', path: 'labels.08', value: 'y' });
+		const added = update.form === 'operators' ? update.clauses[0]!.entries[1]! : undefined;
+
+		assert.deepEqual(kindsOf(added!.path), ['field', 'key']);
+	});
+
+	it('reads a path mapPaths returns by the schema', () => {
+		const filter = mapPaths(clauses.parseFilter({ 'lines.0.qty': 1 }), path => (path.raw === 'lines.0.qty' ? 'lines.1.qty' : undefined));
+
+		assert.deepEqual(fieldConditions(filter).map(({ path }) => kindsOf(path)), [['field', 'index', 'field']]);
+
+		const labels = mapPaths(clauses.parseUpdate({ $set: { 'labels.07': 'x' } }), () => 'labels.09');
+
+		assert.deepEqual(labels.form === 'operators' && kindsOf(labels.clauses[0]!.entries[0]!.path), ['field', 'key']);
 	});
 });

@@ -42,6 +42,8 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
 	// A pipeline's upserted row depth is left to mongod: a later stage or arm may drop what an earlier one built.
 	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
+	// mongod reads {} as a replacement, the row replaced with an empty one: no update of operators.
+	'an empty update is a replacement': ({ grammar, input, outcome }, next) => grammar === 'update' && isPlainEmpty(input) && 'ok' in outcome && 'code' in next && next.code === 'InvalidClause',
 	// Refused at parse though mongod takes them.
 	'decided refusals: mixed operator objects, unsafe and $-prefixed keys and segments': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
@@ -92,6 +94,10 @@ function heldStrings(value: unknown, found: string[] = []): string[] {
 	}
 
 	return found;
+}
+
+function isPlainEmpty(value: unknown): boolean {
+	return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
 }
 
 function isSame(probe: Probe, next: Answer): boolean {

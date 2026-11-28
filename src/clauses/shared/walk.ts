@@ -15,6 +15,11 @@ export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, fil
 
 export type DepthGrammar = keyof typeof MAX_DEPTH;
 
+/** The objects and lists a depth check walked: a clause's own values, which a parse never writes to. */
+export interface Walked {
+	has(value: object): boolean
+}
+
 /**
  * Refuses `list` at its first hole, an index it doesn't own: BSON holds no sparse list, so no clause is one, and a
  * list's `length` may promise far more elements than it holds. A dense list costs one pass; the walks over clauses
@@ -31,16 +36,20 @@ export function assertDense(list: readonly unknown[], at: string): void {
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
  * many times over is walked once.
  */
-export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): void {
+export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): Walked {
 	const limit = MAX_DEPTH[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
 	const heights = new Map<object, number>();
+	const empties = new Set<object>();
 	const refuse = () => new ClauseError('NestingDepth', at, `The clause nests more than ${limit} levels deep`);
 	const visit = (value: unknown, depth: number): number => {
 		if (!isContainer(value)) return 0;
 		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
-		if (grammar === 'document' && isEmpty(value)) return 0;
+		if (grammar === 'document' && isEmpty(value)) {
+			empties.add(value);
+			return 0;
+		}
 
 		const known = heights.get(value);
 
@@ -79,6 +88,8 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 
 	// An expression computes a field: it starts a level down, or as many as sit above it.
 	visit(raw, 1 + outerDepth);
+
+	return { has: value => heights.has(value) || empties.has(value) };
 }
 
 /**

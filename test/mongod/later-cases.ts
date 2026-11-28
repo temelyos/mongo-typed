@@ -135,12 +135,17 @@ export function laterProbes(bson: any): ProbeCase[] {
 		['$set an empty path', { $set: { '': 1 } }],
 		['$set a value with an empty key', { $set: { a: { '': 1 } } }],
 		['$set a path of 199 segments', { $set: { [segments(199)]: 1 } }],
-		['$set a path of 200 segments', { $set: { [segments(200)]: 1 } }]
+		['$set a path of 200 segments', { $set: { [segments(200)]: 1 } }],
+		['an empty update', {}]
 	];
 	const projections: [string, unknown][] = [
 		['an empty segment', { 'a..b': 1 }],
 		['an empty path', { '': 1 }],
-		['a path of 200 segments', { [segments(200)]: 1 }]
+		['a path of 200 segments', { [segments(200)]: 1 }],
+		['a positional beside a path below its array', { 'a.$': 1, 'a.b': 1 }],
+		['a path below an array beside its positional', { 'a.b': 1, 'a.$': 1 }],
+		['a positional beside its array', { 'a': 1, 'a.$': 1 }],
+		['a positional beside another field', { 'a.$': 1, 'b': 1 }]
 	];
 	const documents: [string, unknown][] = [
 		['DBRef with a field of its own', { ref: refWithField() }],

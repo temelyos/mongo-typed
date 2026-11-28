@@ -24,6 +24,7 @@ export type ClauseErrorCode =
 	| 'RefusedPlan'
 	| 'RenameTarget'
 	| 'SparseArray'
+	| 'TransformRefused'
 	| 'UndefinedVariable'
 	| 'UnknownOperator'
 	| 'UnsafeKey'
@@ -52,6 +53,7 @@ export const CLAUSE_ERROR_CODES: readonly ClauseErrorCode[] = [
 	'RefusedPlan',
 	'RenameTarget',
 	'SparseArray',
+	'TransformRefused',
 	'UndefinedVariable',
 	'UnknownOperator',
 	'UnsafeKey',

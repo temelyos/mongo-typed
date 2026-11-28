@@ -62,3 +62,26 @@ export function isSameValue(a: unknown, b: unknown): boolean {
 
 	return typeof toJson(a) === 'function' && typeof toJson(b) === 'function' && isSameValue(toJson(a)!.call(a), toJson(b)!.call(b));
 }
+
+/**
+ * Whether `a` and `b` write one value: what a store keeps of each is the same, BSON types and key order included, so
+ * `1` and `Long(1)` differ, and `{ p, q }` and `{ q, p }` do.
+ */
+export function isSameWrite(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+	if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => isSameWrite(value, b[index]));
+	if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+
+	if (isPlainObject(a) && isPlainObject(b)) {
+		const keys = Object.keys(a);
+		const others = Object.keys(b);
+
+		return keys.length === others.length && keys.every((key, index) => key === others[index] && isSameWrite(a[key], b[key]));
+	}
+
+	if (a instanceof Date) return Object.is(a.getTime(), (b as Date).getTime());
+	if (a instanceof RegExp) return a.source === (b as RegExp).source && a.flags === (b as RegExp).flags;
+
+	return typeof (a as { equals?: unknown }).equals === 'function' && (a as { equals(other: unknown): boolean }).equals(b);
+}

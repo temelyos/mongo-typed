@@ -87,12 +87,12 @@ describe('structural transforms of a filter', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('flatten: closed, and the same tree when there is nothing to fold', () => {
+	it('flatten: never refused, closed, and the same tree when there is nothing to fold', () => {
 		fc.assert(fc.property(filters, (raw) => {
 			const tree = parseFilter(raw);
-			const flat = accepted(() => flatten(tree));
+			// It lifts clauses and adds none: it never refuses a filter a parse took.
+			const flat = flatten(tree);
 
-			if (!flat) return;
 			assertClosed(flat, tree, raw);
 			assertKeptExact(flat, tree, raw);
 			assert.equal(flatten(flat), flat, 'a flat filter is its own flattening');
@@ -157,7 +157,7 @@ describe('structural transforms of an update', () => {
 
 			const outputs = [
 				accepted(() => removeEntries(tree, pathMatcher(tree.clauses.flatMap(({ entries }) => entries.map(({ path }) => path)).filter(path => isPicked(path.raw, seed))))),
-				accepted(() => setEntry(tree, '$set', 'zz_added', seed)),
+				accepted(() => setEntry(tree, { op: '$set', path: 'zz_added', value: seed })),
 				accepted(() => withoutOperator(tree, tree.clauses[0]?.op ?? '$set')),
 				accepted(() => mapPaths(tree, path => (isPicked(path.raw, seed) ? `moved.${path.raw}` : undefined)))
 			];

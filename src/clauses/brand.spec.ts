@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { and, canonical, isArrayFilterNode, isClauseTree, isDocumentTree, isExpressionTree, isFilterTree, isProjectionTree, isUpdateTree, mapValues, or, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, replaceClauses, split } from './index.js';
+import { and, canonical, isArrayFilterNode, isClauseTree, isDocumentTree, isExpressionTree, isFilterTree, isProjectionTree, isUpdateTree, mapValues, or, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, replaceClauses, serialize, split } from './index.js';
 
 const BRAND = Symbol.for('mongo-typed.tree');
 
@@ -90,5 +90,46 @@ describe('the tree brand across two copies of the library', () => {
 		assert.ok(other.isUpdateTree(parseUpdate({ $set: { a: 1 } })));
 		assert.ok(!other.isFilterTree({ clauses: [], kind: 'filter' }));
 		assert.ok(isFilterTree(split(theirs, () => true).matched), 'and keeps it through a transform of its own');
+	});
+
+	it('share what each node was parsed from: a tree one parses serialises exactly through the other', () => {
+		// Key order and spelling a rebuild from parts would lose: an $in written as given, $eq kept.
+		const raw = { b: { $in: [2, 1] }, a: { $eq: 1 } };
+
+		assert.equal(other.serialize(parseFilter(raw)), raw);
+		assert.equal(serialize(other.parseFilter(raw)), raw);
+		assert.deepEqual(Object.keys(other.serialize(parseFilter({ b: 1, a: 2 }))), ['b', 'a']);
+	});
+});
+
+describe('a parsed tree is frozen', () => {
+	it('so an edit in place throws, rather than serialising the stale source', () => {
+		const raw = { lines: { $elemMatch: { qty: 1 } }, status: { $in: ['open'] } };
+		const filter = parseFilter(raw);
+
+		assert.throws(() => (filter.clauses as unknown[]).push({}), TypeError);
+		assert.throws(() => Object.assign(filter.clauses[0]!, { kind: 'expr' }), TypeError);
+		assert.throws(() => Object.assign((filter.clauses[0] as { path: object }).path, { raw: 'x' }), TypeError);
+		assert.ok(Object.isFrozen(parseUpdate({ $set: { a: 1 } }, { arrayFilters: [] })));
+		assert.ok(Object.isFrozen(parseProjection({ a: 1 }).entries[0]));
+		assert.ok(Object.isFrozen(parseDocument({ a: { b: 1 } }).root.entries[0]!.value));
+
+		// A value held twice is read once, its second node built on first read: frozen then, its value left alone.
+		const line = { qty: 1 };
+		const twice = parseDocument({ a: line, b: line }).root.entries[1]!.value;
+
+		assert.ok(twice.kind === 'object' && Object.isFrozen(twice.entries) && Object.isFrozen(twice.entries[0]));
+		assert.ok(!Object.isFrozen(line));
+	});
+
+	it('but never the values it holds: they are the caller\'s own', () => {
+		const raw = { a: { b: 1 }, status: { $in: ['open'] } };
+		const update = { $push: { list: { $each: [{ x: 1 }] } }, $set: { doc: { y: [1] } } };
+
+		parseFilter(raw);
+		parseUpdate(update);
+		parseDocument({ empty: {}, list: [] });
+		assert.ok(!Object.isFrozen(raw) && !Object.isFrozen(raw.a) && !Object.isFrozen(raw.status) && !Object.isFrozen(raw.status.$in));
+		assert.ok(!Object.isFrozen(update.$set.doc) && !Object.isFrozen(update.$set.doc.y) && !Object.isFrozen(update.$push.list.$each[0]));
 	});
 });

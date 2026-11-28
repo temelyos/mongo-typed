@@ -5,6 +5,10 @@
  * hand, or spread from a branded one, carries none.
  */
 import type { ArrayFilterEntry } from '../update/nodes.js';
+import type { TreeOptions } from './raw.js';
+
+import { freezeTree } from './freeze.js';
+import { optionsOf, readWith } from './raw.js';
 
 export const TREE_BRAND: unique symbol = Symbol.for('mongo-typed.tree') as never;
 export const TREE_VERSION = 2;
@@ -16,16 +20,16 @@ function arrayFiltersOf(tree: object): readonly ArrayFilterEntry[] {
 }
 
 function brand<TTree extends object>(tree: TTree): TTree {
-	if (!isBranded(tree)) Object.defineProperty(tree, TREE_BRAND, { value: TREE_VERSION });
+	if (!isBranded(tree) && !Object.isFrozen(tree)) Object.defineProperty(tree, TREE_BRAND, { value: TREE_VERSION });
 
 	return tree;
 }
 
-/** `tree` branded as a parse's, an update's array filters with it. */
-export function branded<TTree extends object>(tree: TTree): TTree {
+/** `tree` as a public parse gives it: read with `options`, branded (its array filters too), then frozen, `data` aside. */
+export function finished<TTree extends object>(tree: TTree, options: TreeOptions, data: { has(value: object): boolean }): TTree {
 	for (const entry of arrayFiltersOf(tree)) if (!('kind' in entry)) brand(entry);
 
-	return brand(tree);
+	return freezeTree(brand(readWith(tree, options)), value => data.has(value));
 }
 
 export function isBranded(value: unknown): value is object {
@@ -33,11 +37,14 @@ export function isBranded(value: unknown): value is object {
 }
 
 /**
- * `output` carrying the brand where each of `inputs` does: a transform's result keeps it. An input is never written
- * to, so only `output` is branded, and an update's array filters new to it; what it shares with an input stays as it is.
+ * `output` as a transform gives it: read as its first input was, and carrying the brand where each of `inputs` does.
+ * An input is never written to, so only `output` is branded, and an update's array filters new to it; what it shares
+ * with an input stays as it is.
  */
 export function kept<TTree extends object>(output: TTree, ...inputs: readonly object[]): TTree {
-	if (inputs.includes(output) || !inputs.every(isBranded)) return output;
+	if (inputs.includes(output)) return output;
+	if (inputs[0]) readWith(output, optionsOf(inputs[0]));
+	if (!inputs.every(isBranded)) return output;
 
 	const old = new Set<object>(inputs.flatMap(arrayFiltersOf));
 

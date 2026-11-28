@@ -2,26 +2,34 @@
  * The projection algebra: merging two projections (a field either shows), narrowing one by another (a field both
  * show), removing fields from one, and a projection of paths. Each works on the projections' leaves, by path, with
  * mongod's rules: a projection keeps the fields it names or removes them, a path covers what lies below it, `_id`
- * shows unless `_id: 0` says otherwise, and `$meta` beats `1` at one path. A result mongod couldn't spell (keeping a
- * field but removing a field below it, say) is refused. Each returns the projection given when nothing changes.
+ * shows unless `_id: 0` says otherwise, `$meta` beats `1` at one path, and a positional `a.$` is a spec at `a` (the
+ * element a query matched), covering what lies below `a`. A result mongod couldn't spell (keeping a field but removing a
+ * field below it, say) is refused (`TransformRefused`). Each returns the projection given when nothing changes.
  */
 import type { ProjectionEntry, ProjectionTree } from '../projection/nodes.js';
 
 import { ClauseError } from '../errors.js';
-import { FieldPath, parsePath } from '../path.js';
+import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { parseProjectionTree } from '../projection/parse.js';
 import { serializeProjection } from '../projection/serialize.js';
-import { branded, kept } from '../shared/brand.js';
+import { finished, kept } from '../shared/brand.js';
 import { isPathUnder } from '../shared/objects.js';
+import { optionsOf } from '../shared/raw.js';
 
-/** A leaf of a projection: its path from the root, and its entry. */
+/** How a projection the algebra writes is read: its grammar, and the schema its operands were read by. */
+interface Reading {
+	readonly grammar: ProjectionTree['grammar'],
+	readonly resolve?: SegmentResolver | undefined
+}
+
+/** A leaf of a projection: its path from the root (a positional `a.$`'s, `a`), and its entry. */
 interface Leaf {
 	readonly entry: ProjectionEntry,
 	readonly path: string
 }
 
-function flag(path: string, value: number, grammar: ProjectionTree['grammar']): ProjectionEntry {
-	const parsed: FieldPath = parsePath(path, grammar === 'aggregation' ? 'expression' : 'projection');
+function flag(path: string, value: number, reading: Reading): ProjectionEntry {
+	const parsed: FieldPath = parsePath(path, reading.grammar === 'aggregation' ? 'expression' : 'projection', { resolve: reading.resolve });
 
 	return { key: path, kind: 'flag', path: parsed, value };
 }
@@ -36,7 +44,7 @@ function intersectionOf(requested: readonly Leaf[], allowed: readonly Leaf[]): L
 	const kept: Leaf[] = [];
 
 	for (const leaf of requested) {
-		if (leaf.entry.kind === 'expression') throw new ClauseError('InvalidClause', leaf.path, `'${leaf.path}' is computed, and what it reads a narrowing can't hold back`);
+		if (leaf.entry.kind === 'expression') throw new ClauseError('TransformRefused', leaf.path, `'${leaf.path}' is computed, and what it reads a narrowing can't hold back`);
 
 		const at = allowed.find(other => other.path === leaf.path);
 		const above = allowed.find(other => isPathUnder(other.path, leaf.path));
@@ -49,7 +57,10 @@ function intersectionOf(requested: readonly Leaf[], allowed: readonly Leaf[]): L
 	}
 
 	for (const leaf of allowed) {
-		if (requested.some(other => isPathUnder(other.path, leaf.path) && isFlag(other.entry))) kept.push(leaf);
+		const owner = requested.find(other => isPathUnder(other.path, leaf.path));
+
+		// Below a field `requested` keeps whole, `allowed`'s narrower path stays; below a spec (an element, a slice), no path says what's left.
+		if (owner) kept.push(isFlag(owner.entry) ? leaf : refuse(leaf.path));
 	}
 
 	return kept;
@@ -59,8 +70,9 @@ function isCovered(path: string, by: readonly string[]): boolean {
 	return by.some(other => other === path || isPathUnder(other, path));
 }
 
+/** Whether `entry` keeps or removes its field whole: a flag, a positional `a.$` aside, which keeps one element. */
 function isFlag(entry: ProjectionEntry): boolean {
-	return entry.kind === 'flag';
+	return entry.kind === 'flag' && entry.path.segments.at(-1)?.kind !== 'positional';
 }
 
 /** Whether two projections show the same: one mode, `_id` alike, the same spec at each path (`1` and `true` alike). */
@@ -71,13 +83,13 @@ function isSame(projection: ProjectionTree, other: ProjectionTree): boolean {
 }
 
 function leavesOf(projection: ProjectionTree): Leaf[] {
-	const read = (entry: ProjectionEntry): Leaf[] => (entry.kind === 'nested' ? entry.entries.flatMap(read) : [{ entry, path: entry.path.raw }]);
+	const read = (entry: ProjectionEntry): Leaf[] => (entry.kind === 'nested' ? entry.entries.flatMap(read) : [{ entry, path: entry.path.segments.at(-1)?.kind === 'positional' ? entry.path.raw.slice(0, -2) : entry.path.raw }]);
 
 	const leaves = projection.entries.flatMap(read);
 
 	for (const { entry, path } of leaves) {
 		// `_id` is read whole, shown or hidden: a part of it, or a spec at it, the algebra can't carry through.
-		if ((path === '_id' && !isFlag(entry)) || path.startsWith('_id.')) throw new ClauseError('InvalidClause', path, 'The projection algebra reads _id as shown or hidden, not a part or a spec of it');
+		if ((path === '_id' && !isFlag(entry)) || path.startsWith('_id.')) throw new ClauseError('TransformRefused', path, 'The projection algebra reads _id as shown or hidden, not a part or a spec of it');
 	}
 
 	return leaves.filter(({ path }) => path !== '_id');
@@ -89,39 +101,40 @@ function leavesOf(projection: ProjectionTree): Leaf[] {
  * one removes and the keeping one doesn't keep. `_id` shows if either shows it.
  */
 export function mergeProjections(a: ProjectionTree, b: ProjectionTree): ProjectionTree {
-	if (a.grammar !== b.grammar) throw new ClauseError('InvalidClause', '', 'A find\'s projection and a $project stage\'s merge only with their own kind');
+	if (a.grammar !== b.grammar) throw new ClauseError('TransformRefused', '', 'A find\'s projection and a $project stage\'s merge only with their own kind');
 
 	const isIdShown = showsId(a) || showsId(b);
+	const reading: Reading = { grammar: a.grammar, resolve: optionsOf(a).resolve };
 	let merged: ProjectionTree;
 
 	if (a.mode === 'inclusion' && b.mode === 'inclusion') {
-		merged = projectionOf(unionOf(leavesOf(a), leavesOf(b)).map(({ entry }) => entry), 'inclusion', isIdShown, a.grammar);
+		merged = projectionOf(unionOf(leavesOf(a), leavesOf(b)).map(({ entry }) => entry), 'inclusion', isIdShown, reading);
 	} else if (a.mode === 'exclusion' && b.mode === 'exclusion') {
 		const left = removedOf(leavesOf(a));
 		const right = removedOf(leavesOf(b));
 		const both = outermost([...left.filter(path => isCovered(path, right)), ...right.filter(path => isCovered(path, left))]);
 
-		merged = projectionOf(both.map(path => flag(path, 0, a.grammar)), 'exclusion', isIdShown, a.grammar);
+		merged = projectionOf(both.map(path => flag(path, 0, reading)), 'exclusion', isIdShown, reading);
 	} else {
 		const [keeping, removing] = a.mode === 'inclusion' ? [a, b] : [b, a];
 		const kept = leavesOf(keeping).map(({ path }) => path);
 		const removable = removedOf(leavesOf(removing));
 
-		// The merge removes fields, so a spec the keeping one gives can't come through: a $slice or an $elemMatch at a
-		// field the other shows whole is that field shown whole, but one at a removed field, a $meta or a computed
-		// field, has nothing to say it.
+		// The merge removes fields, so a spec the keeping one gives can't come through: a $slice, an $elemMatch or a
+		// positional at a field the other shows whole is that field shown whole, but one at a field removed, or with a
+		// field below it removed, a $meta or a computed field, has nothing to say it.
 		for (const { entry, path } of leavesOf(keeping)) {
-			if (!isFlag(entry) && (entry.kind === 'meta' || entry.kind === 'expression' || isCovered(path, removable))) throw new ClauseError('InvalidClause', path, `A merge that removes fields can't carry the spec at '${path}'`);
+			if (!isFlag(entry) && (entry.kind === 'meta' || entry.kind === 'expression' || isCovered(path, removable) || removable.some(other => isPathUnder(path, other)))) throw new ClauseError('TransformRefused', path, `A merge that removes fields can't carry the spec at '${path}'`);
 		}
 
 		const removed = removable.filter((path) => {
 			if (isCovered(path, kept)) return false;
-			if (kept.some(other => isPathUnder(path, other))) throw new ClauseError('InvalidClause', path, `A merge would remove '${path}' but keep a field below it`);
+			if (kept.some(other => isPathUnder(path, other))) throw new ClauseError('TransformRefused', path, `A merge would remove '${path}' but keep a field below it`);
 
 			return true;
 		});
 
-		merged = projectionOf(removed.map(path => flag(path, 0, a.grammar)), 'exclusion', isIdShown, a.grammar);
+		merged = projectionOf(removed.map(path => flag(path, 0, reading)), 'exclusion', isIdShown, reading);
 	}
 
 	return isSame(merged, a) ? a : kept(merged, a, b);
@@ -134,10 +147,10 @@ export function mergeProjections(a: ProjectionTree, b: ProjectionTree): Projecti
  * it. A narrowing that keeps no field is refused.
  */
 export function narrowProjection(requested: ProjectionTree, allowed: ProjectionTree): ProjectionTree {
-	if (requested.grammar !== allowed.grammar) throw new ClauseError('InvalidClause', '', 'A find\'s projection and a $project stage\'s narrow only with their own kind');
+	if (requested.grammar !== allowed.grammar) throw new ClauseError('TransformRefused', '', 'A find\'s projection and a $project stage\'s narrow only with their own kind');
 
 	const isIdShown = showsId(requested) && showsId(allowed);
-	const grammar = requested.grammar;
+	const grammar: Reading = { grammar: requested.grammar, resolve: optionsOf(requested).resolve };
 	let narrowed: ProjectionTree;
 
 	if (requested.mode === 'inclusion' && allowed.mode === 'inclusion') {
@@ -150,9 +163,9 @@ export function narrowProjection(requested: ProjectionTree, allowed: ProjectionT
 		const [keeping, removing] = requested.mode === 'inclusion' ? [requested, allowed] : [allowed, requested];
 		const removed = removedOf(leavesOf(removing));
 		const kept = leavesOf(keeping).filter(({ entry, path }) => {
-			if (keeping === requested && entry.kind === 'expression') throw new ClauseError('InvalidClause', path, `'${path}' is computed, and what it reads a narrowing can't hold back`);
+			if (keeping === requested && entry.kind === 'expression') throw new ClauseError('TransformRefused', path, `'${path}' is computed, and what it reads a narrowing can't hold back`);
 			if (isCovered(path, removed)) return false;
-			if (removed.some(other => isPathUnder(path, other))) throw new ClauseError('InvalidClause', path, `A narrowing would keep '${path}' but remove a field below it`);
+			if (removed.some(other => isPathUnder(path, other))) throw new ClauseError('TransformRefused', path, `A narrowing would keep '${path}' but remove a field below it`);
 
 			return true;
 		});
@@ -169,11 +182,13 @@ function outermost(paths: readonly string[]): string[] {
 }
 
 /** A projection of `leaves` in `mode`, `_id` hidden by `_id: 0`; refused where no projection says that. */
-function projectionOf(leaves: readonly ProjectionEntry[], mode: ProjectionTree['mode'], isIdShown: boolean, grammar: ProjectionTree['grammar']): ProjectionTree {
-	// Keeping no field but `_id` is `{ _id: 1 }`; keeping none at all, no projection can say.
-	if (mode === 'inclusion' && leaves.length === 0 && !isIdShown) throw new ClauseError('InvalidClause', '', 'The projection would keep no field, which a projection can\'t say');
+function projectionOf(leaves: readonly ProjectionEntry[], mode: ProjectionTree['mode'], isIdShown: boolean, reading: Reading): ProjectionTree {
+	const { grammar } = reading;
 
-	const id = !isIdShown ? [flag('_id', 0, grammar)] : mode === 'inclusion' && leaves.length === 0 ? [flag('_id', 1, grammar)] : [];
+	// Keeping no field but `_id` is `{ _id: 1 }`; keeping none at all, no projection can say.
+	if (mode === 'inclusion' && leaves.length === 0 && !isIdShown) throw new ClauseError('TransformRefused', '', 'The projection would keep no field, which a projection can\'t say');
+
+	const id = !isIdShown ? [flag('_id', 0, reading)] : mode === 'inclusion' && leaves.length === 0 ? [flag('_id', 1, reading)] : [];
 	const entries = [...id, ...leaves];
 
 	const tree: ProjectionTree = { entries, grammar, kind: 'projection', mode };
@@ -181,28 +196,29 @@ function projectionOf(leaves: readonly ProjectionEntry[], mode: ProjectionTree['
 	if (parseProjectionTree(serializeProjection(tree), { grammar }).mode === mode) return tree;
 
 	// A `$slice`, `$elemMatch` or `$meta` alone keeps every field: `_id: 1` makes the projection keep only what it names.
-	const pinned: ProjectionTree = { ...tree, entries: [flag('_id', 1, grammar), ...leaves] };
+	const pinned: ProjectionTree = { ...tree, entries: [flag('_id', 1, reading), ...leaves] };
 
 	if (mode === 'inclusion' && isIdShown && parseProjectionTree(serializeProjection(pinned), { grammar }).mode === mode) return pinned;
 
-	throw new ClauseError('InvalidClause', '', `The ${mode} the projections make is one no projection can say`);
+	throw new ClauseError('TransformRefused', '', `The ${mode} the projections make is one no projection can say`);
 }
 
 /** A projection keeping `paths` (a find's, or with `grammar: 'aggregation'` a `$project` stage's). */
-export function projectionOfPaths(paths: readonly (FieldPath | string)[], options: { grammar?: ProjectionTree['grammar'] } = {}): ProjectionTree {
-	const grammar = options.grammar ?? 'find';
+export function projectionOfPaths(paths: readonly (FieldPath | string)[], options: { grammar?: ProjectionTree['grammar'], resolve?: SegmentResolver } = {}): ProjectionTree {
+	const reading: Reading = { grammar: options.grammar ?? 'find', resolve: options.resolve };
+	const tree = projectionOf(outermost(paths.map(path => (typeof path === 'string' ? path : path.raw))).map(path => flag(path, 1, reading)), 'inclusion', true, reading);
 
-	return branded(projectionOf(outermost(paths.map(path => (typeof path === 'string' ? path : path.raw))).map(path => flag(path, 1, grammar)), 'inclusion', true, grammar));
+	return finished(tree, options.resolve ? { resolve: options.resolve } : {}, { has: () => false });
 }
 
 function refuse(path: string): never {
-	throw new ClauseError('InvalidClause', path, `The projections give '${path}' specs a narrowing can't combine`);
+	throw new ClauseError('TransformRefused', path, `The projections give '${path}' specs a narrowing can't combine`);
 }
 
 /** The paths an exclusion removes. */
 function removedOf(leaves: readonly Leaf[]): string[] {
 	for (const { entry, path } of leaves) {
-		if (!isFlag(entry)) throw new ClauseError('InvalidClause', path, `The projection's spec at '${path}' can't be carried through an exclusion`);
+		if (!isFlag(entry)) throw new ClauseError('TransformRefused', path, `The projection's spec at '${path}' can't be carried through an exclusion`);
 	}
 
 	return leaves.map(({ path }) => path);
@@ -218,21 +234,22 @@ export function removeFromProjection(projection: ProjectionTree, paths: readonly
 	const isIdShown = showsId(projection) && !removed.includes('_id');
 	const fields = removed.filter(path => path !== '_id');
 	const leaves = leavesOf(projection);
+	const reading: Reading = { grammar: projection.grammar, resolve: optionsOf(projection).resolve };
 	let next: ProjectionTree;
 
 	if (projection.mode === 'inclusion') {
 		const kept = leaves.filter(({ path }) => {
 			if (isCovered(path, fields)) return false;
-			if (fields.some(other => isPathUnder(path, other))) throw new ClauseError('InvalidClause', path, `The projection keeps '${path}' whole, so a field below it can't be removed`);
+			if (fields.some(other => isPathUnder(path, other))) throw new ClauseError('TransformRefused', path, `The projection keeps '${path}' whole, so a field below it can't be removed`);
 
 			return true;
 		});
 
-		next = projectionOf(kept.map(({ entry }) => entry), 'inclusion', isIdShown, projection.grammar);
+		next = projectionOf(kept.map(({ entry }) => entry), 'inclusion', isIdShown, reading);
 	} else {
 		const all = outermost([...removedOf(leaves), ...fields]);
 
-		next = projectionOf(all.map(path => flag(path, 0, projection.grammar)), 'exclusion', isIdShown, projection.grammar);
+		next = projectionOf(all.map(path => flag(path, 0, reading)), 'exclusion', isIdShown, reading);
 	}
 
 	return isSame(next, projection) ? projection : kept(next, projection);
@@ -265,10 +282,10 @@ function unionOf(a: readonly Leaf[], b: readonly Leaf[]): Leaf[] {
 		} else if (isFlag(earlier.entry) || isFlag(leaf.entry)) {
 			const [field, spec] = isFlag(earlier.entry) ? [earlier, leaf] : [leaf, earlier];
 
-			if (spec.entry.kind === 'expression') throw new ClauseError('InvalidClause', leaf.path, `The projections give '${leaf.path}' both its stored value and a computed one`);
+			if (spec.entry.kind === 'expression') throw new ClauseError('TransformRefused', leaf.path, `The projections give '${leaf.path}' both its stored value and a computed one`);
 			byPath.set(leaf.path, spec.entry.kind === 'meta' ? spec : field);
 		} else if (specOf(earlier.entry) !== specOf(leaf.entry)) {
-			throw new ClauseError('InvalidClause', leaf.path, `The projections give '${leaf.path}' two different specs`);
+			throw new ClauseError('TransformRefused', leaf.path, `The projections give '${leaf.path}' two different specs`);
 		}
 	}
 
@@ -278,7 +295,7 @@ function unionOf(a: readonly Leaf[], b: readonly Leaf[]): Leaf[] {
 		const above = leaves.find(other => isPathUnder(other.path, path));
 
 		if (!above) return true;
-		if (!isFlag(above.entry)) throw new ClauseError('InvalidClause', path, `'${path}' sits below '${above.path}', whose spec leaves no room for it`);
+		if (!isFlag(above.entry)) throw new ClauseError('TransformRefused', path, `'${path}' sits below '${above.path}', whose spec leaves no room for it`);
 
 		return false;
 	});

@@ -100,8 +100,11 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 
 		const leaf = readLeaf(key, path, value, isStage, options.resolve);
 
-		assertNoCollision(prefix, collisions, raw);
-		collisions.add(raw);
+		// A positional `a.$` keeps an element of `a`: it collides with `a` and with every path below it, as mongod reads it.
+		const field = path.segments.at(-1)?.kind === 'positional' ? raw.slice(0, -2) : raw;
+
+		assertNoCollision(prefix, collisions, field);
+		collisions.add(field);
 		leaves.push(leaf);
 
 		return { kind: 'leaf', leaf };

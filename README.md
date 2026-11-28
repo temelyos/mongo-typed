@@ -306,6 +306,16 @@ goes back. Whatever goes wrong is an issue, never a throw. `forbiddenPaths` refu
 them, through `$elemMatch` or inside a value compared whole, and refuses `$expr`, `$where` and `$jsonSchema`, which
 name fields where they can't be checked. `untrusted` refuses operators that run code, and anything but plain data.
 
+An issue for a clause the parse refuses carries the `ClauseError`'s code and its path in the filter in `params`
+(`FilterIssueParams`: `{ clauseCode, clausePath }`, the path `''` for the filter whole), so an API can report it
+with its own error keys, by field:
+
+```ts
+const result = where.safeParse({ name: { $like: 'a' } });
+
+result.error?.issues[0]?.params; // { clauseCode: 'UnknownOperator', clausePath: 'name.$like' }
+```
+
 `pathSpace(model)` lists the paths a model declares, for the arbitraries below.
 
 ### `mongo-typed/testing`

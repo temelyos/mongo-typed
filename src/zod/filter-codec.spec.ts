@@ -462,3 +462,16 @@ describe('filterCodec() and sparse lists', () => {
 		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
 	});
 });
+
+describe('filterCodec() issues from a refused clause', () => {
+	it('carry the ClauseError code and the path in the filter, for a consumer to map', () => {
+		const schema = z.object({ where: filterCodec(z.object({ name: z.string(), secret: z.string() }), { forbiddenPaths: ['secret'] }) });
+		const issue = (where: unknown) => schema.safeParse({ where }).error?.issues[0] as undefined | { params?: unknown, path: unknown[] };
+
+		assert.deepEqual(issue({ name: { $eq: 'a', b: 1 } }), { ...issue({ name: { $eq: 'a', b: 1 } }), params: { clauseCode: 'MixedOperators', clausePath: 'name' }, path: ['where', 'name'] });
+		assert.deepEqual(issue({ name: { $like: 'a' } })?.params, { clauseCode: 'UnknownOperator', clausePath: 'name.$like' });
+		assert.deepEqual(issue('name')?.params, { clauseCode: 'InvalidClause', clausePath: '' });
+		// A forbidden path is the codec's own refusal, not a clause's.
+		assert.equal(issue({ secret: 'x' })?.params, undefined);
+	});
+});

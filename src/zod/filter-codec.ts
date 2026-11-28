@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import type { ClauseErrorCode } from '../clauses/errors.js';
 import type { FilterTree } from '../clauses/filter/nodes.js';
 import type { PathMatcher } from '../clauses/matcher.js';
 import type { FieldPath } from '../clauses/path.js';
@@ -41,6 +42,15 @@ export type FilterCodecSchema<TModel extends z.ZodType<object>> = z.ZodCodec<
 	z.ZodType<EncodedFilter<TModel>, EncodedFilter<TModel>>,
 	z.ZodType<ObjFilter<z.output<TModel>>, ObjFilter<z.output<TModel>>>
 >;
+
+/**
+ * What a filter issue made from a `ClauseError` carries in its `params`: the error's code, and the dotted path in the
+ * filter it refused (`''` for the filter whole), for a consumer to map the refusal onto its own errors.
+ */
+export interface FilterIssueParams {
+	clauseCode: ClauseErrorCode,
+	clausePath: string
+}
 
 type Issues = z.core.ParsePayload['issues'];
 
@@ -202,7 +212,7 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 			const message = isClauseError(error) ? error.message : `The filter could not be read: ${error instanceof Error ? error.message : String(error)}`;
 			const path = isClauseError(error) && error.path !== '' ? error.path.split('.') : [];
 
-			payload.issues.push({ code: 'custom', input: filter, message, path });
+			payload.issues.push({ code: 'custom', input: filter, message, path, ...(isClauseError(error) && { params: { clauseCode: error.code, clausePath: error.path } satisfies FilterIssueParams }) });
 			return filter;
 		}
 	};

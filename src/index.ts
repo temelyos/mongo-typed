@@ -1,7 +1,8 @@
 export * from './bson-types.js';
+export * from './clauses/index.js';
+export * from './filter-values.js';
 export * from './dot-notation.js';
 export { Expr } from './expr.js';
-export * from './filter-values.js';
 export * from './filter.js';
 export * from './geo-json.js';
 export * from './identifiable.js';

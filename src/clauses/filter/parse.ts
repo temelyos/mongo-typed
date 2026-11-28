@@ -38,7 +38,7 @@ function assertInScope(op: string, at: string, scope: FilterScope): void {
 	const isNear = op === '$near' || op === '$nearSphere';
 
 	if (isNear && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${NEAR_REFUSAL}`);
-	if ((op === '$text' || op === '$where') && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${op} is not allowed in this context`);
+	if ((op === '$text' || op === '$where' || op === '$jsonSchema') && scope.grammar === 'arrayFilter') throw new ClauseError('InvalidClause', at, `Error parsing array filter :: caused by :: ${op} is not allowed in this context`);
 	if (isNear && scope.pull) throw new ClauseError('InvalidClause', at, NEAR_REFUSAL);
 	if (op === '$jsonSchema' && scope.pull) throw new ClauseError('InvalidClause', at, '$jsonSchema is not allowed in this context');
 }

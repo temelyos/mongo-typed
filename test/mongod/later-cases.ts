@@ -176,7 +176,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundThree(bson),
 		...roundFour(bson),
 		...roundFive(),
-		...roundSix()
+		...roundSix(),
+		...roundSeven()
 	];
 }
 
@@ -280,6 +281,19 @@ function roundFour(bson: any): ProbeCase[] {
 		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name, raw })),
 		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
 	];
+}
+
+/** Array filters: `$jsonSchema` in one, and a `null` one. */
+function roundSeven(): ProbeCase[] {
+	const updates: [string, unknown, object[]][] = [
+		['$jsonSchema in an array filter', { $set: { 'a.$[e]': 1 } }, [{ $jsonSchema: {}, e: 1 }]],
+		['a null array filter beside a used one', { $set: { 'a.$[e]': 1 } }, [{ e: 1 }, null as unknown as object]],
+		['a null array filter, no identifier used', { $set: { a: 1 } }, [null as unknown as object]],
+		['only a null array filter, an identifier used', { $set: { 'a.$[e]': 1 } }, [null as unknown as object]],
+		['two null array filters', { $set: { a: 1 } }, [null as unknown as object, null as unknown as object]]
+	];
+
+	return updates.map(([name, raw, arrayFilters]) => ({ arrayFilters, grammar: 'update' as const, name, raw }));
 }
 
 /** The last probes: pipelines dropping a deep constant, and empty objects and lists at the 180-level limit. */

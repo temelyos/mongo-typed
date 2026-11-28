@@ -276,9 +276,9 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 }
 
 /**
- * Each array filter of `raw` read on its own, with the refusals that need no statement: an object each, one top-level
- * identifier each, a valid and distinct one, and a filter of the array-filter grammar (no `$expr`, `$where`, `$text`
- * or `$near`). `resolveFor` gives the schema's reading of an identifier's fields, which only the statement's paths
+ * Each array filter of `raw` read on its own, with the refusals that need no statement: an object each (`null` passed
+ * over, as mongod does), one top-level identifier each, a valid and distinct one, and a filter of the array-filter
+ * grammar (no `$expr`, `$where`, `$text`, `$jsonSchema` or `$near`). `resolveFor` gives the schema's reading of an identifier's fields, which only the statement's paths
  * tell.
  */
 export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifier: string) => SegmentResolver): ArrayFilterNode[] {
@@ -288,6 +288,8 @@ export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifi
 	for (const [index, filter] of raw.entries()) {
 		const at = `arrayFilters.${index}`;
 
+		// mongod passes a null array filter over: it filters nothing, and an identifier it can't define stays missing.
+		if (filter === null) continue;
 		if (!isPlainObject(filter)) throw new ClauseError('InvalidClause', at, 'Each array filter must be an object');
 
 		const [identifier, other] = arrayFilterIdentifiers(filter);

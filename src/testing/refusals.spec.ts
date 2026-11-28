@@ -183,6 +183,7 @@ describe('parseArrayFilters()', () => {
 			[[{ $where: 'true', e: 1 }], 'InvalidClause'],
 			[[{ e: { $near: [1, 2] } }], 'InvalidClause'],
 			[[{ $expr: { $eq: ['$e', 1] }, e: 1 }], 'InvalidClause'],
+			[[{ $jsonSchema: {}, e: 1 }], 'InvalidClause'],
 			[[{ E: 1 }], 'InvalidIdentifier'],
 			[[{ 'e.a': 1, 'f.a': 1 }], 'InvalidIdentifier'],
 			[[{ e: 1 }, { e: 2 }], 'DuplicateArrayFilter'],
@@ -192,6 +193,16 @@ describe('parseArrayFilters()', () => {
 			assert.throws(() => parseArrayFilters(filters), { code }, JSON.stringify(filters));
 		}
 		assert.deepEqual(parseArrayFilters([{ 'e.qty': { $gt: 1 } }]).map(({ identifier }) => identifier), ['e']);
+	});
+
+	it('passes a null array filter over, as mongod does', () => {
+		assert.deepEqual(parseArrayFilters([null]), []);
+		assert.deepEqual(parseArrayFilters([{ e: 1 }, null]).map(({ identifier }) => identifier), ['e']);
+		assert.deepEqual(parseUpdate({ $set: { a: 1 } }, { arrayFilters: [null, null] }).kind, 'update');
+		assert.deepEqual(parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ e: 1 }, null] }).kind, 'update');
+		// The identifier the statement uses still has no filter: mongod's words.
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [null] }), { code: 'MissingArrayFilter', message: 'No array filter found for identifier \'e\' in path \'a.$[e]\'' });
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ $jsonSchema: {}, e: 1 }] }), { message: 'Error parsing array filter :: caused by :: $jsonSchema is not allowed in this context' });
 	});
 
 	it('leaves the checks that need the statement to parseUpdate', () => {

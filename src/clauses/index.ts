@@ -204,8 +204,9 @@ export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterT
 
 /**
  * `raw` read as an update's `arrayFilters` on their own, with every refusal that needs no statement: a list of
- * objects without holes, each nesting within an array filter's depth, each with one valid identifier no other has, and
- * each filter of the array-filter grammar (no `$expr`, `$where`, `$text` or `$near`). The refusals that need the
+ * objects without holes (`null` passed over, as mongod does), each nesting within an array filter's depth, each with one
+ * valid identifier no other has, and each filter of the array-filter grammar (no `$expr`, `$where`, `$text`,
+ * `$jsonSchema` or `$near`). The refusals that need the
  * statement, an identifier no filter defines (`MissingArrayFilter`) or a filter no path uses (`UnusedArrayFilter`),
  * are `parseUpdate`'s; so is reading an identifier's fields by a schema, which only the statement's paths place, so
  * they are read here as without one.

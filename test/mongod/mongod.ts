@@ -1,9 +1,10 @@
 /**
  * Starts a throwaway mongod for the recorders here: `MONGOD_BIN` is a mongod binary, `MONGODB_DRIVER` the directory of
- * a `mongodb` driver package (with its `bson`). Neither is a dependency of mongo-typed.
+ * a `mongodb` driver package (with its `bson`). Neither is a dependency of mongo-typed. Its dbpath is removed on stop.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +46,14 @@ export async function startMongod(): Promise<Mongod> {
 	const child = spawn(required('MONGOD_BIN'), ['--dbpath', dbpath, '--port', String(port), '--bind_ip', '127.0.0.1', '--quiet'], { stdio: 'ignore' });
 	const client = new MongoClient(`mongodb://127.0.0.1:${port}`, { serverSelectionTimeoutMS: 30_000 });
 
-	await client.connect();
+	try {
+		await client.connect();
+	} catch (error) {
+		child.kill();
+		await once(child, 'exit');
+		rmSync(dbpath, { force: true, recursive: true });
+		throw error;
+	}
 
 	return {
 		bson: bson.default ?? bson,
@@ -54,6 +62,8 @@ export async function startMongod(): Promise<Mongod> {
 		async stop() {
 			await client.close();
 			child.kill();
+			await once(child, 'exit');
+			rmSync(dbpath, { force: true, maxRetries: 5, recursive: true });
 		}
 	};
 }

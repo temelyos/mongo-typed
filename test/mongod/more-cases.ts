@@ -5,6 +5,7 @@
 import type { ProbeCase } from './cases.js';
 
 import { EXPR_OPERATORS } from '../../src/clauses/operators/expression.js';
+import { ordered } from './cases.js';
 
 const point = { $geometry: { coordinates: [1, 2], type: 'Point' } };
 
@@ -253,7 +254,7 @@ export function moreProbes(bson: any): ProbeCase[] {
 		['$rename empty target', { $rename: { a: '' } }],
 		['$set $[] at the top', { $set: { '$[]': 1 } }],
 		['$set two operators one path', { $inc: { a: 1 }, $set: { a: 1 } }],
-		['$set filtered and plain at one list', { $set: { 'a.0.c': 1, 'a.$[e].b': 1 } }, [{ e: 1 }]],
+		['$set filtered and plain at one list', { $set: ordered(['a.$[e].b', 1], ['a.0.c', 1]) }, [{ e: 1 }]],
 		['$set two filtered at one list', { $set: { 'a.$[e].b': 1, 'a.$[f].b': 1 } }, [{ e: 1 }, { f: 2 }]],
 		['$set all and filtered at one list', { $set: { 'a.$[].b': 1, 'a.$[e].c': 1 } }, [{ e: 1 }]],
 		['array filter two identifiers', { $set: { 'a.$[e].b': 1 } }, [{ e: 1, f: 2 }]],

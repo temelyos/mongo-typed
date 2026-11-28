@@ -37,10 +37,15 @@ function nestedExpr(depth: number): unknown {
 	return expression;
 }
 
+/** An object with its keys in the order given, which mongod reads by and a key-sorting lint fix would change. */
+export function ordered(...entries: readonly [string, unknown][]): Record<string, unknown> {
+	return Object.fromEntries(entries);
+}
+
 export function probeCases(bson: any): ProbeCase[] {
 	const { Decimal128, Double, Int32, Long, ObjectId } = bson;
 	const filters: [string, unknown][] = [
-		['mixed operator object, field first', { a: { $eq: 2, b: 1 } }],
+		['mixed operator object, field first', { a: ordered(['b', 1], ['$eq', 2]) }],
 		['mixed operator object, operator first', { a: { $eq: 2, b: 1 } }],
 		['unknown operator', { a: { $like: 1 } }],
 		['$-prefixed segment', { 'a.$where': 1 }],
@@ -133,7 +138,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$comment unsafe key', { $comment: JSON.parse('{"__proto__": 1}') }],
 		['$exists unsafe key', { a: { $exists: JSON.parse('{"__proto__": 1}') } }],
 		['$near', { loc: { $near: point } }],
-		['$near legacy', { pt: { $maxDistance: 5, $near: [1, 2] } }],
+		['$near legacy', { pt: ordered(['$near', [1, 2]], ['$maxDistance', 5]) }],
 		['$near with $maxDistance inside', { loc: { $near: { ...point, $maxDistance: 5 } } }],
 		['$nearSphere', { loc: { $nearSphere: point } }],
 		['two $near', { $and: [{ loc: { $near: point } }, { loc: { $near: point } }] }],
@@ -158,7 +163,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$expr $sampleRate', { $expr: { $sampleRate: 0.5 } }],
 		['$and empty', { $and: [] }],
 		['$or value arm', { $or: [1] }],
-		['DBRef equality', { ref: { $id: 1, $ref: 'c' } }],
+		['DBRef equality', { ref: ordered(['$ref', 'c'], ['$id', 1]) }],
 		['DBRef equality, $id first', { ref: { $id: 1, $ref: 'c' } }],
 		['nesting 99', nested(99)],
 		['nesting 101', nested(101)],
@@ -228,7 +233,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$tsIncrement', { $tsIncrement: '$a' }],
 		['$literal', { $literal: { $gt: 1 } }],
 		['dotted document key', { $mergeObjects: [{ 'a.b': 1 }] }],
-		['$-prefixed document key', { $mergeObjects: [{ $b: 1, a: 1 }] }],
+		['$-prefixed document key', { $mergeObjects: [ordered(['a', 1], ['$b', 1])] }],
 		['two operators', { $add: [1], $sub: [] }],
 		['$fill', { $fill: 1 }],
 		['$avg list', { $avg: [1, 2] }],
@@ -284,7 +289,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$push $slice Double', { $push: { a: { $each: [1], $slice: new Double(2) } } }],
 		['$push $position Int32', { $push: { a: { $each: [1], $position: new Int32(0) } } }],
 		['$push $slice fraction', { $push: { a: { $each: [1], $slice: 1.5 } } }],
-		['$push $each not first', { $push: { a: { $each: [1], $position: 0 } } }],
+		['$push $each not first', { $push: { a: ordered(['$position', 0], ['$each', [1]]) } }],
 		['$pop Long', { $pop: { a: Long.fromNumber(1) } }],
 		['$pop Double -1', { $pop: { a: new Double(-1) } }],
 		['$pop 2', { $pop: { a: 2 } }],
@@ -294,7 +299,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$currentDate false', { $currentDate: { a: false } }],
 		['$currentDate timestamp', { $currentDate: { a: { $type: 'timestamp' } } }],
 		['$currentDate bad type', { $currentDate: { a: { $type: 'x' } } }],
-		['$set DBRef', { $set: { owner: { $id: 'x', $ref: 'users' } } }],
+		['$set DBRef', { $set: { owner: ordered(['$ref', 'users'], ['$id', 'x']) } }],
 		['$set $-prefixed value key', { $set: { a: { $b: 1 } } }],
 		['$set dotted value key', { $set: { a: { 'b.c': 1 } } }],
 		['$set unsafe value key', { $set: { a: JSON.parse('{"__proto__": 1}') } }],
@@ -310,7 +315,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$set zero-led digits', { $set: { 'a.01': 1 } }],
 		['$set conflict', { $set: { 'a': 1, 'a.b': 1 } }],
 		['$pull operators', { $pull: { a: { $gt: 1 } } }],
-		['$pull mixed', { $pull: { a: { $gt: 1, b: 1 } } }],
+		['$pull mixed', { $pull: { a: ordered(['b', 1], ['$gt', 1]) } }],
 		['$pullAll not a list', { $pullAll: { a: 1 } }],
 		['array filter', { $set: { 'a.$[e].b': 1 } }, [{ 'e.c': 1 }]],
 		['array filter missing', { $set: { 'a.$[e].b': 1 } }],
@@ -360,7 +365,7 @@ export function probeCases(bson: any): ProbeCase[] {
 		['__proto__', JSON.parse('{"__proto__": 1}')]
 	];
 	const documents: [string, unknown][] = [
-		['DBRef', { owner: { $id: 'x', $ref: 'users' } }],
+		['DBRef', { owner: ordered(['$ref', 'users'], ['$id', 'x']) }],
 		['$-prefixed key', { a: { $b: 1 } }],
 		['dotted key', { 'a.b': 1 }],
 		['empty key', { '': 1 }],
@@ -377,13 +382,13 @@ export function probeCases(bson: any): ProbeCase[] {
 		['$or of 1 and Long 1', { $or: [{ n: 1 }, { n: Long.fromNumber(1) }] }],
 		['$in of 0 and -0', { n: { $in: [0, -0] } }],
 		['$in of NaN twice', { n: { $in: [Number.NaN, Number.NaN] } }],
-		['DBRef', { ref: { $id: 1, $ref: 'c' } }],
+		['DBRef', { ref: ordered(['$ref', 'c'], ['$id', 1]) }],
 		['$expr', { $expr: { $eq: ['$a', 1] }, a: 1 }],
 		['$expr in $and', { $and: [{ $expr: { $eq: ['$a', 1] } }], a: 1 }],
 		['$expr in $or', { $or: [{ $expr: { $eq: ['$a', 1] } }, { a: 2 }] }],
 		['$expr in $nor', { $nor: [{ $expr: { $eq: ['$a', 1] } }] }],
-		['$expr in $elemMatch', { $expr: true, b: { $elemMatch: { c: 1 } } }],
-		['objects in two orders', { o: { $in: [{ a: 1, b: 2 }, { a: 1, b: 2 }] } }]
+		['$expr in $elemMatch', ordered(['b', { $elemMatch: { c: 1 } }], ['$expr', true])],
+		['objects in two orders', { o: { $in: [{ a: 1, b: 2 }, ordered(['b', 2], ['a', 1])] } }]
 	];
 
 	return [

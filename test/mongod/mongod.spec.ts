@@ -11,8 +11,10 @@ import type { ClauseErrorCode } from '../../src/clauses/errors.js';
 import type { Recorded } from '../fixture-codec.js';
 
 import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../../src/clauses/index.js';
-import { isSameClause } from '../../src/testing/index.js';
-import { decodeFixture } from '../fixture-codec.js';
+import { bsonStandIn, isSameClause } from '../../src/testing/index.js';
+import { decodeFixture, encodeFixture } from '../fixture-codec.js';
+import { probeCases } from './cases.js';
+import { moreProbes } from './more-cases.js';
 
 type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
 
@@ -96,6 +98,60 @@ function seededRow(filter: unknown): Record<string, unknown> {
 
 	return row;
 }
+
+/** The driver's `bson` as cases.ts uses it, building stand-ins spelled as the recorder spells the real classes. */
+const standInBson = {
+	Binary: class {
+		constructor(buffer: Buffer) {
+			return bsonStandIn('Binary', buffer.toString('base64'));
+		}
+	},
+	Decimal128: { fromString: (text: string) => bsonStandIn('Decimal128', text) },
+	Double: class {
+		constructor(value: number) {
+			return bsonStandIn('Double', String(value));
+		}
+	},
+	Int32: class {
+		constructor(value: number) {
+			return bsonStandIn('Int32', String(value));
+		}
+	},
+	Long: { fromNumber: (value: number) => bsonStandIn('Long', String(value)) },
+	ObjectId: class {
+		constructor() {
+			return bsonStandIn('ObjectId', '');
+		}
+	}
+};
+
+/** A probe's input as the case spelled it: the driver appends an `_id` to a document it inserts, and so to the record. */
+function sent({ grammar, input }: Probe): unknown {
+	if (grammar !== 'document' || input === null || typeof input !== 'object' || Object.keys(input).at(-1) !== '_id') return input;
+
+	const { _id, ...rest } = input as Record<string, unknown>;
+
+	return (_id as { _bsontype?: string })._bsontype === 'ObjectId' ? rest : input;
+}
+
+/** `value` as the fixture spells it, key order included, with an ObjectId's random hex left out. */
+function spelled(value: unknown): string {
+	return encodeFixture(value).replace(/("bsontype": "ObjectId",\s*"\\u0000type": "bson",\s*"value": )"[0-9a-f]*"/g, '$1""');
+}
+
+describe(`mongod ${version}: the probes`, () => {
+	it('sends each probe as recorded, key order included', () => {
+		const probes = [...probeCases(standInBson), ...moreProbes(standInBson)];
+		const changed = probes.flatMap((probe, at) => {
+			const recorded = cases[at];
+
+			return recorded?.name === probe.name && spelled(sent(recorded)) === spelled(probe.raw) ? [] : [`${probe.grammar}: ${probe.name}`];
+		});
+
+		assert.equal(probes.length, cases.length);
+		assert.deepEqual(changed, []);
+	});
+});
 
 describe(`mongod ${version}: what the parsers accept and refuse`, () => {
 	it('reads each probe as mongod does, or by a named difference', () => {

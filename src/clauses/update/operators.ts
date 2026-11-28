@@ -82,18 +82,6 @@ export function assertNoConflicts(clauses: readonly UpdateClause[]): void {
 	}
 }
 
-/** Refuses a `$rename` from `path` to `to` as mongod does: a positional end, a target too long, the same path, or one along the other. */
-export function assertRenameTarget(path: FieldPath, to: FieldPath): void {
-	const key = path.raw;
-	const value = to.raw;
-
-	if (path.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The source field for $rename may not be dynamic: ${key}`);
-	if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The destination field for $rename may not be dynamic: ${value}`);
-	assertUpdatePathLength(to, key);
-	if (value === key) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
-	if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
-}
-
 /** `$push`'s `$sort`: 1 or -1 to sort elements whole, or a nonempty object of 1s and -1s by field. */
 export function assertPushSort(sort: unknown, invalid: (detail: string) => ClauseError): void {
 	if (isPlainObject(sort)) {
@@ -111,6 +99,18 @@ export function assertPushSort(sort: unknown, invalid: (detail: string) => Claus
 
 	if (numericValue(sort) === undefined) throw invalid('The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields');
 	if (!isSortDirection(sort)) throw invalid('The $sort element value must be either 1 or -1');
+}
+
+/** Refuses a `$rename` from `path` to `to` as mongod does: a positional end, a target too long, the same path, or one along the other. */
+export function assertRenameTarget(path: FieldPath, to: FieldPath): void {
+	const key = path.raw;
+	const value = to.raw;
+
+	if (path.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The source field for $rename may not be dynamic: ${key}`);
+	if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The destination field for $rename may not be dynamic: ${value}`);
+	assertUpdatePathLength(to, key);
+	if (value === key) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
+	if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
 }
 
 /** The integer mongod's `$bit` takes: a 32- or 64-bit integer, never a double. */

@@ -16,16 +16,16 @@ import { finished, kept } from '../shared/brand.js';
 import { isPathUnder } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 
-/** How a projection the algebra writes is read: its grammar, and the schema its operands were read by. */
-interface Reading {
-	readonly grammar: ProjectionTree['grammar'],
-	readonly resolve?: SegmentResolver | undefined
-}
-
 /** A leaf of a projection: its path from the root (a positional `a.$`'s, `a`), and its entry. */
 interface Leaf {
 	readonly entry: ProjectionEntry,
 	readonly path: string
+}
+
+/** How a projection the algebra writes is read: its grammar, and the schema its operands were read by. */
+interface Reading {
+	readonly grammar: ProjectionTree['grammar'],
+	readonly resolve?: SegmentResolver | undefined
 }
 
 function flag(path: string, value: number, reading: Reading): ProjectionEntry {

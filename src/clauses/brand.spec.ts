@@ -106,6 +106,7 @@ describe('the tree brand across two copies of the library', () => {
 		assert.equal(Object.getPrototypeOf((other.serialize(ours) as Record<string, unknown>)['a']), null);
 		assert.equal(Object.getPrototypeOf((serialize(theirs) as Record<string, unknown>)['a']), null);
 		assert.deepEqual(serialize(theirs), raw);
+		// eslint-disable-next-line perfectionist/sort-objects -- The order given is what is kept.
 		assert.deepEqual(Object.keys(other.serialize(parseFilter({ b: 1, a: 2 }))), ['b', 'a']);
 	});
 });

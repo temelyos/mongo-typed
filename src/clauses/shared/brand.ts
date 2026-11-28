@@ -36,6 +36,23 @@ export function isBranded(value: unknown): value is object {
 }
 
 /**
+ * `output` as a transform gives it: read as its inputs were (see {@link sharedOptions}), and carrying the brand where
+ * each of `inputs` does. An input is never written to, so only `output` is branded, and an update's array filters new
+ * to it; what it shares with an input stays as it is.
+ */
+export function kept<TTree extends object>(output: TTree, ...inputs: readonly object[]): TTree {
+	if (inputs.includes(output)) return output;
+	readWith(output, sharedOptions(inputs));
+	if (!inputs.every(isBranded)) return output;
+
+	const old = new Set<object>(inputs.flatMap(arrayFiltersOf));
+
+	for (const entry of arrayFiltersOf(output)) if (!('kind' in entry) && !old.has(entry)) brand(entry);
+
+	return brand(output);
+}
+
+/**
  * How a tree made of `inputs` is read: as each was where they agree. Where they don't, without a schema (no one of
  * theirs reads the others' paths), with every variable any binds (the statement they run in binds them all), and as
  * deep as the deepest sits.
@@ -60,21 +77,4 @@ function sharedOptions(inputs: readonly object[]): TreeOptions {
 		...(all.some(each => each.upsert) && { upsert: true }),
 		...(variables.length > 0 && { variables })
 	};
-}
-
-/**
- * `output` as a transform gives it: read as its inputs were (see {@link sharedOptions}), and carrying the brand where
- * each of `inputs` does. An input is never written to, so only `output` is branded, and an update's array filters new
- * to it; what it shares with an input stays as it is.
- */
-export function kept<TTree extends object>(output: TTree, ...inputs: readonly object[]): TTree {
-	if (inputs.includes(output)) return output;
-	readWith(output, sharedOptions(inputs));
-	if (!inputs.every(isBranded)) return output;
-
-	const old = new Set<object>(inputs.flatMap(arrayFiltersOf));
-
-	for (const entry of arrayFiltersOf(output)) if (!('kind' in entry) && !old.has(entry)) brand(entry);
-
-	return brand(output);
 }

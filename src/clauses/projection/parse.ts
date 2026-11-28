@@ -28,11 +28,6 @@ export interface ModeLeaf {
 	readonly role: 'computed' | 'excluded' | 'included' | 'neutral'
 }
 
-/** The path `path` collides at: a positional `a.$` keeps an element of `a`, so it collides with `a` and every path below it. */
-export function collisionPathOf(path: FieldPath): string {
-	return path.segments.at(-1)?.kind === 'positional' ? path.raw.slice(0, -2) : path.raw;
-}
-
 /** Refuses `path` where it collides with a path of `earlier`, as MongoDB words it. */
 export function assertNoCollision(prefix: string, earlier: PathTrie, path: string): void {
 	const other = earlier.overlap(path)?.raw;
@@ -67,6 +62,11 @@ export function assertStageFieldPath(stage: string, path: string): void {
 		if (segment.startsWith('$')) throw new ClauseError('PipelineField', path, `${prefix}FieldPath field names may not start with '$', given '${segment}'.`);
 		if (isUnsafeKey(segment)) throw new ClauseError('UnsafeKey', path, `Invalid ${stage} :: caused by :: a field may not be named '${segment}'`);
 	}
+}
+
+/** The path `path` collides at: a positional `a.$` keeps an element of `a`, so it collides with `a` and every path below it. */
+export function collisionPathOf(path: FieldPath): string {
+	return path.segments.at(-1)?.kind === 'positional' ? path.raw.slice(0, -2) : path.raw;
 }
 
 /**

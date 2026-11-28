@@ -143,6 +143,7 @@ export function laterProbes(bson: any): ProbeCase[] {
 		['an empty path', { '': 1 }],
 		['a path of 200 segments', { [segments(200)]: 1 }],
 		['a positional beside a path below its array', { 'a.$': 1, 'a.b': 1 }],
+		// eslint-disable-next-line perfectionist/sort-objects -- The path below the array first.
 		['a path below an array beside its positional', { 'a.b': 1, 'a.$': 1 }],
 		['a positional beside its array', { 'a': 1, 'a.$': 1 }],
 		['a positional beside another field', { 'a.$': 1, 'b': 1 }]

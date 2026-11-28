@@ -9,6 +9,11 @@
  */
 import type { SegmentResolver } from '../path.js';
 
+interface Store {
+	readonly options: WeakMap<object, TreeOptions>,
+	readonly sources: WeakMap<object, unknown>
+}
+
 /** How a tree was read: what a transform reads the clauses and paths it adds by. */
 export interface TreeOptions {
 	/** How many levels sit above the tree (`parseFilter`'s `outerDepth`). */
@@ -17,11 +22,6 @@ export interface TreeOptions {
 	/** The update upserts: the row it may insert is held to a document's depth. */
 	readonly upsert?: boolean,
 	readonly variables?: readonly string[]
-}
-
-interface Store {
-	readonly options: WeakMap<object, TreeOptions>,
-	readonly sources: WeakMap<object, unknown>
 }
 
 const STORE = Symbol.for('mongo-typed.2.sources');

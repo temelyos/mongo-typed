@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { FieldPath, FilterClause } from '../index.js';
 
-import { and, deferredParts, filterReads, flatten, opaqueNodes, or, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
+import { and, deferredParts, filterReads, flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, opaqueNodes, or, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
 
 const refusedWith = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
 
@@ -86,7 +86,7 @@ describe('replaceClauses', () => {
 
 		assert.deepEqual(serialize(replaceClauses(filter, pathMatcher(['a']), () => parseFilter({ b: nested(197) }).clauses[0]!)), { $and: [{ b: nested(197) }] });
 		assert.throws(() => replaceClauses(filter, pathMatcher(['a']), () => parseFilter({ b: nested(198) }).clauses[0]!), refusedWith('NestingDepth'));
-		assert.throws(() => replaceClauses(parseFilter({ a: 1, $text: { $search: 'x' } }), pathMatcher(['a']), () => parseFilter({ $text: { $search: 'y' } }).clauses[0]!), refusedWith('PathConflict'));
+		assert.throws(() => replaceClauses(parseFilter({ $text: { $search: 'x' }, a: 1 }), pathMatcher(['a']), () => parseFilter({ $text: { $search: 'y' } }).clauses[0]!), refusedWith('PathConflict'));
 		assert.throws(() => replaceClauses(parseFilter({ $nor: [{ a: 1 }, { b: 1 }] }), pathMatcher(['a']), () => parseFilter({ $text: { $search: 'y' } }).clauses[0]!), refusedWith('RefusedPlan'));
 	});
 });
@@ -111,7 +111,7 @@ describe('mapPaths', () => {
 		assert.deepEqual(serialize(update), { $rename: { 'doc.a': 'doc.b' }, $set: { 'doc.xs.$[e].v': 1 } });
 		assert.deepEqual(update.form === 'operators' && serializeArrayFilters(update.arrayFilters), [{ 'e.k': 1 }]);
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: { b: 1, c: 1 } }), rename('a.b', 'z'))), { 'a.c': 1, 'z': 1 });
-		assert.deepEqual(serialize(mapPaths(parseFilter({ 'a.b': 1, 'ab': 1, 'c': 1 }), [{ from: 'a', to: 'x' }, { from: 'c', to: 'y.c' }])), { 'x.b': 1, 'ab': 1, 'y.c': 1 });
+		assert.deepEqual(serialize(mapPaths(parseFilter({ 'a.b': 1, 'ab': 1, 'c': 1 }), [{ from: 'a', to: 'x' }, { from: 'c', to: 'y.c' }])), { 'ab': 1, 'x.b': 1, 'y.c': 1 });
 	});
 
 	it('returns the same tree for an empty list or nothing renamed, and refuses renames that overlap or name no field', () => {
@@ -235,9 +235,9 @@ describe('mapPaths', () => {
 		for (const raw of [{ a: 0 }, { _id: 0 }, {}]) assert.throws(() => mapPaths(parseProjection(raw), rename('', 'doc')), refusedWith('TransformRefused'), `an exclusion ${JSON.stringify(raw)} below a row prefix`);
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id.x', '_id.y'))), { a: 1 }, 'a move inside the _id it shows');
 		assert.throws(() => mapPaths(parseProjection({ a: 1 }), rename('_id.x', 'y')), refusedWith('TransformRefused'), 'data leaving the _id it shows');
-		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id', 'legacyId'))), { _id: 0, legacyId: 1, a: 1 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('_id', 'legacyId'))), { _id: 0, a: 1, legacyId: 1 });
 		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 1 }), rename('_id', 'b'))), { _id: 0, a: 1 });
-		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 0 }), rename('_id', 'b'))), { _id: 0, b: 0, a: 0 });
+		assert.deepEqual(serialize(mapPaths(parseProjection({ _id: 0, a: 0 }), rename('_id', 'b'))), { _id: 0, a: 0, b: 0 });
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1, x: '$b' }, { grammar: 'aggregation' }), rename('', 'doc'))), { '_id': 0, 'doc._id': 1, 'doc.a': 1, 'doc.x': '$doc.b' }, 'a $project stage alike');
 		assert.deepEqual(serialize(mapPaths(parseProjection({ a: 1 }), rename('b', 'c'))), { a: 1 }, '_id untouched');
 		assert.throws(() => mapPaths(parseProjection({ a: 1 }), rename('a', '_id')), refusedWith('TransformRefused'), 'data moved into the row\'s own _id');
@@ -269,7 +269,7 @@ describe('mapPaths and the reads it can\'t rewrite', () => {
 		const sized = expr({ $and: [{ $gt: [{ $size: '$items' }, 0] }, { $isArray: '$items' }, { $eq: [{ $type: '$items' }, 'array'] }] }, { 'items.a': 1 });
 
 		assert.deepEqual(passes(sized, rename('items.a', 'items.b'))['items.b' as never], 1, 'a field below a list asked its size');
-		assert.deepEqual(passes(sized, rename('items', 'xs')), { $expr: { $and: [{ $gt: [{ $size: '$xs' }, 0] }, { $isArray: '$xs' }, { $eq: [{ $type: '$xs' }, 'array'] }] }, 'xs.a': 1 } as never, 'the list renamed');
+		assert.deepEqual(passes(sized, rename('items', 'xs')), { '$expr': { $and: [{ $gt: [{ $size: '$xs' }, 0] }, { $isArray: '$xs' }, { $eq: [{ $type: '$xs' }, 'array'] }] }, 'xs.a': 1 } as never, 'the list renamed');
 	});
 
 	it('refuses a rename below the base of a read relative to it, and passes one moving the base', () => {
@@ -447,7 +447,15 @@ describe('the transforms read what they add as the tree was read', () => {
 
 		const schema = (_prefix: readonly string[], text: string) => ({ isDeclared: true, kind: /^\d+$/.test(text) ? 'key' as const : 'field' as const });
 		const read = and(parseFilter({ a: 1 }, { resolve: schema }), parseFilter({ b: 1 }));
-		const kinds = (replaceClauses(read, pathMatcher(['a']), () => parseFilter({ 'labels.07': 1 }).clauses[0]!).clauses[0] as { arms: { clauses: { path: FieldPath }[] }[] }).arms[0]!.clauses[0]!.path.segments.map(({ kind }) => kind);
+		const replaced = replaceClauses(read, pathMatcher(['a']), () => parseFilter({ 'labels.07': 1 }).clauses[0]!).clauses[0];
+
+		assert.ok(replaced?.kind === 'logical');
+
+		const inner = replaced.arms[0]!.clauses[0];
+
+		assert.ok(inner?.kind === 'field');
+
+		const kinds = inner.path.segments.map(({ kind }) => kind);
 
 		assert.deepEqual(kinds, ['field', 'digits'], 'no one schema reads both');
 	});
@@ -488,6 +496,7 @@ describe('the projection algebra', () => {
 
 	it('reads a positional a.$ as covering what lies below a', () => {
 		assert.throws(() => parseProjection({ 'a.$': 1, 'a.b': 1 }), refusedWith('PathConflict'));
+		// eslint-disable-next-line perfectionist/sort-objects -- The path below the array first.
 		assert.throws(() => parseProjection({ 'a.b': 1, 'a.$': 1 }), refusedWith('PathConflict'));
 		assert.deepEqual(serialize(narrowProjection(p({ a: 1 }), p({ 'a.$': 1 }))), { 'a.$': 1 });
 		assert.deepEqual(serialize(narrowProjection(p({ 'a.$': 1, 'b': 1 }), p({ a: 1 }))), { 'a.$': 1 });

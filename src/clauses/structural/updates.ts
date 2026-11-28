@@ -37,6 +37,12 @@ function isClaimed(test: EntryTest, entry: UpdateEntry, clause: UpdateClause): b
 	return test.matches(entry.path) || (entry.op === '$rename' && test.matches(entry.to));
 }
 
+function isSameEntry(a: UpdateEntry, b: UpdateEntry): boolean {
+	const write = (entry: UpdateEntry) => serializeUpdate({ arrayFilters: [], clauses: [{ entries: [entry], op: entry.op }], form: 'operators', kind: 'update' });
+
+	return a.op === b.op && isSameWrite(write(a), write(b));
+}
+
 /**
  * `update` with the entry `from.op` has at `from.path` moved to operator `to`, its value as given (`$set` to
  * `$setOnInsert`, say). Refused (`TransformRefused`) where `from` names no entry, or either operator is `$rename`,
@@ -105,6 +111,31 @@ export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: New
 }
 
 /**
+ * `update` with `clauses`, its array filters kept where a path still names their identifier and dropped where none
+ * does (mongod refuses an unused one). An update left with no entry is `undefined`.
+ */
+function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[]): OperatorUpdateTree | undefined {
+	if (clauses.length === 0) return undefined;
+
+	const used = new Set<string>();
+
+	for (const { entries } of clauses) {
+		for (const entry of entries) {
+			for (const path of entry.op === '$rename' ? [entry.path, entry.to] : [entry.path]) {
+				for (const segment of path.segments) if (segment.kind === 'filtered') used.add(segment.identifier);
+			}
+		}
+	}
+
+	const arrayFilters = update.arrayFilters.filter(entry => 'kind' in entry || used.has(entry.identifier));
+	const next: OperatorUpdateTree = { ...update, arrayFilters: arrayFilters.length === update.arrayFilters.length ? update.arrayFilters : arrayFilters, clauses };
+
+	assertArrayFilterUse(next);
+
+	return next;
+}
+
+/**
  * `tree` with `clauses`, `entry` parsed alone and set among them; `tree` itself where it changes nothing. Its value is
  * copied as a parse copies one, unless it is the tree's own (`isOwn`).
  */
@@ -144,37 +175,6 @@ function withEntry(tree: OperatorUpdateTree, clauses: readonly UpdateClause[], e
 	if (options.upsert) assertUpsertDepth({ ...result, clauses: [{ entries: [added!], op: entry.op }] });
 
 	return result;
-}
-
-function isSameEntry(a: UpdateEntry, b: UpdateEntry): boolean {
-	const write = (entry: UpdateEntry) => serializeUpdate({ arrayFilters: [], clauses: [{ entries: [entry], op: entry.op }], form: 'operators', kind: 'update' });
-
-	return a.op === b.op && isSameWrite(write(a), write(b));
-}
-
-/**
- * `update` with `clauses`, its array filters kept where a path still names their identifier and dropped where none
- * does (mongod refuses an unused one). An update left with no entry is `undefined`.
- */
-function withClauses(update: OperatorUpdateTree, clauses: readonly UpdateClause[]): OperatorUpdateTree | undefined {
-	if (clauses.length === 0) return undefined;
-
-	const used = new Set<string>();
-
-	for (const { entries } of clauses) {
-		for (const entry of entries) {
-			for (const path of entry.op === '$rename' ? [entry.path, entry.to] : [entry.path]) {
-				for (const segment of path.segments) if (segment.kind === 'filtered') used.add(segment.identifier);
-			}
-		}
-	}
-
-	const arrayFilters = update.arrayFilters.filter(entry => 'kind' in entry || used.has(entry.identifier));
-	const next: OperatorUpdateTree = { ...update, arrayFilters: arrayFilters.length === update.arrayFilters.length ? update.arrayFilters : arrayFilters, clauses };
-
-	assertArrayFilterUse(next);
-
-	return next;
 }
 
 /**

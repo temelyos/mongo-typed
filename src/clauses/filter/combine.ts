@@ -7,16 +7,6 @@ import { assertQueryPlan } from './plan.js';
 import { serializeFilter } from './serialize.js';
 
 /**
- * Refuses `filters` where, each an arm of a logical operator two levels down, one would nest past a filter's depth:
- * each counted as deep as the fold sits, the deepest of theirs, so no arm passes here and fails on a parse of the fold.
- */
-function assertArmDepth(filters: readonly FilterTree[]): void {
-	const outer = Math.max(0, ...filters.map(filter => optionsOf(filter).outerDepth ?? 0));
-
-	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', outer + 2);
-}
-
-/**
  * `filters` folded into one that matches what each matches: an empty one drops out, a lone one comes back as it is,
  * otherwise `{ $and: [...] }` with each whole, so no key of one can clobber another's. Refuses a fold mongod would
  * refuse: two `$near`s, two `$text`s, or `$text` beside `$near`, and one nesting past a filter's depth, each filter
@@ -35,6 +25,16 @@ export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]):
 	assertQueryPlan(folded);
 
 	return folded;
+}
+
+/**
+ * Refuses `filters` where, each an arm of a logical operator two levels down, one would nest past a filter's depth:
+ * each counted as deep as the fold sits, the deepest of theirs, so no arm passes here and fails on a parse of the fold.
+ */
+function assertArmDepth(filters: readonly FilterTree[]): void {
+	const outer = Math.max(0, ...filters.map(filter => optionsOf(filter).outerDepth ?? 0));
+
+	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', outer + 2);
 }
 
 /**

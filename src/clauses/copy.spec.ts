@@ -87,10 +87,10 @@ describe('a parse copies its input', () => {
 	});
 
 	it('so array filters changed after the parse change nothing the update writes', () => {
-		const arrayFilters = [{ 'e.k': 1 }];
+		const arrayFilters: Record<string, unknown>[] = [{ 'e.k': 1 }];
 		const update = parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters });
 
-		arrayFilters[0]!['e.k'] = { $where: 'true' } as never;
+		arrayFilters[0]!['e.k'] = { $where: 'true' };
 		arrayFilters.push({ 'f.k': 1 });
 
 		assert.deepEqual(update.form === 'operators' && serializeArrayFilters(update.arrayFilters), [{ 'e.k': 1 }]);
@@ -161,6 +161,7 @@ describe('a parse copies its input', () => {
 
 		bare['k'] = 1;
 
+		// eslint-disable-next-line perfectionist/sort-objects -- A DBRef gives $ref first.
 		const raw = { bare, bytes, decimal, id, lines: [line, line], pattern, ref: { $ref: 'c', $id: 1 }, view, when };
 		const document = parseDocument(raw);
 		const written = serialize(document) as typeof raw;

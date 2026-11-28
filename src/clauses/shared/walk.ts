@@ -36,6 +36,19 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 }
 
 /**
+ * Refuses `value` stored at `path` of a row where the row would nest past a document's depth, as mongod refuses the
+ * row an upsert inserts: the row and the objects of the path's segments, then the value's own levels.
+ */
+export function assertRowDepth(path: FieldPath, value: unknown): void {
+	assertRowLevels(path, valueDepth(value));
+}
+
+/** {@link assertRowDepth} for a value of `levels` levels, measured by its caller. */
+export function assertRowLevels(path: FieldPath, levels: number): void {
+	if (path.segments.length + levels > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
+}
+
+/**
  * `raw` copied, refused as {@link assertDepth} refuses it, in the same walk: what a parse reads, so a tree's values
  * are its own and the caller may change its object after. Each property is read once, so the value checked is the
  * value kept. Objects keep their prototype (a null one too), a node shared stays shared, and a `Date` and a `RegExp` are
@@ -48,6 +61,18 @@ export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 	walkDepth(raw, at, grammar, outerDepth, copies);
 
 	return copyOf(raw, copies);
+}
+
+/** A leaf copied where it is a plain value a caller edits in place (a `Date`, a `RegExp`); bytes and BSON values kept by identity. */
+function copyLeaf(value: unknown): unknown {
+	if (value instanceof Date) return new Date(value.getTime());
+	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+
+	return value;
+}
+
+function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
+	return isContainer(value) ? copies.get(value) : copyLeaf(value);
 }
 
 /**
@@ -91,28 +116,73 @@ export function copyOut<TValue>(value: TValue): TValue {
 	return copy(value) as TValue;
 }
 
-/** A leaf copied where it is a plain value a caller edits in place (a `Date`, a `RegExp`); bytes and BSON values kept by identity. */
-function copyLeaf(value: unknown): unknown {
-	if (value instanceof Date) return new Date(value.getTime());
-	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
-
-	return value;
-}
-
-function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
-	return isContainer(value) ? copies.get(value) : copyLeaf(value);
-}
-
 /** An empty object of `value`'s prototype. */
 function emptyLike(value: object): Plain {
-	const prototype = Object.getPrototypeOf(value) as object | null;
+	const prototype = Object.getPrototypeOf(value) as null | object;
 
 	return (prototype === Object.prototype ? {} : Object.create(prototype)) as Plain;
+}
+
+function isContainer(value: unknown): value is Map<unknown, unknown> | object {
+	return Array.isArray(value) || value instanceof Map || isPlainObject(value);
+}
+
+function isEmpty(value: object): boolean {
+	return value instanceof Map ? value.size === 0 : Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0;
+}
+
+/** `list` with each item mapped; the same list when none changes. */
+export function mapList<T>(list: readonly T[], map: (item: T, index: number) => T): readonly T[] {
+	let result: T[] | undefined;
+
+	for (const [index, item] of list.entries()) {
+		const mapped = map(item, index);
+
+		if (!Object.is(mapped, item)) (result ??= list.slice())[index] = mapped;
+	}
+
+	return result ?? list;
 }
 
 function setField(target: Plain, key: string, value: unknown): void {
 	if (key === '__proto__') defineField(target, key, value);
 	else target[key] = value;
+}
+
+/** The refusal of a list at `at` with a hole at `index`. */
+export function sparseList(at: string, index: number): ClauseError {
+	return new ClauseError('SparseArray', at, `The list at '${at}' has a hole at ${index}: BSON holds no sparse list`);
+}
+
+/**
+ * `take`'s value for `site`, refused where it would read as something else: operators, or a key no field may have. In
+ * an expression (`inExpression`), where it goes back in `$literal`, only a key no field may have.
+ */
+export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], inExpression = false): unknown {
+	const value = take(site);
+
+	if (!Object.is(value, site.value)) assertLiteral(value, site.path.raw, inExpression ? true : undefined);
+
+	return value;
+}
+
+/**
+ * How many objects and lists deep `value` nests, as a stored document's limit counts them: 0 for a value that is
+ * neither, and for an empty object or list, which holds no value a level down. A node met again is measured once.
+ */
+export function valueDepth(value: unknown, known = new Map<object, number>()): number {
+	if ((!Array.isArray(value) && !isPlainObject(value)) || isEmpty(value)) return 0;
+
+	const measured = known.get(value);
+
+	if (measured !== undefined) return measured;
+
+	let depth = 0;
+
+	for (const item of Array.isArray(value) ? value : Object.values(value)) depth = Math.max(depth, valueDepth(item, known));
+	known.set(value, depth + 1);
+
+	return depth + 1;
 }
 
 function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): void {
@@ -185,74 +255,4 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 
 	// An expression computes a field: it starts a level down, or as many as sit above it.
 	visit(raw, 1 + outerDepth);
-}
-
-/**
- * Refuses `value` stored at `path` of a row where the row would nest past a document's depth, as mongod refuses the
- * row an upsert inserts: the row and the objects of the path's segments, then the value's own levels.
- */
-export function assertRowDepth(path: FieldPath, value: unknown): void {
-	assertRowLevels(path, valueDepth(value));
-}
-
-/** {@link assertRowDepth} for a value of `levels` levels, measured by its caller. */
-export function assertRowLevels(path: FieldPath, levels: number): void {
-	if (path.segments.length + levels > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
-}
-
-function isContainer(value: unknown): value is Map<unknown, unknown> | object {
-	return Array.isArray(value) || value instanceof Map || isPlainObject(value);
-}
-
-function isEmpty(value: object): boolean {
-	return value instanceof Map ? value.size === 0 : Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0;
-}
-
-/** `list` with each item mapped; the same list when none changes. */
-export function mapList<T>(list: readonly T[], map: (item: T, index: number) => T): readonly T[] {
-	let result: T[] | undefined;
-
-	for (const [index, item] of list.entries()) {
-		const mapped = map(item, index);
-
-		if (!Object.is(mapped, item)) (result ??= list.slice())[index] = mapped;
-	}
-
-	return result ?? list;
-}
-
-/** The refusal of a list at `at` with a hole at `index`. */
-export function sparseList(at: string, index: number): ClauseError {
-	return new ClauseError('SparseArray', at, `The list at '${at}' has a hole at ${index}: BSON holds no sparse list`);
-}
-
-/**
- * `take`'s value for `site`, refused where it would read as something else: operators, or a key no field may have. In
- * an expression (`inExpression`), where it goes back in `$literal`, only a key no field may have.
- */
-export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], inExpression = false): unknown {
-	const value = take(site);
-
-	if (!Object.is(value, site.value)) assertLiteral(value, site.path.raw, inExpression ? true : undefined);
-
-	return value;
-}
-
-/**
- * How many objects and lists deep `value` nests, as a stored document's limit counts them: 0 for a value that is
- * neither, and for an empty object or list, which holds no value a level down. A node met again is measured once.
- */
-export function valueDepth(value: unknown, known = new Map<object, number>()): number {
-	if ((!Array.isArray(value) && !isPlainObject(value)) || isEmpty(value)) return 0;
-
-	const measured = known.get(value);
-
-	if (measured !== undefined) return measured;
-
-	let depth = 0;
-
-	for (const item of Array.isArray(value) ? value : Object.values(value)) depth = Math.max(depth, valueDepth(item, known));
-	known.set(value, depth + 1);
-
-	return depth + 1;
 }

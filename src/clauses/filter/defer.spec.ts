@@ -3,8 +3,8 @@ import { describe, it } from 'node:test';
 
 import type { FilterClause } from '../index.js';
 
+import { and, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, or, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
 import { serializeFilter } from './serialize.js';
-import { and, or, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
 
 const defer = { match: pathMatcher(['customer'], { relation: 'within' }) };
 // The internal writer: what serialize would write, deferred clauses as given, which it refuses to send.

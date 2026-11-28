@@ -64,6 +64,11 @@ interface Walk {
 	visit(clause: FilterClause, site: ClauseSite, depth: number): readonly FilterClause[] | undefined
 }
 
+/** Refuses `clause` where, sitting in a filter object `depth` levels down, it would nest past a filter's depth. */
+function assertDepthAt(clause: FilterClause, depth: number): void {
+	assertDepth(rawOf(clause), clauseKey(clause), 'filter', depth - 1);
+}
+
 /** Refuses `filter` where two of its clauses would write one key, which an object can't hold. */
 export function assertDistinct(filter: FilterTree): void {
 	const keys = new Set<string>();
@@ -76,11 +81,6 @@ export function assertDistinct(filter: FilterTree): void {
 	}
 }
 
-/** Refuses `clause` where, sitting in a filter object `depth` levels down, it would nest past a filter's depth. */
-function assertDepthAt(clause: FilterClause, depth: number): void {
-	assertDepth(rawOf(clause), clauseKey(clause), 'filter', depth - 1);
-}
-
 /** Whether `predicate` claims a clause anywhere in `clause`'s arms. */
 function claimsWithin(clause: Extract<FilterClause, { kind: 'logical' }>, predicate: (clause: FilterClause, site: ClauseSite) => boolean, context: Context): boolean {
 	const step = clause.op === '$and' ? 'and' : clause.op === '$or' ? 'or' : 'nor';
@@ -90,6 +90,21 @@ function claimsWithin(clause: Extract<FilterClause, { kind: 'logical' }>, predic
 
 		return predicate(inner, site) || (inner.kind === 'logical' && claimsWithin(inner, predicate, within(context, step)));
 	}));
+}
+
+function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: boolean }): boolean {
+	if (condition.kind === 'equals') return false;
+
+	const matchHolds = (match: ElementMatchNode): boolean => (match.kind === 'filter' ? match.filter.clauses.map(each => holdsDeferred(each, check)).some(Boolean) : conditionHoldsDeferred(match.condition, check));
+
+	return condition.ops.map((node) => {
+		switch (node.op) {
+			case '$all': return node.items.map(item => item.kind === 'elemMatch' && matchHolds(item.match)).some(Boolean);
+			case '$elemMatch': return matchHolds(node.match);
+			case '$not': return conditionHoldsDeferred(node.condition, check);
+			default: return false;
+		}
+	}).some(Boolean);
 }
 
 /**
@@ -197,6 +212,26 @@ function hasPath(clause: FilterClause): clause is Extract<FilterClause, { kind: 
 	return clause.kind === 'field' || clause.kind === 'deferred';
 }
 
+/**
+ * Whether `clause` holds a deferred clause, anywhere: is one, or has one in a logical arm or an element filter. With
+ * `isReached` false, where one sits where deferral doesn't reach (inside `$or`, `$nor`, `$not` or `$elemMatch`), it is
+ * refused: only the top and `$and` arms keep a clause every row must satisfy.
+ */
+export function holdsDeferred(clause: FilterClause, check?: { isReached: boolean }): boolean {
+	switch (clause.kind) {
+		case 'deferred':
+			if (check && !check.isReached) throw new ClauseError('TransformRefused', clause.path.raw, `A deferred clause can't sit at '${clause.path.raw}' inside $or, $nor, $not or $elemMatch: deferral reaches the top and $and arms alone`);
+			return true;
+		case 'field': return conditionHoldsDeferred(clause.condition, check && { isReached: false });
+		case 'logical': {
+			const inner = check && { isReached: check.isReached && clause.op === '$and' };
+
+			return clause.arms.map(arm => arm.clauses.map(each => holdsDeferred(each, inner)).some(Boolean)).some(Boolean);
+		}
+		default: return false;
+	}
+}
+
 function mapCondition(condition: ConditionNode, path: FieldPath, walk: Walk, context: Context, depth: number): ConditionNode {
 	if (condition.kind === 'equals') return condition;
 
@@ -238,41 +273,6 @@ function mapElementMatch(match: ElementMatchNode, path: FieldPath, walk: Walk, c
 }
 
 /**
- * Whether `clause` holds a deferred clause, anywhere: is one, or has one in a logical arm or an element filter. With
- * `isReached` false, where one sits where deferral doesn't reach (inside `$or`, `$nor`, `$not` or `$elemMatch`), it is
- * refused: only the top and `$and` arms keep a clause every row must satisfy.
- */
-export function holdsDeferred(clause: FilterClause, check?: { isReached: boolean }): boolean {
-	switch (clause.kind) {
-		case 'deferred':
-			if (check && !check.isReached) throw new ClauseError('TransformRefused', clause.path.raw, `A deferred clause can't sit at '${clause.path.raw}' inside $or, $nor, $not or $elemMatch: deferral reaches the top and $and arms alone`);
-			return true;
-		case 'field': return conditionHoldsDeferred(clause.condition, check && { isReached: false });
-		case 'logical': {
-			const inner = check && { isReached: check.isReached && clause.op === '$and' };
-
-			return clause.arms.map(arm => arm.clauses.map(each => holdsDeferred(each, inner)).some(Boolean)).some(Boolean);
-		}
-		default: return false;
-	}
-}
-
-function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: boolean }): boolean {
-	if (condition.kind === 'equals') return false;
-
-	const matchHolds = (match: ElementMatchNode): boolean => (match.kind === 'filter' ? match.filter.clauses.map(each => holdsDeferred(each, check)).some(Boolean) : conditionHoldsDeferred(match.condition, check));
-
-	return condition.ops.map((node) => {
-		switch (node.op) {
-			case '$all': return node.items.map(item => item.kind === 'elemMatch' && matchHolds(item.match)).some(Boolean);
-			case '$elemMatch': return matchHolds(node.match);
-			case '$not': return conditionHoldsDeferred(node.condition, check);
-			default: return false;
-		}
-	}).some(Boolean);
-}
-
-/**
  * `clause` parsed where it lands: in a filter object `depth` levels down, below `site.base`, read by `options`' schema
  * and variables, from a copy, as a parse reads one. A deferred clause it holds, where it is or in an `$and` arm, stays
  * deferred: its key read in its place, its value checked as plain data, as a parse defers one; anywhere else, refused.
@@ -289,39 +289,6 @@ function parsedAt(clause: FilterClause, site: ClauseSite, depth: number, options
 	const [parsed] = parseFilterTree(copyChecked(raw, clauseKey(clause), 'filter', depth - 1), { at: site.base?.raw ?? '', grammar: 'filter', prefix, resolve: options.resolve, variables: variablesInScope(options.variables) }).clauses;
 
 	return isDeferring ? restoreDeferred(parsed!, clause) : parsed!;
-}
-
-/** `parsed`, the clause read with each deferred clause of `given` as its key alone, with those deferred clauses back in place. */
-function restoreDeferred(parsed: FilterClause, given: FilterClause): FilterClause {
-	if (given.kind === 'deferred') {
-		const path = parsePath(given.path.raw, 'filter');
-
-		if (!path.raw.startsWith(`${given.prefix.raw}.`)) throw new ClauseError('InvalidClause', path.raw, `The deferred clause at '${path.raw}' doesn't lie below its prefix '${given.prefix.raw}'`);
-		assertFilterPathLength(path, 0, path.raw);
-		assertLiteral(given.value, path.raw, true);
-
-		return { kind: 'deferred', path, prefix: given.prefix, value: copyChecked(given.value, path.raw, 'filter') };
-	}
-	if (given.kind !== 'logical' || parsed.kind !== 'logical' || !holdsDeferred(given)) return parsed;
-
-	const arms = parsed.arms.map((arm, index) => {
-		const clauses = given.arms[index]!.clauses;
-
-		// Two clauses of one key in an arm write one: no parse reads both.
-		if (clauses.length !== arm.clauses.length) throw new ClauseError('PathConflict', given.op, 'An arm of the clause names one key twice');
-
-		return { ...arm, clauses: arm.clauses.map((inner, at) => restoreDeferred(inner, clauses[at]!)) };
-	});
-
-	return { arms, kind: 'logical', op: parsed.op };
-}
-
-/** `clause` with each deferred clause it holds as a field clause on its key alone: what a parse checks of one. */
-function withKeysOnly(clause: FilterClause): FilterClause {
-	if (clause.kind === 'deferred') return { condition: { kind: 'equals', value: null }, kind: 'field', path: clause.path };
-	if (clause.kind !== 'logical') return clause;
-
-	return { arms: clause.arms.map(arm => ({ ...arm, clauses: arm.clauses.map(withKeysOnly) })), kind: 'logical', op: clause.op };
 }
 
 /** `clause` as the one-key filter it writes. */
@@ -365,6 +332,31 @@ export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, matc
 	if (next !== filter) assertQueryPlan(next);
 
 	return finish(next, filter);
+}
+
+/** `parsed`, the clause read with each deferred clause of `given` as its key alone, with those deferred clauses back in place. */
+function restoreDeferred(parsed: FilterClause, given: FilterClause): FilterClause {
+	if (given.kind === 'deferred') {
+		const path = parsePath(given.path.raw, 'filter');
+
+		if (!path.raw.startsWith(`${given.prefix.raw}.`)) throw new ClauseError('InvalidClause', path.raw, `The deferred clause at '${path.raw}' doesn't lie below its prefix '${given.prefix.raw}'`);
+		assertFilterPathLength(path, 0, path.raw);
+		assertLiteral(given.value, path.raw, true);
+
+		return { kind: 'deferred', path, prefix: given.prefix, value: copyChecked(given.value, path.raw, 'filter') };
+	}
+	if (given.kind !== 'logical' || parsed.kind !== 'logical' || !holdsDeferred(given)) return parsed;
+
+	const arms = parsed.arms.map((arm, index) => {
+		const clauses = given.arms[index]!.clauses;
+
+		// Two clauses of one key in an arm write one: no parse reads both.
+		if (clauses.length !== arm.clauses.length) throw new ClauseError('PathConflict', given.op, 'An arm of the clause names one key twice');
+
+		return { ...arm, clauses: arm.clauses.map((inner, at) => restoreDeferred(inner, clauses[at]!)) };
+	});
+
+	return { arms, kind: 'logical', op: parsed.op };
 }
 
 function rootDepth(options: TreeOptions): number {
@@ -486,6 +478,14 @@ function walkInner(clause: FilterClause, walk: Walk, context: Context, base: Fie
 	}
 
 	return left.length === 0 ? undefined : { arms: left, kind: 'logical', op: clause.op };
+}
+
+/** `clause` with each deferred clause it holds as a field clause on its key alone: what a parse checks of one. */
+function withKeysOnly(clause: FilterClause): FilterClause {
+	if (clause.kind === 'deferred') return { condition: { kind: 'equals', value: null }, kind: 'field', path: clause.path };
+	if (clause.kind !== 'logical') return clause;
+
+	return { arms: clause.arms.map(arm => ({ ...arm, clauses: arm.clauses.map(withKeysOnly) })), kind: 'logical', op: clause.op };
 }
 
 function withMatch<TItem extends { readonly match: ElementMatchNode }>(item: TItem, match: ElementMatchNode): TItem {

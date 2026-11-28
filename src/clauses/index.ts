@@ -329,6 +329,14 @@ export function serialize(tree: ClauseTree): unknown {
 	return copyOut(written(tree));
 }
 
+/**
+ * An update's `arrayFilters` written back as a list, each entry as given where untouched: a filter by `serialize`, a
+ * skipped `null` or `undefined` as it was, in its place.
+ */
+export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
+	return entries.map(entry => ('kind' in entry ? entry.value : serialize(entry)));
+}
+
 function written(tree: ClauseTree): unknown {
 	if ('identifier' in tree) return sourceOf(tree) ?? serializeFilter(tree.filter);
 
@@ -341,14 +349,6 @@ function written(tree: ClauseTree): unknown {
 		case 'update': return serializeUpdate(tree);
 		default: return serializeExpression(tree as ExpressionNode);
 	}
-}
-
-/**
- * An update's `arrayFilters` written back as a list, each entry as given where untouched: a filter by `serialize`, a
- * skipped `null` or `undefined` as it was, in its place.
- */
-export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
-	return entries.map(entry => ('kind' in entry ? entry.value : serialize(entry)));
 }
 
 const treeKinds = new Set<unknown>(['filter', 'item', 'projection', 'update']);
@@ -393,7 +393,7 @@ function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOpti
  */
 export function withoutOperator<TFilter extends FilterTree>(tree: TFilter, op: readonly string[] | string): TFilter;
 export function withoutOperator<TUpdate extends UpdateTree>(tree: TUpdate, op: readonly string[] | string): TUpdate | undefined;
-export function withoutOperator(tree: FilterTree | UpdateTree, op: readonly string[] | string): FilterTree | UpdateTree | undefined {
+export function withoutOperator(tree: FilterTree | UpdateTree, op: readonly string[] | string): FilterTree | undefined | UpdateTree {
 	const ops: ReadonlySet<string> = new Set(typeof op === 'string' ? [op] : op);
 
 	return tree.kind === 'filter' ? withoutFilterOperator(tree, ops) : withoutUpdateOperator(tree, ops);

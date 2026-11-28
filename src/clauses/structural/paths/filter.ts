@@ -10,11 +10,6 @@ import { mapExpressionPaths } from '../expressions.js';
 import { assertDistinct } from '../filters.js';
 import { gatherReads, referenceTranslate, refused, relativeKeys, rootTranslate, texts, touch } from './shared.js';
 
-/** Whether `value` holds an object, whose keys name fields a rename can't rewrite. */
-function holdsObject(value: unknown): boolean {
-	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsObject));
-}
-
 /** The values `condition` compares its field (or, below `$elemMatch`, its elements) with, whole: operands, list items. */
 export function comparedValues(condition: ConditionNode): unknown[] {
 	if (condition.kind === 'equals') return [condition.value];
@@ -27,6 +22,11 @@ export function comparedValues(condition: ConditionNode): unknown[] {
 			default: return 'values' in node ? [...node.values] : 'value' in node ? [node.value] : [];
 		}
 	});
+}
+
+/** Whether `value` holds an object, whose keys name fields a rename can't rewrite. */
+function holdsObject(value: unknown): boolean {
+	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsObject));
 }
 
 function mapCondition(condition: ConditionNode, space: Space, from: FieldPath | undefined, to: FieldPath | undefined, mapping: Mapping): ConditionNode {

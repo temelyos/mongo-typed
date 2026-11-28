@@ -283,4 +283,3 @@ function parseOperators(value: Record<string, unknown>, at: string, scope: Filte
 
 	return parsedFrom({ kind: 'operators', ops: entries.map(([op, operand]) => parseOperator(op, operand, joinPath(at, op), scope, path)) }, value);
 }
-

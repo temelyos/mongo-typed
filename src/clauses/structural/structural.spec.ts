@@ -58,6 +58,14 @@ function assertKeptExact(output: FilterTree, input: FilterTree, raw: Record<stri
 	}
 }
 
+function isPicked(text: string, seed: number): boolean {
+	let hash = seed;
+
+	for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+
+	return (hash & 1) === 1;
+}
+
 /** A stable choice of half the strings it is given. */
 /** Renames to try on `raw`, a filter or update: one top-level field picked by `seed`, and the whole row prefixed. */
 function renamesOf(raw: unknown, seed: number): { from: string, to: string }[][] {
@@ -66,14 +74,6 @@ function renamesOf(raw: unknown, seed: number): { from: string, to: string }[][]
 	const picked = fields.find(field => isPicked(field, seed));
 
 	return [...(picked ? [[{ from: picked, to: `moved.${picked}` }]] : []), [{ from: '', to: 'moved' }]];
-}
-
-function isPicked(text: string, seed: number): boolean {
-	let hash = seed;
-
-	for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-
-	return (hash & 1) === 1;
 }
 
 const filters = arbFilter().filter(raw => accepted(() => parseFilter(raw)) !== undefined);

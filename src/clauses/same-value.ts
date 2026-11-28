@@ -47,6 +47,15 @@ function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEqu
 	return isSameLeaf(a, b, strictness);
 }
 
+/**
+ * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
+ * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
+ * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
+ */
+export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
+	return isSame(a, b, 'bson', equals);
+}
+
 /** Two values that are neither lists nor plain objects: dates by time, regexes by source and flags, bytes by content, a class's values by its `equals`. */
 function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 	if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
@@ -68,15 +77,6 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 	const toJson = (value: object) => (value as { toJSON?: () => unknown }).toJSON;
 
 	return typeof toJson(a) === 'function' && typeof toJson(b) === 'function' && isSame(toJson(a)!.call(a), toJson(b)!.call(b), 'value');
-}
-
-/**
- * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
- * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
- * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
- */
-export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
-	return isSame(a, b, 'bson', equals);
 }
 
 /** Whether `a` and `b` are one value, compared deeply; an object's keys in any order. */

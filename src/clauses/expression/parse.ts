@@ -35,11 +35,6 @@ const ISO_PARTS = ['isoDayOfWeek', 'isoWeek', 'isoWeekYear'];
 /** The most segments mongod takes in an expression's field path. */
 const MAX_FIELD_PATH = 199;
 
-/** Refuses `path`, a field reference's, where it is longer than mongod takes. */
-export function assertReferenceLength(path: FieldPath, at: string): void {
-	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
-}
-
 function arityText(op: string, [min, max]: readonly [number, null | number], count: number): string {
 	if (min === max) return `Expression ${op} takes exactly ${min} arguments. ${count} were passed in.`;
 	if (max === null) return `Expression ${op} takes at least ${min} arguments, but ${count} were passed in.`;
@@ -69,6 +64,11 @@ function assertDocumentKey(key: string, at: string): void {
 	if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', joinPath(at, key), `An expression's document may not name '${key}'`);
 	if (key.startsWith('$')) throw new ClauseError('OperatorSegment', joinPath(at, key), `FieldPath field names may not start with '$', given '${key}'.`);
 	if (key.includes('.')) throw new ClauseError('InvalidClause', joinPath(at, key), `FieldPath field names may not contain '.', given '${key}'.`);
+}
+
+/** Refuses `path`, a field reference's, where it is longer than mongod takes. */
+export function assertReferenceLength(path: FieldPath, at: string): void {
+	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
 }
 
 /** A user variable's name, as mongod checks it: a lower-case or non-ASCII letter first, then letters, digits or `_`. */

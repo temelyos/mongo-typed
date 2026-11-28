@@ -13,13 +13,15 @@ type Binding =
 
 type Bindings = ReadonlyMap<string, Binding>;
 
-/** A read of a variable the expression binds itself (`$$this`, a `$map`'s `as`, `$$value`, a `$let` variable). */
-export interface VariableRead {
-	/** The stored path it stands for, or holds the elements of (`''` the row's); `undefined` for a value computed from the row. */
-	readonly base: string | undefined,
-	/** The path read below it, `''` for the variable whole. */
-	readonly below: string,
-	readonly variable: string
+/** What `readsWithObjects` finds: `reads`, and the objects an expression writes. */
+export interface ExpressionAnalysis extends ExpressionReads {
+	/**
+	 * Each object constant compared directly with a plain reference to a stored path (`$eq: ['$a', { b: 1 }]`, a
+	 * `$literal` too): the path, also in `paths`, and the object. Not counted in `isObjectWritten`.
+	 */
+	compared: { readonly path: string, readonly value: unknown }[],
+	/** Whether it writes an object (an expression document, or a constant holding one) anywhere but in `compared`. */
+	isObjectWritten: boolean
 }
 
 /** What an aggregation expression reads of its row. */
@@ -51,15 +53,13 @@ export interface ExpressionReads {
 	through: VariableRead[]
 }
 
-/** What `readsWithObjects` finds: `reads`, and the objects an expression writes. */
-export interface ExpressionAnalysis extends ExpressionReads {
-	/**
-	 * Each object constant compared directly with a plain reference to a stored path (`$eq: ['$a', { b: 1 }]`, a
-	 * `$literal` too): the path, also in `paths`, and the object. Not counted in `isObjectWritten`.
-	 */
-	compared: { readonly path: string, readonly value: unknown }[],
-	/** Whether it writes an object (an expression document, or a constant holding one) anywhere but in `compared`. */
-	isObjectWritten: boolean
+/** A read of a variable the expression binds itself (`$$this`, a `$map`'s `as`, `$$value`, a `$let` variable). */
+export interface VariableRead {
+	/** The stored path it stands for, or holds the elements of (`''` the row's); `undefined` for a value computed from the row. */
+	readonly base: string | undefined,
+	/** The path read below it, `''` for the variable whole. */
+	readonly below: string,
+	readonly variable: string
 }
 
 const rowBindings: Bindings = new Map<string, Binding>([['CURRENT', { base: '', isSystem: true, kind: 'stored' }], ['ROOT', { base: '', isSystem: true, kind: 'stored' }]]);
@@ -92,7 +92,7 @@ function bindingOf(node: ExpressionNode, bindings: Bindings, found: ExpressionAn
 }
 
 /** `node`'s value, where it is a constant written out: a value, a `$literal`, or a document or list of them. */
-function constantOf(node: ExpressionNode): { value: unknown } | undefined {
+function constantOf(node: ExpressionNode): undefined | { value: unknown } {
 	switch (node.kind) {
 		case 'array': {
 			const items = node.items.map(constantOf);
@@ -171,7 +171,7 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 	}
 	if (byName.has(node.op)) found.isByName = true;
 	// A $sortArray by its elements' fields names them as data.
-	if (node.op === '$sortArray' && node.form === 'named') {
+	if (node.op === '$sortArray') {
 		const sortBy = (node.args as Record<string, ArgNode<any> | undefined>)['sortBy'];
 
 		if (sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') found.isByName = true;
@@ -239,6 +239,12 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 	return undefined;
 }
 
+function read(node: ExpressionNode, bindings: Bindings, found: ExpressionAnalysis): void {
+	const path = expressionPath(node, bindings, found);
+
+	if (path !== undefined) found.paths.push(path);
+}
+
 /** A comparison of a plain reference to a stored path with an object constant, read into `compared`; `false` for any other. */
 function readComparison(left: ExpressionNode, right: ExpressionNode, bindings: Bindings, found: ExpressionAnalysis): boolean {
 	for (const [ref, other] of [[left, right], [right, left]] as const) {
@@ -257,12 +263,6 @@ function readComparison(left: ExpressionNode, right: ExpressionNode, bindings: B
 	}
 
 	return false;
-}
-
-function read(node: ExpressionNode, bindings: Bindings, found: ExpressionAnalysis): void {
-	const path = expressionPath(node, bindings, found);
-
-	if (path !== undefined) found.paths.push(path);
 }
 
 /** Its element variables stand for elements of what `input` reads whole, so they add no read of their own. */

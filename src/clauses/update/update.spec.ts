@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isSameClause } from '../../testing/index.js';
-
 import type { ClauseErrorCode } from '../errors.js';
 
+import { isSameClause } from '../../testing/index.js';
 import { canonical, mapValues, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {

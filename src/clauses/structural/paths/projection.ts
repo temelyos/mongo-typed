@@ -9,7 +9,7 @@ import { assertNoCollision, assertStageFieldPath, collisionPathOf, ModeLeaf, pro
 import { PathTrie } from '../../shared/path-trie.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { mapElementMatch } from './filter.js';
-import { elementSpace, gatherReads, referenceTranslate, rootTranslate, texts } from './shared.js';
+import { elementSpace, gatherReads, referenceTranslate, rootTranslate, texts, variableTranslate } from './shared.js';
 
 function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: FieldPath): ProjectionEntry {
 	switch (entry.kind) {
@@ -23,7 +23,7 @@ function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: Fiel
 		case 'expression': {
 			gatherReads(entry.expression, mapping);
 
-			const expression = mapExpressionPaths(entry.expression, referenceTranslate(mapping));
+			const expression = mapExpressionPaths(entry.expression, referenceTranslate(mapping), variableTranslate(mapping));
 
 			return expression === entry.expression && path === entry.path ? entry : { ...entry, expression, key: path === entry.path ? entry.key : path.raw, path };
 		}

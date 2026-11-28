@@ -84,7 +84,7 @@ describe('deferred clauses', () => {
 		const reads = filterReads(filter);
 
 		assert.deepEqual(reads.paths.map(({ raw }) => raw), ['customer.id', 'customer.name', 'status']);
-		assert.equal(reads.wholeRow, false);
+		assert.equal(reads.isWholeRow, false);
 	});
 
 	it('are left alone by mapValues and replaceClauses; mapPaths moves their key whole', () => {

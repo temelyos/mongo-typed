@@ -6,9 +6,14 @@ import { assertDepth } from '../shared/walk.js';
 import { assertQueryPlan } from './plan.js';
 import { serializeFilter } from './serialize.js';
 
-/** Refuses `filters` where, each an arm of a logical operator, two levels down, one would nest past a filter's depth. */
+/**
+ * Refuses `filters` where, each an arm of a logical operator two levels down, one would nest past a filter's depth:
+ * each counted as deep as the fold sits, the deepest of theirs, so no arm passes here and fails on a parse of the fold.
+ */
 function assertArmDepth(filters: readonly FilterTree[]): void {
-	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', (optionsOf(filter).outerDepth ?? 0) + 2);
+	const outer = Math.max(0, ...filters.map(filter => optionsOf(filter).outerDepth ?? 0));
+
+	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', outer + 2);
 }
 
 /**

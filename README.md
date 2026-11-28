@@ -245,7 +245,10 @@ fold filters, refusing a fold mongod's planner would refuse.
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
   pipeline constants included. A whole-row stage writes an empty path.
-- `reads(expression)`: the paths an expression reads, and whether it may read others only when it runs.
+- `reads(expression)`: the paths an expression reads (and of those, `partialPaths`, read for less than their fields:
+  a size, a type, a list read element by element), the reads below its own variables (`through`, each with the stored
+  path it lies below, or the paths a computed value derives from), and `isByName`, `isRebound` and `isUncheckable`, the
+  summary: whether it may read a field it names only when it runs.
 - `documentValues(document)` and `valuesAt(value, at, match)`: the values a document or a stored value holds, by path.
 - `pathMatcher(paths, { relation })`: matches paths field by field, positions and indexes left out, by `exact` (the
   default), `within`, `covers` or `overlaps`.
@@ -319,14 +322,22 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   - outright, a tree that reads a field by name only (`$where`, `$jsonSchema`, `$getField` and its kin, a script),
     whatever the map says, an identity map too;
   - where the map moves anything, an expression that reads the row whole (`$$ROOT` or `$$CURRENT` bare, or an alias of
-    either) or rebinds a system variable, or reads below a variable standing for a computed value (`$$x.sku` with `x`
-    an `$arrayElemAt`, an `$ifNull`, a `$filter`);
-  - a read below a variable bound to a stored path (`$$this.sku` over `$lines`, `$$x.a` with `x` bound to `$doc`, a
-    `$sortArray`'s `sortBy`): no rewrite reaches it, so the map is offered that path (`lines.sku`), and it must move
-    it with its base or not at all (renaming `lines` alone, or a prefix over both, is followed);
+    either, bare) or rebinds a system variable;
+  - a read below a variable standing for a value computed from the row (`$$e.k` with `e` an `$arrayElemAt` of
+    `$items`, an `$ifNull` of `$doc`, a `$filter`'s input, `$reduce`'s `$$value`), where the move lies at or below a
+    path that value derives from (`items`, `doc`); an unrelated move passes;
+  - a key of a value the tree holds (an object a filter compares a field with, in `$expr` too; one `$set`, `$push` or
+    `$addToSet` stores, below `items.$[e]` too; one an `$elemMatch` compares), and a `$sortArray`'s `sortBy` field: no
+    rewrite reaches inside a value, so the map is offered each (`doc.a`), and may move it only with its base;
   - a path below one read whole (`'$doc'` in an expression, an object a filter compares `doc` with) moved out of its
-    place below it;
+    place below it; a list or value asked only its size, whether it is a list, or its type (`$size`, `$isArray`,
+    `$type`) is no such read;
   - a pipeline, whose paths sit in expressions.
+
+  A read below an element or an alias (`$$this.sku` over `$items`, `$$r.a` with `r` bound to `$$ROOT`, a nested
+  `$map` over `$$this.subs`) is followed: the map is asked for the path read and for its base, and the read is
+  rewritten below the base's new place (`items.sku` to `items.code` gives `$$this.code`; a `doc.` prefix gives
+  `$$r.doc.a`). It is refused only where the move takes the read out of its base.
 - `setEntry(update, { op, path, value })` replaces or adds one entry; the same tree comes back where that entry is
   there already. `moveEntry` moves an entry's value to another operator (`$rename`, whose entry is a path, refused).
   `removeEntries` takes a `pathMatcher` (by `exact` or `within`; a `$rename` matched by either end) or a test of
@@ -367,17 +378,19 @@ serialize(edited); // { status: 'closed' }
 
 A tree owns its data, both ways. A parse copies its input, in the walk that checks its depth, reading each property
 once, so the value checked is the value kept: the caller may reuse or change its object freely, and the tree still
-writes what was checked. What the library hands out is a copy too: `serialize` (and `serializeArrayFilters`) writes a
-fresh object each time, so a driver adding an `_id` to an insert, or any edit of the output, reaches no tree; the
-values the queries find (`comparisons`, `conditionLeaves`, `fieldConditions`, `equalityPins`, `storedValues`,
-`documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) are copies; `mapValues` hands its map a
-copy, and copies what it gets back. A parse's options are copied (`variables`). A clause or entry a transform parses is
-copied the same way; what a transform carries over from a tree is the tree's own already.
+writes what was checked. `serialize` (and `serializeArrayFilters`) writes a fresh object each time, so a driver adding
+an `_id` to an insert, or any edit of the output, reaches no tree. What `mapValues`' map returns is copied in, as is a
+clause or entry a transform parses, and a parse's options (`variables`); what a transform carries over from a tree is
+the tree's own already. Those are the only copies. The queries (`comparisons`, `conditionLeaves`, `fieldConditions`,
+`equalityPins`, `storedValues`, `documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) and the
+callbacks (`mapValues`' map, `replaceClauses`' replace, `split`'s predicate and `held`) hand out the tree's own nodes
+and values, by identity (`clause === found` holds), read-only: editing them is unsupported, and `cloneClause` from
+`mongo-typed/testing` copies one.
 
 Objects keep their prototype (a null one too), a node shared stays shared, and a value that holds itself is refused.
-A `Date`, a `RegExp`, a typed array, a `Buffer`, a `DataView` and an `ArrayBuffer` are copied. A BSON class's value
-(`ObjectId`, `Long`, `Decimal128`, `Binary`, `BSONRegExp`, the `DBRef` class, …) is kept by identity, in and out: the
-caller must treat it as immutable (a `Binary`'s buffer included). A clone of a tree (`structuredClone`, a deep copy) is
+A `Date` and a `RegExp` are copied. Bytes (a `Buffer`, a typed array, an `ArrayBuffer`, a `DataView`) and a BSON class's
+value (`ObjectId`, `Long`, `Decimal128`, `Binary`, `BSONRegExp`, the `DBRef` class, …) are kept by identity, in and
+out: the caller must treat them as immutable (a `Binary`'s buffer included). A clone of a tree (`structuredClone`, a deep copy) is
 new objects throughout: it carries neither the brand nor the sources, and serialises from its parts.
 
 ### Tree brand

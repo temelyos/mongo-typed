@@ -86,6 +86,8 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
  * inside a document `$replaceWith` leaves included. Operators that only remove store nothing. With `expand`, a value
  * stored whole also gives the values inside it at the paths `expand` matches, so a `$set` of `token` is reported at
  * `token.ciphertext`. A whole-row stage stores at an empty path, which only a `covers` or `overlaps` matcher matches.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
 	const found = update.form === 'pipeline' ? pipelineValues(update) : operatorValues(update);

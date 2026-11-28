@@ -11,7 +11,10 @@ import { mapList } from '../../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, assertPushSort, assertRenameTarget, assertUpdatePathLength } from '../../update/operators.js';
 import { assertUpsertDepth } from '../../update/upsert.js';
 import { mapElementMatch, mapFilter } from './filter.js';
-import { elementSpace, refused, rootTranslate, texts } from './shared.js';
+import { elementSpace, offerKeys, refused, rootTranslate, texts } from './shared.js';
+
+/** The operators storing the value they are given. */
+const storing: ReadonlySet<string> = new Set(['$addToSet', '$max', '$min', '$push', '$set', '$setOnInsert']);
 
 /** Each `$[identifier]` of `clauses`: the lists it filters, as written up to it, and how a schema reads its fields. */
 function listsOf(clauses: readonly UpdateClause[], resolve: SegmentResolver | undefined): { lists: Map<string, string[]>, read: Map<string, SegmentResolver | undefined> } {
@@ -73,7 +76,7 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 
 		return parsePath(found, 'arrayFilter', { resolve });
 	};
-	const space: Space = { isRow: false, read: (raw, base) => parsePath(raw, 'arrayFilter', { prefix: texts(base), resolve }), translate };
+	const space: Space = { read: (raw, base) => parsePath(raw, 'arrayFilter', { prefix: texts(base), resolve }), translate };
 	const filter = mapFilter(entry.filter, space, undefined, undefined, mapping);
 
 	return filter === entry.filter ? entry : { ...entry, filter };
@@ -130,6 +133,8 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 					return { op: '$rename', path, to };
 				}
 				default:
+					// A value it stores, an object, is written whole: its keys name fields no move can rewrite, so each is offered.
+					for (const value of 'each' in entry ? entry.each : 'value' in entry && storing.has(entry.op) ? [entry.value] : []) offerKeys(mapping, entry.path.raw, value);
 					if ('form' in entry && entry.form === 'each') return mapPushSort(entry, path, mapping);
 					return path === entry.path ? entry : { ...entry, path };
 			}

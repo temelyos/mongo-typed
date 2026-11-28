@@ -49,9 +49,9 @@ export interface FilterReads {
 	/** Each path a match reads; an empty one (`raw: ''`) for the whole row. */
 	paths: FieldPath[],
 	/** Whether an `$expr` may read a field it names only when it runs. */
-	uncheckable: boolean,
+	isUncheckable: boolean,
 	/** Whether a match reads the whole row. */
-	wholeRow: boolean
+	isWholeRow: boolean
 }
 
 const leafClasses: Readonly<Record<string, ConditionClass>> = {
@@ -118,6 +118,8 @@ function collectComparisons(path: FieldPath, condition: ConditionNode, context: 
  * The values `filter` compares each matched path with, through `$not` and `$elemMatch`; every path without `match`.
  * With `expand`, a value compared whole also gives the values inside it at the paths `expand` matches, so an equality
  * on `token` is reported at `token.ciphertext`.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function comparisons(filter: FilterTree, match?: PathMatch, options: { expand?: PathMatch } = {}): Comparison[] {
 	const found: Comparison[] = [];
@@ -141,7 +143,11 @@ export function comparisons(filter: FilterTree, match?: PathMatch, options: { ex
 	return found;
 }
 
-/** Every operator leaf of `filter`'s conditions at a path `match` matches (every path without it), with its class; see {@link ConditionClass}. */
+/**
+ * Every operator leaf of `filter`'s conditions at a path `match` matches (every path without it), with its class; see {@link ConditionClass}.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ */
 export function conditionLeaves(filter: FilterTree, match?: PathMatch): ConditionLeaf[] {
 	const found: ConditionLeaf[] = [];
 	const visit = (path: FieldPath, condition: ConditionNode, context: Context): void => {
@@ -186,6 +192,8 @@ export function conditionLeaves(filter: FilterTree, match?: PathMatch): Conditio
  * Every path `filter` names, with its condition and logical context, in order: through `$and`, `$or` and `$nor`
  * (only `$and` when `through` is `'and'`), `$not` and `$elemMatch`, also inside `$all`. The keys of a value compared
  * whole are its value, not paths.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function fieldConditions(filter: FilterTree, options: { through?: 'all' | 'and' } = {}): FieldCondition[] {
 	const found: FieldCondition[] = [];
@@ -195,15 +203,19 @@ export function fieldConditions(filter: FilterTree, options: { through?: 'all' |
 	return found;
 }
 
-/** The paths a match of `filter` reads: each path it names, what its `$expr` reads, and the whole row for an opaque clause. */
+/**
+ * The paths a match of `filter` reads: each path it names, what its `$expr` reads, and the whole row for an opaque clause.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ */
 export function filterReads(filter: FilterTree): FilterReads {
-	const found: FilterReads = { opaque: [], paths: [], uncheckable: false, wholeRow: false };
+	const found: FilterReads = { isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
 	const seen = new Set<string>();
 	const add = (path: FieldPath) => {
 		if (seen.has(path.raw)) return;
 		seen.add(path.raw);
 		found.paths.push(path);
-		if (path.raw === '') found.wholeRow = true;
+		if (path.raw === '') found.isWholeRow = true;
 	};
 
 	walkClauses(filter, 'all', RootContext, undefined, (clause, base) => {
@@ -213,7 +225,7 @@ export function filterReads(filter: FilterTree): FilterReads {
 			const read = reads(clause.expression);
 
 			for (const path of read.paths) add(path === '' ? rowPath : parsePath(path, 'expression'));
-			if (read.uncheckable) found.uncheckable = true;
+			if (read.isUncheckable) found.isUncheckable = true;
 		} else if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') {
 			found.opaque.push(clause);
 			add(rowPath);
@@ -230,13 +242,15 @@ export function filterReads(filter: FilterTree): FilterReads {
 /**
  * The clauses no path names what they read of: `$where`, `$text`, `$jsonSchema`, an `$expr` whose reads can't be
  * known, and a deferred clause, which reads at or below its path what a later parse will tell.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function opaqueNodes(filter: FilterTree): FilterClause[] {
 	const found: FilterClause[] = [];
 
 	walkClauses(filter, 'all', RootContext, undefined, (clause) => {
 		if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') found.push(clause);
-		if (clause.kind === 'expr' && reads(clause.expression).uncheckable) found.push(clause);
+		if (clause.kind === 'expr' && reads(clause.expression).isUncheckable) found.push(clause);
 		if (clause.kind === 'deferred') found.push(clause);
 	});
 

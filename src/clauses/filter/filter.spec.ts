@@ -106,7 +106,7 @@ describe('comparisons() and filterReads()', () => {
 		const reads = filterReads(parseFilter({ $expr: { $gt: ['$total.amount', '$budget'] }, $where: 'x', name: 'a' }));
 
 		assert.deepEqual(reads.paths.map(({ raw }) => raw), ['total.amount', 'budget', '', 'name']);
-		assert.equal(reads.wholeRow, true);
+		assert.equal(reads.isWholeRow, true);
 		assert.deepEqual(opaqueNodes(parseFilter({ $expr: { $function: { args: [], body: 'x', lang: 'js' } }, $or: [{ $text: { $search: 'x' } }] })).map(clause => clause.kind), ['expr', 'operator']);
 	});
 });

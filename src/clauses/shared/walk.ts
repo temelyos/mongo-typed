@@ -38,9 +38,9 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 /**
  * `raw` copied, refused as {@link assertDepth} refuses it, in the same walk: what a parse reads, so a tree's values
  * are its own and the caller may change its object after. Each property is read once, so the value checked is the
- * value kept. Objects keep their prototype (a null one too), a node shared stays shared, and a leaf a caller could
- * change in place is copied (a `Date`, a `RegExp`, a typed array, a `Buffer`, a `DataView`, an `ArrayBuffer`); any
- * other value of a class (a BSON value, read as one whole) is kept as it is.
+ * value kept. Objects keep their prototype (a null one too), a node shared stays shared, and a `Date` and a `RegExp` are
+ * copied; bytes (a `Buffer`, a typed array, an `ArrayBuffer`, a `DataView`) and every other value of a class (a BSON
+ * value, read as one whole) are kept by identity, for the caller to treat as immutable.
  */
 export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): unknown {
 	const copies = new Map<object, unknown>();
@@ -91,12 +91,10 @@ export function copyOut<TValue>(value: TValue): TValue {
 	return copy(value) as TValue;
 }
 
+/** A leaf copied where it is a plain value a caller edits in place (a `Date`, a `RegExp`); bytes and BSON values kept by identity. */
 function copyLeaf(value: unknown): unknown {
 	if (value instanceof Date) return new Date(value.getTime());
 	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
-	if (value instanceof DataView) return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
-	if (ArrayBuffer.isView(value) && typeof (value.constructor as { from?: unknown }).from === 'function') return (value.constructor as { from(source: unknown): unknown }).from(value);
-	if (value instanceof ArrayBuffer) return value.slice(0);
 
 	return value;
 }

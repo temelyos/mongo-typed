@@ -97,6 +97,8 @@ function claimsWithin(clause: Extract<FilterClause, { kind: 'logical' }>, predic
  * the order met: each group a filter on what lies below the prefix, each key relative to it and each value as given,
  * ready for the parse by the schema it belongs to. That parse's errors name paths relative to `prefix` too: a caller
  * reporting them prefixes them with `prefix.raw`.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function deferredParts(filter: FilterTree): DeferredPart[] {
 	const groups = new Map<string, { clauses: DeferredNode[], prefix: FieldPath }>();
@@ -338,6 +340,8 @@ function rawOf(clause: FilterClause): Plain {
  * above it. Each clause returned is parsed where it lands, as the tree was read. Dropping the last clause of an arm
  * drops the arm from `$and`, and the whole `$or` (an empty arm matches every row); a `$nor` arm left empty would match
  * no row, which is refused (`TransformRefused`).
+ *
+ * The clause and site `replace` is handed are the tree's own, by identity, read-only: editing them is unsupported.
  */
 export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, match: PathMatch, replace: (clause: FieldClause, site: ClauseSite) => FilterClause | null | readonly FilterClause[] | undefined): TFilter {
 	const options = optionsOf(filter);
@@ -374,6 +378,8 @@ function rootDepth(options: TreeOptions): number {
  * holding a claimed clause stays whole in `rest`, and is listed in `held`. Nothing claimed: `rest` is `filter` itself,
  * `matched` empty. Two claimed clauses on one key go in arms of one `$and`, two levels down, which is refused where it
  * would nest past a filter's depth. Deferred clauses claimed are handed over by {@link deferredParts} of `matched`.
+ *
+ * The clauses `predicate` is handed, and those in `held`, are the tree's own, by identity, read-only: editing them is unsupported.
  */
 export function split<TSchema>(filter: FilterTree<TSchema>, predicate: (clause: FilterClause, site: ClauseSite) => boolean, options: SplitOptions = {}): FilterSplit<TSchema> {
 	const claimed: FilterClause[] = [];

@@ -32,7 +32,7 @@ export type { MapPathsOptions, PathMap, PathSite } from './shared.js';
  */
 export function mapPaths<TTree extends FilterTree | ProjectionTree | UpdateTree>(tree: TTree, map: PathMap, options: MapPathsOptions = {}): TTree {
 	const stored = optionsOf(tree);
-	const mapping: Mapping = { map, moved: [], options: stored, reads: { isByName: false, isUnknownBase: false, isWholeRow: false, through: [], whole: [] }, resolve: options.resolve ?? stored.resolve };
+	const mapping: Mapping = { map, moved: [], options: stored, reads: { computed: [], isByName: false, isWholeRow: false, offered: [], variables: new Map(), whole: [] }, resolve: options.resolve ?? stored.resolve };
 	let next: TTree;
 
 	switch (tree.kind) {

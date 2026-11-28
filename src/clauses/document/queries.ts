@@ -2,7 +2,11 @@ import type { DocumentNode, DocumentTree, DocumentValue } from './nodes.js';
 
 import { serializeDocumentNode } from './serialize.js';
 
-/** Every value `document` stores, at every path, outermost first: each object and list as well as what it holds. */
+/**
+ * Every value `document` stores, at every path, outermost first: each object and list as well as what it holds.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ */
 export function documentValues(document: DocumentTree): DocumentValue[] {
 	const found: DocumentValue[] = [];
 	const visit = (node: DocumentNode): void => {

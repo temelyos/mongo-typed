@@ -8,18 +8,25 @@ import { isPlainObject } from '../../shared/objects.js';
 import { mapList } from '../../shared/walk.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { assertDistinct } from '../filters.js';
-import { gatherReads, referenceTranslate, refused, rootTranslate, texts } from './shared.js';
+import { gatherReads, offerKeys, referenceTranslate, refused, rootTranslate, texts, variableTranslate } from './shared.js';
 
 /** Whether `value` holds an object, whose keys name fields a move can't rewrite. */
 function holdsObject(value: unknown): boolean {
 	return isPlainObject(value) || (Array.isArray(value) && value.some(holdsObject));
 }
 
-/** Whether `condition` compares its field with a value holding an object: it reads the field whole, its shape and all. */
-function comparesObject(condition: ConditionNode): boolean {
-	if (condition.kind === 'equals') return holdsObject(condition.value);
+/** The values `condition` compares its field (or, below `$elemMatch`, its elements) with, whole: operands, list items. */
+function comparedValues(condition: ConditionNode): unknown[] {
+	if (condition.kind === 'equals') return [condition.value];
 
-	return condition.ops.some(node => ('value' in node && holdsObject(node.value)) || ('values' in node && node.values.some(holdsObject)) || (node.op === '$all' && node.items.some(item => item.kind === 'value' && holdsObject(item.value))) || (node.op === '$not' && comparesObject(node.condition)));
+	return condition.ops.flatMap((node): unknown[] => {
+		switch (node.op) {
+			case '$all': return node.items.flatMap(item => (item.kind === 'value' ? [item.value] : item.match.kind === 'condition' ? comparedValues(item.match.condition) : []));
+			case '$elemMatch': return node.match.kind === 'condition' ? comparedValues(node.match.condition) : [];
+			case '$not': return comparedValues(node.condition);
+			default: return 'values' in node ? [...node.values] : 'value' in node ? [node.value] : [];
+		}
+	});
 }
 
 function mapCondition(condition: ConditionNode, space: Space, from: FieldPath | undefined, to: FieldPath | undefined, mapping: Mapping): ConditionNode {
@@ -90,7 +97,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 			case 'expr': {
 				gatherReads(clause.expression, mapping);
 
-				const expression = mapExpressionPaths(clause.expression, referenceTranslate(mapping));
+				const expression = mapExpressionPaths(clause.expression, referenceTranslate(mapping), variableTranslate(mapping));
 
 				return expression === clause.expression ? clause : { expression, kind: 'expr' };
 			}
@@ -99,7 +106,14 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				const moved = space.translate(whole);
 				let path = clause.path;
 
-				if (space.isRow && comparesObject(clause.condition)) mapping.reads.whole.push(whole.raw);
+				// An object it compares with is read whole, and its keys name fields no move can rewrite: each is offered.
+				const row = space.rowOf?.(whole);
+				const objects = row ? comparedValues(clause.condition).filter(holdsObject) : [];
+
+				if (row && objects.length > 0) {
+					mapping.reads.whole.push(row.raw);
+					for (const value of objects) offerKeys(mapping, row.raw, value);
+				}
 				if (moved) {
 					if (to && !moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
 					path = to ? space.read(moved.raw.slice(to.raw.length + 1), to) : moved;
@@ -132,7 +146,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 
 /** `filter`, a whole filter, its paths moved from the row's root. */
 export function mapFilterTree<TFilter extends FilterTree>(filter: TFilter, mapping: Mapping): TFilter {
-	const space: Space = { isRow: true, read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), translate: rootTranslate(mapping, 'field', 'filter') };
+	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowOf: path => path, translate: rootTranslate(mapping, 'field', 'filter') };
 
 	return mapFilter(filter, space, undefined, undefined, mapping);
 }

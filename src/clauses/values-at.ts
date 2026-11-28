@@ -15,6 +15,8 @@ export interface ValueAt {
  * The values inside `value`, stored or compared whole at `at`, whose paths `match` matches, `value` itself included:
  * each key of an object and each element of a list, at any depth. A DBRef, a date, a regex and a BSON value are
  * values of their own; an element's path holds its index, which names no field. A sparse list is refused.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function valuesAt(value: unknown, at: FieldPath, match: PathMatch): ValueAt[] {
 	const found: ValueAt[] = [];

@@ -59,6 +59,8 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
 /**
  * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, numbers compare by value
  * whatever their BSON width, as mongod compares them, and `equals` compares two strings as the collection's collation.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { equals?: BsonEquals } = {}): EqualityPin[] {
 	switch (mode) {

@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { bsonStandIn, cloneClause, isSameClause } from '../testing/index.js';
 import { comparisons, conditionLeaves, deferredParts, documentValues, equalityPins, fieldConditions, mapValues, mapValuesAsync, opaqueNodes, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, replaceClauses, serialize, serializeArrayFilters, setEntry, split, storedValues } from './index.js';
 
-describe('the tree hands out copies', () => {
+describe('what the tree hands out', () => {
 	it('serialize: an edit of what it writes reaches no tree', () => {
 		const document = parseDocument({ meta: { tags: ['a'] }, name: 'n' });
 		const written = serialize(document) as { _id?: string, meta: { tags: string[] } };
@@ -27,49 +27,49 @@ describe('the tree hands out copies', () => {
 		assert.deepEqual(update.form === 'operators' && serializeArrayFilters(update.arrayFilters), [{ 'e.k': { $in: [1] } }]);
 	});
 
-	it('queries: each object value is a copy', () => {
+	it('queries and callbacks: the tree\'s own nodes and values, by identity, read-only', () => {
 		const filter = parseFilter({ a: { b: 1 }, c: { $in: [{ d: 1 }] } });
-		const edit = (value: unknown) => Object.assign(value as object, { changed: true });
+		const [a] = filter.clauses as readonly { condition: { value?: unknown }, kind: string }[];
 
-		edit(comparisons(filter)[0]!.value);
-		edit(conditionLeaves(filter)[0]!.value);
-		edit(equalityPins(filter, 'mongoSeed')[0]!.value);
-		edit((fieldConditions(filter)[0]!.condition as { value: object }).value);
-		assert.deepEqual(serialize(filter), { a: { b: 1 }, c: { $in: [{ d: 1 }] } });
+		assert.equal(comparisons(filter)[0]!.value, a!.condition.value);
+		assert.equal(conditionLeaves(filter)[0]!.value, a!.condition.value);
+		assert.equal(equalityPins(filter, 'mongoSeed')[0]!.value, a!.condition.value);
+		assert.equal(fieldConditions(filter)[0]!.condition, a!.condition);
+		assert.equal(split(filter, clause => clause === filter.clauses[0]).matched.clauses[0], filter.clauses[0], 'split hands its clauses over as they are');
 
 		const update = parseUpdate({ $set: { a: { b: 1 } } });
 
-		edit(storedValues(update)[0]!.value);
-		assert.deepEqual(serialize(update), { $set: { a: { b: 1 } } });
-
-		const document = parseDocument({ a: { b: 1 } });
-
-		edit(documentValues(document)[1]!.value);
-		assert.deepEqual(serialize(document), { a: { b: 1 } });
-
-		const deferred = parseFilter({ 'x.y': { z: 1 } }, { defer: { match: pathMatcher(['x']) } });
-
-		edit(deferredParts(deferred)[0]!.raw);
-		assert.deepEqual(deferredParts(deferred)[0]!.raw, { y: { z: 1 } });
+		assert.equal(storedValues(update)[0]!.value, update.form === 'operators' && (update.clauses[0]!.entries[0] as { value: unknown }).value);
 
 		const opaque = parseFilter({ $jsonSchema: { required: ['a'] } });
 
-		edit((opaqueNodes(opaque)[0] as { value: object }).value);
-		assert.deepEqual(serialize(opaque), { $jsonSchema: { required: ['a'] } });
+		assert.equal(opaqueNodes(opaque)[0], opaque.clauses[0]);
+
+		const deferred = parseFilter({ 'x.y': { z: 1 } }, { defer: { match: pathMatcher(['x']) } });
+
+		assert.deepEqual(deferredParts(deferred)[0]!.raw, { y: { z: 1 } });
+		assert.ok(documentValues(parseDocument({ a: { b: 1 } })).length > 0);
 	});
 
-	it('mapValues: the value a map is handed is a copy, so an edit in place reaches only the output', async () => {
+	it('mapValues: the value a map is handed is the tree\'s own, and what it returns is copied', async () => {
 		const filter = parseFilter({ a: { b: 1 } });
-		const mapped = mapValues(filter, pathMatcher(['a']), ({ value }) => Object.assign(value as object, { b: 2 }));
+		const own = (filter.clauses[0] as { condition: { value: unknown } }).condition.value;
+		let handed: unknown;
+		const given = { b: 2 };
+		const mapped = mapValues(filter, pathMatcher(['a']), ({ value }) => {
+			handed = value;
+			return given;
+		});
 
-		assert.deepEqual(serialize(filter), { a: { b: 1 } });
+		given.b = 3;
+		assert.equal(handed, own);
 		assert.deepEqual(serialize(mapped), { a: { b: 2 } });
-		assert.equal(mapValues(filter, pathMatcher(['a']), ({ value }) => value), filter, 'handed back untouched, the same tree');
+		assert.equal(mapValues(filter, pathMatcher(['a']), ({ value }) => value), filter, 'handed back as it is, the same tree');
 
-		const later = await mapValuesAsync(filter, pathMatcher(['a']), async ({ value }) => Object.assign(value as object, { b: 3 }));
+		const later = await mapValuesAsync(filter, pathMatcher(['a']), async () => ({ b: 4 }));
 
 		assert.deepEqual(serialize(filter), { a: { b: 1 } });
-		assert.deepEqual(serialize(later), { a: { b: 3 } });
+		assert.deepEqual(serialize(later), { a: { b: 4 } });
 	});
 });
 
@@ -149,7 +149,7 @@ describe('a parse copies its input', () => {
 		assert.deepEqual(serialize(replaced), { b: { x: 1 } });
 	});
 
-	it('copies BSON values faithfully: what a caller could change in place is copied, a class value kept', () => {
+	it('copies dates and patterns, and keeps bytes and BSON values by identity', () => {
 		const id = bsonStandIn('ObjectId', '0123456789abcdef01234567');
 		const decimal = bsonStandIn('Decimal128', '1.0');
 		const bytes = Buffer.from('hi');
@@ -171,20 +171,16 @@ describe('a parse copies its input', () => {
 		assert.notEqual(written.when, when);
 		assert.notEqual(written.pattern, pattern);
 		assert.ok(written.pattern instanceof RegExp && written.pattern.flags === 'gi');
-		assert.ok(Buffer.isBuffer(written.bytes) && written.bytes !== bytes);
-		assert.ok(written.view instanceof Uint8Array && written.view !== view);
+		assert.equal(written.bytes, bytes, 'bytes are kept: the caller treats them as immutable');
+		assert.equal(written.view, view);
 		assert.equal(Object.getPrototypeOf(written.bare), null, 'an object keeps its prototype');
 		assert.equal(written.lines[0], written.lines[1], 'a node shared stays shared');
 		assert.notEqual(written.lines[0], line);
 
 		when.setTime(1000);
-		bytes[0] = 0;
-		view[0] = 9;
 		pattern.lastIndex = 5;
 
 		assert.equal(written.when.getTime(), 0);
-		assert.equal(written.bytes.toString(), 'hi');
-		assert.equal(written.view[0], 1);
 		assert.equal(written.pattern.lastIndex, 0);
 	});
 
@@ -198,13 +194,13 @@ describe('a parse copies its input', () => {
 		assert.equal(reads, 1);
 	});
 
-	it('copies a DataView over a buffer of its own', () => {
+	it('keeps a DataView and an ArrayBuffer by identity', () => {
 		const view = new DataView(new ArrayBuffer(4));
-		const written = serialize(parseDocument({ view })) as { view: DataView };
+		const buffer = new ArrayBuffer(2);
+		const written = serialize(parseDocument({ buffer, view })) as { buffer: ArrayBuffer, view: DataView };
 
-		view.setInt8(0, 7);
-		assert.ok(written.view instanceof DataView && written.view.buffer !== view.buffer);
-		assert.equal(written.view.getInt8(0), 0);
+		assert.equal(written.view, view);
+		assert.equal(written.buffer, buffer);
 	});
 
 	it('copies the options it keeps', () => {

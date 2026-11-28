@@ -8,7 +8,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { FilterTree, ProjectionTree, UpdateTree } from '../index.js';
+import type { ConditionNode, ElementMatchNode, FilterTree, ProjectionTree, UpdateTree } from '../index.js';
 
 import { arbFilter, arbProjection, arbUpdate, cloneClause, isSameClause } from '../../testing/index.js';
 import { flatten, isClauseError, isClauseTree, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
@@ -58,9 +58,33 @@ function assertKeptExact(output: FilterTree, input: FilterTree, raw: Record<stri
 	}
 }
 
-/** Whether `filter` holds a clause of `op`, `$expr` or another top-level operator, at its top or in a logical arm. */
+/** Whether `condition` holds a clause of `op` in an element filter it holds (`$elemMatch`, through `$not` and `$all` too). */
+function conditionHolds(condition: ConditionNode, op: string): boolean {
+	const matchHolds = (match: ElementMatchNode) => (match.kind === 'filter' ? holdsOperator(match.filter, op) : conditionHolds(match.condition, op));
+
+	if (condition.kind === 'equals') return false;
+
+	return condition.ops.some((node) => {
+		switch (node.op) {
+			case '$all': return node.items.some(item => item.kind === 'elemMatch' && matchHolds(item.match));
+			case '$elemMatch': return matchHolds(node.match);
+			case '$not': return conditionHolds(node.condition, op);
+			default: return false;
+		}
+	});
+}
+
+/** Whether `filter` holds a clause of `op`, `$expr` or another operator of a filter, wherever `withoutOperator` reaches: logical arms, element filters. */
 function holdsOperator(filter: FilterTree, op: string): boolean {
-	return filter.clauses.some(clause => (clause.kind === 'expr' ? op === '$expr' : clause.kind === 'operator' ? clause.op === op : clause.kind === 'logical' && clause.arms.some(arm => holdsOperator(arm, op))));
+	return filter.clauses.some((clause) => {
+		switch (clause.kind) {
+			case 'expr': return op === '$expr';
+			case 'field': return conditionHolds(clause.condition, op);
+			case 'logical': return clause.arms.some(arm => holdsOperator(arm, op));
+			case 'operator': return clause.op === op;
+			default: return false;
+		}
+	});
 }
 
 function isPicked(text: string, seed: number): boolean {

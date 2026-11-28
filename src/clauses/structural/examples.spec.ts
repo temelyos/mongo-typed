@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { FieldPath, FilterClause } from '../index.js';
 
+import { bsonStandIn } from '../../testing/index.js';
 import { and, deferredParts, filterReads, flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, opaqueNodes, or, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, withoutOperator } from '../index.js';
 
 const refusedWith = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
@@ -465,6 +466,30 @@ describe('the transforms read what they add as the tree was read', () => {
 
 describe('the projection algebra', () => {
 	const p = (raw: Record<string, unknown>) => parseProjection(raw);
+
+	it('compares two specs at one path as mongod receives them: undefined as null, BSON values and dates by type and value', () => {
+		// Beside a kept field, so each is an inclusion.
+		const at = (match: Record<string, unknown>) => p({ items: { $elemMatch: match }, name: 1 });
+		const id = '0123456789abcdef01234567';
+		const pairs: [string, Record<string, unknown>, Record<string, unknown>, boolean][] = [
+			['undefined against no key', { a: undefined }, {}, false],
+			['undefined against null', { a: undefined }, { a: null }, true],
+			['an ObjectId against its hex string', { a: bsonStandIn('ObjectId', id) }, { a: id }, false],
+			['two ObjectIds alike', { a: bsonStandIn('ObjectId', id) }, { a: bsonStandIn('ObjectId', id) }, true],
+			['two dates at one time', { a: new Date(0) }, { a: new Date(0) }, true],
+			['two dates at two times', { a: new Date(0) }, { a: new Date(1) }, false],
+			['a date against its ISO string', { a: new Date(0) }, { a: new Date(0).toISOString() }, false]
+		];
+
+		for (const [name, left, right, isSame] of pairs) {
+			for (const [operation, run] of [['merge', mergeProjections], ['narrow', narrowProjection]] as const) {
+				const first = at(left);
+
+				if (isSame) assert.equal(run(first, at(right)), first, `${operation}: ${name}`);
+				else assert.throws(() => run(first, at(right)), refusedWith('TransformRefused'), `${operation}: ${name}`);
+			}
+		}
+	});
 
 	it('merges: a union of keeping, an intersection of removing, $meta beating 1, _id shown by either', () => {
 		assert.deepEqual(serialize(mergeProjections(p({ 'a': 1, 'b.c': 1 }), p({ _id: 0, b: 1 }))), { a: 1, b: 1 });

@@ -8,13 +8,16 @@ export type BsonEquals = (left: unknown, right: unknown) => boolean;
  * How strictly two values are compared:
  * - `bson`, as MongoDB compares them: numbers by value whatever their width, an object's keys in order, strings by a
  *   collation's `equals` when given;
+ * - `sent`, as `bson`, each value as the driver sends it: `undefined` as null, its `ignoreUndefined` off by default;
  * - `value`, as one value read in memory: deep, an object's keys in any order, a key holding `undefined` as absent;
  * - `write`, as what a store keeps: BSON types (`1` and `Long(1)` differ), prototypes and key order all count.
  */
-type Strictness = 'bson' | 'value' | 'write';
+type Strictness = 'bson' | 'sent' | 'value' | 'write';
 
 function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEquals): boolean {
-	if (strictness === 'bson') {
+	// The driver sends undefined as null: one is the same as the other, and as nothing else.
+	if (strictness === 'sent' && (a === undefined || b === undefined)) return (a ?? null) === (b ?? null);
+	if (strictness === 'bson' || strictness === 'sent') {
 		if (equals && typeof a === 'string' && typeof b === 'string') return equals(a, b);
 
 		// mongod compares numbers by value whatever their width: 1, Long(1), Double(1) and Decimal128('1.0') are one.
@@ -77,6 +80,14 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 	const toJson = (value: object) => (value as { toJSON?: () => unknown }).toJSON;
 
 	return typeof toJson(a) === 'function' && typeof toJson(b) === 'function' && isSame(toJson(a)!.call(a), toJson(b)!.call(b), 'value');
+}
+
+/**
+ * Whether `a` and `b` reach mongod as one value: `isSameBson` of what the driver sends, `undefined` sent as null
+ * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another.
+ */
+export function isSameSent(a: unknown, b: unknown): boolean {
+	return isSame(a, b, 'sent');
 }
 
 /** Whether `a` and `b` are one value, compared deeply; an object's keys in any order. */

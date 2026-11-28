@@ -12,6 +12,7 @@ import { ClauseError } from '../errors.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { parseProjectionTree } from '../projection/parse.js';
 import { serializeProjection } from '../projection/serialize.js';
+import { isSameSent } from '../same-value.js';
 import { finished, kept } from '../shared/brand.js';
 import { isPathUnder } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
@@ -50,7 +51,7 @@ function intersectionOf(requested: readonly Leaf[], allowed: readonly Leaf[]): L
 		const above = allowed.find(other => isPathUnder(other.path, leaf.path));
 
 		if (at) {
-			kept.push(isFlag(at.entry) || specOf(at.entry) === specOf(leaf.entry) ? leaf : isFlag(leaf.entry) ? at : refuse(leaf.path));
+			kept.push(isFlag(at.entry) || isSameSpec(at.entry, leaf.entry) ? leaf : isFlag(leaf.entry) ? at : refuse(leaf.path));
 		} else if (above) {
 			kept.push(isFlag(above.entry) ? leaf : refuse(leaf.path));
 		}
@@ -77,9 +78,16 @@ function isFlag(entry: ProjectionEntry): boolean {
 
 /** Whether two projections show the same: one mode, `_id` alike, the same spec at each path (`1` and `true` alike). */
 function isSame(projection: ProjectionTree, other: ProjectionTree): boolean {
-	const form = (tree: ProjectionTree) => JSON.stringify([tree.mode, showsId(tree), leavesOf(tree).map(({ entry, path }) => [path, isFlag(entry) ? 'flag' : specOf(entry)]).sort()]);
+	const leaves = leavesOf(projection);
+	const others = leavesOf(other);
 
-	return form(projection) === form(other);
+	return projection.mode === other.mode && showsId(projection) === showsId(other) && leaves.length === others.length
+		&& leaves.every(leaf => others.some(each => each.path === leaf.path && (isFlag(leaf.entry) ? isFlag(each.entry) : !isFlag(each.entry) && isSameSpec(leaf.entry, each.entry))));
+}
+
+/** Whether two entries give mongod one spec: as the driver sends each, `undefined` as null, BSON values by type and value. */
+function isSameSpec(a: ProjectionEntry, b: ProjectionEntry): boolean {
+	return isSameSent(specOf(a), specOf(b));
 }
 
 function leavesOf(projection: ProjectionTree): Leaf[] {
@@ -262,8 +270,8 @@ function showsId(projection: ProjectionTree): boolean {
 	return id === undefined || !(id.kind === 'flag' && !id.value);
 }
 
-function specOf(entry: ProjectionEntry): string {
-	return JSON.stringify(serializeProjection({ entries: [entry], grammar: 'find', kind: 'projection', mode: 'inclusion' }));
+function specOf(entry: ProjectionEntry): unknown {
+	return serializeProjection({ entries: [entry], grammar: 'find', kind: 'projection', mode: 'inclusion' });
 }
 
 /**
@@ -284,7 +292,7 @@ function unionOf(a: readonly Leaf[], b: readonly Leaf[]): Leaf[] {
 
 			if (spec.entry.kind === 'expression') throw new ClauseError('TransformRefused', leaf.path, `The projections give '${leaf.path}' both its stored value and a computed one`);
 			byPath.set(leaf.path, spec.entry.kind === 'meta' ? spec : field);
-		} else if (specOf(earlier.entry) !== specOf(leaf.entry)) {
+		} else if (!isSameSpec(earlier.entry, leaf.entry)) {
 			throw new ClauseError('TransformRefused', leaf.path, `The projections give '${leaf.path}' two different specs`);
 		}
 	}

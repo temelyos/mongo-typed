@@ -413,6 +413,14 @@ describe('filterCodec() with forbiddenPaths', () => {
 		}
 	});
 
+	it('reads an object holding $ref and $id and more as no DBRef, so its fields can\'t pass a forbidden path', () => {
+		const schema = filterCodec(z.object({ owner: z.object({ name: z.string(), secret: z.string() }) }), { forbiddenPaths: ['owner.secret'] });
+		const notRef = Object.fromEntries([['$ref', 'users'], ['$id', 'x'], ['secret', 's']]);
+
+		assert.equal(schema.safeParse({ owner: notRef }).success, false);
+		assert.equal(schema.safeParse({ owner: Object.fromEntries([['$ref', 'users'], ['$id', 'x'], ['$db', 'd']]) }).success, true);
+	});
+
 	it('leaves a DBRef on a date or codec field as it is', () => {
 		const ref = Object.fromEntries([['$ref', 'users'], ['$id', 'x']]);
 

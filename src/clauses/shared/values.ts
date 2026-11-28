@@ -119,11 +119,14 @@ export function isBsonValue(value: object): boolean {
 	return '_bsontype' in value && !Object.hasOwn(value, '_bsontype');
 }
 
-/** A DBRef written as a document: `$ref` and `$id`, with `$db` and fields of its own beside them. MongoDB reads one as a value. */
+/**
+ * A DBRef written as a document: `$ref` and `$id`, and `$db` beside them, nothing else. MongoDB reads one as a value;
+ * an object holding anything more is walked as any other, its `$` keys refused.
+ */
 export function isDbRef(value: object): boolean {
-	if (!Object.hasOwn(value, '$ref') || !Object.hasOwn(value, '$id')) return false;
+	const keys = Object.keys(value);
 
-	return Object.keys(value).every(key => !key.startsWith('$') || dbRefKeys.has(key));
+	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
 }
 
 /**

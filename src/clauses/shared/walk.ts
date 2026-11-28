@@ -28,6 +28,8 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 	const refuse = () => new ClauseError('NestingDepth', at, `The clause nests more than ${limit} levels deep`);
 	const visit = (value: unknown, depth: number): number => {
 		if (!isContainer(value)) return 0;
+		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
+		if (grammar === 'document' && isEmpty(value)) return 0;
 
 		const known = heights.get(value);
 
@@ -78,6 +80,10 @@ function isContainer(value: unknown): value is Map<unknown, unknown> | object {
 	return Array.isArray(value) || value instanceof Map || isPlainObject(value);
 }
 
+function isEmpty(value: object): boolean {
+	return value instanceof Map ? value.size === 0 : Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0;
+}
+
 /** `list` with each item mapped; the same list when none changes. */
 export function mapList<T>(list: readonly T[], map: (item: T, index: number) => T): readonly T[] {
 	let result: T[] | undefined;
@@ -103,9 +109,12 @@ export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], inExp
 	return value;
 }
 
-/** How many objects and lists deep `value` nests, 0 for a value that is neither; a node met again is measured once. */
+/**
+ * How many objects and lists deep `value` nests, as a stored document's limit counts them: 0 for a value that is
+ * neither, and for an empty object or list, which holds no value a level down. A node met again is measured once.
+ */
 export function valueDepth(value: unknown, known = new Map<object, number>()): number {
-	if (!Array.isArray(value) && !isPlainObject(value)) return 0;
+	if ((!Array.isArray(value) && !isPlainObject(value)) || isEmpty(value)) return 0;
 
 	const measured = known.get(value);
 

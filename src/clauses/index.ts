@@ -26,7 +26,6 @@ import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
-import { expressionDepth } from './update/constants.js';
 import { parseOperatorUpdate } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { storedValues } from './update/queries.js';
@@ -100,8 +99,10 @@ export interface ProjectionParseOptions extends ParseOptions {
 }
 
 /**
- * How an update is read: with the `arrayFilters` it is sent with; with `upsert`, the row it may insert held to a
- * document's depth (`MAX_DEPTH.document`), counting what the update stores. What an upsert seeds from its filter
+ * How an update is read: with the `arrayFilters` it is sent with; with `upsert`, the row an update of operators may
+ * insert held to a document's depth (`MAX_DEPTH.document`), counting what the update stores. A pipeline's row is left
+ * to mongod: a later stage, or a later `$mergeObjects` arm, may drop or replace what an earlier one built, so only
+ * running it tells how deep the row is; a pipeline is held to the command's depth alone. What an upsert seeds from its filter
  * isn't counted: `equalityPins(filter, 'mongoSeed')` holds that to the same depth. Nor is where a positional segment (`$`,
  * `$[]`, `$[id]`) leads: mongod refuses one in an upsert's row only when it runs.
  */
@@ -116,22 +117,22 @@ export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): Filter
 }
 
 /**
- * Refuses an upsert whose inserted row would nest past a document's depth, as mongod does: each path it stores at,
- * with the value it stores there (a constant's levels; an expression's or a computed value's none of its own), and a
- * level more for the list `$push` and `$addToSet` make.
+ * Refuses an operator update whose upserted row would nest past a document's depth, as mongod does: each path it
+ * stores at, with the value it stores there (a given value's levels, a computed one's none of its own), and a level
+ * more for the list `$push` and `$addToSet` make.
  */
-function assertUpsertDepth(update: UpdateTree): void {
+function assertUpsertDepth(update: Extract<UpdateTree, { form: 'operators' }>): void {
 	for (const stored of storedValues(update)) {
 		// An upsert inserts no source for $rename to move.
 		if (stored.kind === 'moved') continue;
 
-		const levels = stored.kind === 'given' ? valueDepth(stored.value) : stored.kind === 'expression' ? expressionDepth(stored.value as ExpressionNode) : 0;
+		const levels = stored.kind === 'given' ? valueDepth(stored.value) : 0;
 
 		assertRowLevels(stored.path, stored.op === '$push' || stored.op === '$addToSet' ? levels + 1 : levels);
 	}
 
 	// An empty $each stores no element, but its list still sits at the path.
-	for (const clause of update.form === 'operators' ? update.clauses : []) {
+	for (const clause of update.clauses) {
 		for (const entry of clause.entries) {
 			if ('form' in entry && entry.form === 'each' && entry.each.length === 0) assertRowLevels(entry.path, 0);
 		}
@@ -240,13 +241,7 @@ export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<
 	assertDepth(raw, '', 'update');
 	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
-	if (Array.isArray(raw)) {
-		const pipeline = parsePipelineUpdate(raw, options);
-
-		if (options.upsert) assertUpsertDepth(pipeline);
-
-		return pipeline as UpdateTree<TSchema>;
-	}
+	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);
 
 	const tree = parseOperatorUpdate(raw, options);

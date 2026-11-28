@@ -295,16 +295,20 @@ describe('the last round\'s rules', () => {
 			[{ $push: { [path(179)]: 1 } }, { $push: { [path(180)]: 1 } }],
 			[{ $inc: { [path(180)]: 1 } }, { $inc: { [path(181)]: 1 } }],
 			[{ $currentDate: { [path(180)]: true } }, { $currentDate: { [path(181)]: true } }],
-			[[{ $set: { a: nest(179) } }], [{ $set: { a: nest(180) } }]],
-			[[{ $set: { [path(180)]: 1 } }], [{ $set: { [path(181)]: 1 } }]],
 			[{ $push: { [path(180)]: { $each: [] } } }, { $push: { [path(181)]: { $each: [] } } }],
-			[{ $addToSet: { [path(180)]: { $each: [] } } }, { $addToSet: { [path(181)]: { $each: [] } } }],
-			[[{ $replaceWith: { $literal: nest(180) } }], [{ $replaceWith: { $literal: nest(181) } }]],
-			[[{ $replaceRoot: { newRoot: { $literal: nest(180) } } }], [{ $replaceRoot: { newRoot: { $literal: nest(181) } } }]],
-			[[{ $set: { a: { $mergeObjects: [nest(179), { b: 1 }] } } }], [{ $set: { a: { $mergeObjects: [nest(180), { b: 1 }] } } }]]
+			[{ $addToSet: { [path(180)]: { $each: [] } } }, { $addToSet: { [path(181)]: { $each: [] } } }]
 		]) {
 			assert.doesNotThrow(upsert(taken), JSON.stringify(taken).slice(0, 40));
 			assert.throws(upsert(refused), { code: 'NestingDepth' }, JSON.stringify(refused).slice(0, 40));
+		}
+
+		// A pipeline's row is left to mongod: a later stage or arm may drop what an earlier one built.
+		for (const pipeline of [
+			[{ $set: { a: nest(180) } }, { $unset: 'a' }],
+			[{ $set: { a: { $mergeObjects: [nest(180), { a: 1 }] } } }],
+			[{ $replaceWith: { $literal: nest(181) } }, { $replaceWith: { b: 1 } }]
+		]) {
+			assert.doesNotThrow(upsert(pipeline), JSON.stringify(pipeline).slice(0, 40));
 		}
 		assert.throws(() => parseUpdate({ $rename: { a: path(256) } }), { message: 'Field paths cannot contain more than 255 \'.\'' });
 	});
@@ -357,5 +361,35 @@ describe('shared references', () => {
 
 		assert.deepEqual(sites(shared), sites(copied));
 		assert.deepEqual(serialize(mapValues(shared, pathMatcher(['lines.sku', 'lines.kit.sku']), () => 'b')), serialize(mapValues(copied, pathMatcher(['lines.sku', 'lines.kit.sku']), () => 'b')));
+	});
+});
+
+describe('empty containers at the document limit', () => {
+	const empty = (depth: number, list = false) => {
+		let value: unknown = list ? [] : {};
+
+		for (let level = 1; level < depth; level++) value = list ? [value] : { a: value };
+		return value;
+	};
+	const path = (count: number) => Array.from({ length: count }, () => 'a').join('.');
+
+	it('counts an empty object or list as no level, as mongod does', () => {
+		for (const list of [false, true]) {
+			// The empty one at level 181 is taken, at 182 refused.
+			assert.doesNotThrow(() => parseDocument({ a: empty(180, list) }));
+			assert.throws(() => parseDocument({ a: empty(181, list) }), { code: 'NestingDepth' });
+			assert.doesNotThrow(() => equalityPins(parseFilter({ a: empty(180, list) }), 'mongoSeed'));
+			assert.throws(() => equalityPins(parseFilter({ a: empty(181, list) }), 'mongoSeed'), { code: 'NestingDepth' });
+			assert.doesNotThrow(() => parseUpdate({ $set: { a: empty(180, list) } }, { upsert: true }));
+			assert.throws(() => parseUpdate({ $set: { a: empty(181, list) } }, { upsert: true }), { code: 'NestingDepth' });
+		}
+		assert.doesNotThrow(() => parseUpdate({ $setOnInsert: { a: empty(180) } }, { upsert: true }));
+		assert.throws(() => parseUpdate({ $setOnInsert: { a: empty(181) } }, { upsert: true }), { code: 'NestingDepth' });
+		assert.doesNotThrow(() => parseUpdate({ $addToSet: { a: empty(179) } }, { upsert: true }));
+		assert.throws(() => parseUpdate({ $addToSet: { a: empty(180) } }, { upsert: true }), { code: 'NestingDepth' });
+		assert.doesNotThrow(() => parseUpdate({ $set: { [path(180)]: {} } }, { upsert: true }));
+		assert.throws(() => parseUpdate({ $set: { [path(181)]: [] } }, { upsert: true }), { code: 'NestingDepth' });
+		assert.doesNotThrow(() => parseUpdate({ $addToSet: { [path(179)]: {} } }, { upsert: true }));
+		assert.throws(() => parseUpdate({ $addToSet: { [path(180)]: {} } }, { upsert: true }), { code: 'NestingDepth' });
 	});
 });

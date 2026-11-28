@@ -5,7 +5,6 @@ import type { StageField, StageNode } from './nodes.js';
 import { constantOf } from '../expression/constant.js';
 import { childPath, FieldPath } from '../path.js';
 import { Digits } from '../shared/segments.js';
-import { valueDepth } from '../shared/walk.js';
 
 /** A constant a pipeline stage stores, at its path. */
 export interface StageConstant {
@@ -25,21 +24,6 @@ export function expressionConstants(node: ExpressionNode, path: FieldPath): Stag
 	if (node.kind === 'operator' && node.op === '$mergeObjects') return node.args.flatMap(arg => expressionConstants(arg, path));
 
 	return [];
-}
-
-/**
- * How many levels the value `node` computes nests, as far as its constants say: a constant's own, a document's or
- * list's built of them, the deepest of the documents `$mergeObjects` merges; 0 for what only running it tells.
- */
-export function expressionDepth(node: ExpressionNode): number {
-	const constant = constantOf(node);
-
-	if (constant) return valueDepth(constant.value);
-	if (node.kind === 'document') return 1 + Math.max(0, ...node.entries.map(({ value }) => expressionDepth(value)));
-	if (node.kind === 'array') return 1 + Math.max(0, ...node.items.map(expressionDepth));
-	if (node.kind === 'operator' && node.op === '$mergeObjects') return Math.max(0, ...node.args.map(expressionDepth));
-
-	return 0;
 }
 
 export function keyPath(path: FieldPath, key: string): FieldPath {

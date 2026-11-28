@@ -26,7 +26,7 @@ import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { assertDense, assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
-import { parseOperatorUpdate } from './update/operators.js';
+import { parseOperatorUpdate, readArrayFilters } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { storedValues } from './update/queries.js';
 import { serializeUpdate } from './update/serialize.js';
@@ -200,6 +200,23 @@ export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | U
 /** `filters` as one that matches what any matches, refusing a fold mongod would refuse or might; see `orFilters`. */
 export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
 	return orFilters(...filters);
+}
+
+/**
+ * `raw` read as an update's `arrayFilters` on their own, with every refusal that needs no statement: a list of
+ * objects without holes, each nesting within an array filter's depth, each with one valid identifier no other has, and
+ * each filter of the array-filter grammar (no `$expr`, `$where`, `$text` or `$near`). The refusals that need the
+ * statement, an identifier no filter defines (`MissingArrayFilter`) or a filter no path uses (`UnusedArrayFilter`),
+ * are `parseUpdate`'s; so is reading an identifier's fields by a schema, which only the statement's paths place, so
+ * they are read here as without one.
+ */
+export function parseArrayFilters(raw: unknown): ArrayFilterNode[] {
+	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
+
+	assertDense(raw, 'arrayFilters');
+	for (const [index, filter] of raw.entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
+
+	return readArrayFilters(raw);
 }
 
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */

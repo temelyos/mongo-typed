@@ -202,3 +202,10 @@ describe('modelClauses().pathMatcher() and sparse lists', () => {
 		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
 	});
 });
+
+describe('modelClauses().parseArrayFilters()', () => {
+	it('reads array filters on their own', () => {
+		assert.deepEqual(clauses.parseArrayFilters([{ 'l.qty': { $gt: 1 } }]).map(({ identifier }) => identifier), ['l']);
+		assert.throws(() => clauses.parseArrayFilters([{ L: 1 }]), { code: 'InvalidIdentifier' });
+	});
+});

@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import type { InvalidClause } from './arbitraries.js';
 import type { ParseRefusal } from './refusals.js';
 
-import { ClauseError, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
+import { ClauseError, isClauseError, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
 import { differential } from './differential.js';
 import { PARSE_REFUSAL_SEEDS, parseRefusals } from './refusals.js';
 
@@ -174,5 +174,30 @@ describe('refusal positions', () => {
 		assert.equal(at(() => parseUpdate([{ $project: { a: ref } }])), 'UnsafeKey 0.$project.a');
 		assert.equal(at(() => parseUpdate([{ $set: 'x' }])), 'PipelineStage 0.$set');
 		assert.equal(at(() => parseUpdate([{ $bogus: 1 }])), 'PipelineStage 0');
+	});
+});
+
+describe('parseArrayFilters()', () => {
+	it('refuses what needs no statement: a filter of the wrong grammar, a bad or repeated identifier', () => {
+		for (const [filters, code] of [
+			[[{ $where: 'true', e: 1 }], 'InvalidClause'],
+			[[{ e: { $near: [1, 2] } }], 'InvalidClause'],
+			[[{ $expr: { $eq: ['$e', 1] }, e: 1 }], 'InvalidClause'],
+			[[{ E: 1 }], 'InvalidIdentifier'],
+			[[{ 'e.a': 1, 'f.a': 1 }], 'InvalidIdentifier'],
+			[[{ e: 1 }, { e: 2 }], 'DuplicateArrayFilter'],
+			[['e'], 'InvalidClause'],
+			[{ e: 1 }, 'InvalidClause']
+		] as const) {
+			assert.throws(() => parseArrayFilters(filters), { code }, JSON.stringify(filters));
+		}
+		assert.deepEqual(parseArrayFilters([{ 'e.qty': { $gt: 1 } }]).map(({ identifier }) => identifier), ['e']);
+	});
+
+	it('leaves the checks that need the statement to parseUpdate', () => {
+		assert.doesNotThrow(() => parseArrayFilters([{ e: 1 }]));
+		assert.throws(() => parseUpdate({ $set: { a: 1 } }, { arrayFilters: [{ e: 1 }] }), { code: 'UnusedArrayFilter' });
+		assert.throws(() => parseUpdate({ $set: { 'a.$[f]': 1 } }, { arrayFilters: [{ e: 1 }] }), { code: 'MissingArrayFilter' });
+		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ $where: 'true', e: 1 }] }), { code: 'InvalidClause' });
 	});
 });

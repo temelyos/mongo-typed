@@ -6,9 +6,9 @@ import type { FilterTree } from '../clauses/filter/nodes.js';
 import type { ExpressionParseOptions, FilterParseOptions, ParseOptions, ProjectionParseOptions, UpdateParseOptions } from '../clauses/index.js';
 import type { PathSpace, PathSpaceEntry } from '../clauses/path-space.js';
 import type { ProjectionTree } from '../clauses/projection/nodes.js';
-import type { UpdateTree } from '../clauses/update/nodes.js';
+import type { ArrayFilterNode, UpdateTree } from '../clauses/update/nodes.js';
 
-import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
+import { parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
 import { PathMatcher, pathMatcher, PathMatcherOptions } from '../clauses/matcher.js';
 import { FieldPath, parsePath } from '../clauses/path.js';
 import { assertDense } from '../clauses/shared/walk.js';
@@ -18,6 +18,8 @@ import { schemaResolver, unwrap } from './schema-paths.js';
 export interface ModelClauses<TModel extends z.ZodType<object>> {
 	/** The field a path names, record keys kept, positions and indexes left out: the one normaliser of a path. */
 	fieldOf(path: FieldPath | string): string,
+	/** `parseArrayFilters`, by the model: an identifier's fields read without the schema, as no statement places them. */
+	parseArrayFilters(raw: unknown): ArrayFilterNode[],
 	parseDocument(raw: unknown, options?: Omit<ParseOptions, 'resolve'>): DocumentTree<z.output<TModel>>,
 	parseExpression(raw: unknown, options?: Omit<ExpressionParseOptions, 'resolve'>): ExpressionNode,
 	parseFilter(raw: unknown, options?: Omit<FilterParseOptions, 'resolve'>): FilterTree<z.output<TModel>>,
@@ -42,6 +44,7 @@ export function modelClauses<TModel extends z.ZodType<object>>(model: TModel): M
 	const read = (path: FieldPath | string) => (typeof path === 'string' ? parsePath(path, 'update', { resolve }) : path);
 	const clauses: ModelClauses<TModel> = {
 		fieldOf: path => read(path).field,
+		parseArrayFilters: raw => parseArrayFilters(raw),
 		parseDocument: (raw, options) => parseDocument(raw, { ...options, resolve }),
 		parseExpression: (raw, options) => parseExpression(raw, { ...options, resolve }),
 		parseFilter: (raw, options) => parseFilter(raw, { ...options, resolve }),

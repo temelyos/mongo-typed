@@ -104,31 +104,12 @@ function listsByIdentifier(clauses: readonly UpdateClause[]): Map<string, readon
 
 function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterNode[] {
 	const lists = listsByIdentifier(clauses);
-	const nodes: ArrayFilterNode[] = [];
-	const identifiers = new Set<string>();
-
-	for (const [index, raw] of (options.arrayFilters ?? []).entries()) {
-		const at = `arrayFilters.${index}`;
-
-		if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', at, 'Each array filter must be an object');
-
-		const [identifier, other] = arrayFilterIdentifiers(raw);
-
-		if (identifier === undefined) throw new ClauseError('InvalidIdentifier', at, 'Cannot use an expression without a top-level field name in arrayFilters');
-		if (other !== undefined) throw new ClauseError('InvalidIdentifier', at, `Error parsing array filter :: caused by :: Expected a single top-level field name, found '${identifier}' and '${other}'`);
-		if (!IdentifierPattern.test(identifier)) throw new ClauseError('InvalidIdentifier', at, `Error parsing array filter :: caused by :: The top-level field name must be an alphanumeric string beginning with a lowercase letter, found '${identifier}'`);
-		if (identifiers.has(identifier)) throw new ClauseError('DuplicateArrayFilter', at, `Found multiple array filters with the same top-level field name ${identifier}`);
-
+	const nodes = readArrayFilters(options.arrayFilters ?? [], options.resolve && ((identifier) => {
 		const list = lists.get(identifier);
-		const resolve: SegmentResolver | undefined = options.resolve && ((prefix, text) => {
-			if (prefix.length === 0) return { isDeclared: true, kind: 'field' };
 
-			return options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text);
-		});
-
-		identifiers.add(identifier);
-		nodes.push({ filter: parseFilterTree(raw, { at, grammar: 'arrayFilter', prefix: [], resolve }), identifier, raw });
-	}
+		return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
+	}));
+	const identifiers = new Set(nodes.map(({ identifier }) => identifier));
 
 	for (const { entries } of clauses) {
 		for (const entry of entries) {
@@ -292,4 +273,33 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 	assertNoConflicts(clauses);
 
 	return { arrayFilters: parseArrayFilters(clauses, raw, options), clauses, form: 'operators', kind: 'update', raw };
+}
+
+/**
+ * Each array filter of `raw` read on its own, with the refusals that need no statement: an object each, one top-level
+ * identifier each, a valid and distinct one, and a filter of the array-filter grammar (no `$expr`, `$where`, `$text`
+ * or `$near`). `resolveFor` gives the schema's reading of an identifier's fields, which only the statement's paths
+ * tell.
+ */
+export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifier: string) => SegmentResolver): ArrayFilterNode[] {
+	const nodes: ArrayFilterNode[] = [];
+	const identifiers = new Set<string>();
+
+	for (const [index, filter] of raw.entries()) {
+		const at = `arrayFilters.${index}`;
+
+		if (!isPlainObject(filter)) throw new ClauseError('InvalidClause', at, 'Each array filter must be an object');
+
+		const [identifier, other] = arrayFilterIdentifiers(filter);
+
+		if (identifier === undefined) throw new ClauseError('InvalidIdentifier', at, 'Cannot use an expression without a top-level field name in arrayFilters');
+		if (other !== undefined) throw new ClauseError('InvalidIdentifier', at, `Error parsing array filter :: caused by :: Expected a single top-level field name, found '${identifier}' and '${other}'`);
+		if (!IdentifierPattern.test(identifier)) throw new ClauseError('InvalidIdentifier', at, `Error parsing array filter :: caused by :: The top-level field name must be an alphanumeric string beginning with a lowercase letter, found '${identifier}'`);
+		if (identifiers.has(identifier)) throw new ClauseError('DuplicateArrayFilter', at, `Found multiple array filters with the same top-level field name ${identifier}`);
+
+		identifiers.add(identifier);
+		nodes.push({ filter: parseFilterTree(filter, { at, grammar: 'arrayFilter', prefix: [], resolve: resolveFor?.(identifier) }), identifier, raw: filter });
+	}
+
+	return nodes;
 }

@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { and, canonical, documentValues, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serialize, storedValues } from './index.js';
+import { cloneClause, isSameClause } from '../testing/index.js';
+import { and, canonical, documentValues, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parsePath, parseProjection, parseUpdate, pathMatcher, serialize, storedValues, valuesAt } from './index.js';
 import { assertDepth } from './shared/walk.js';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value);
@@ -432,5 +433,35 @@ describe('a sparse list of array filters', () => {
 
 		filters.length = 2 ** 32 - 1;
 		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: filters }), { code: 'SparseArray' });
+	});
+});
+
+describe('sparse lists in the helpers', () => {
+	const huge = () => {
+		const list: unknown[] = [];
+
+		list.length = 2 ** 32 - 1;
+		return list;
+	};
+
+	it('refuses or skips a sparse list by the indexes it owns, in milliseconds', () => {
+		const started = performance.now();
+
+		assert.throws(() => valuesAt(huge(), parsePath('a', 'update'), () => true), { code: 'SparseArray' });
+		assert.throws(() => pathMatcher(huge() as string[]), { code: 'SparseArray' });
+		assert.throws(() => parseExpression('$$x', { variables: huge() as string[] }), { code: 'SparseArray' });
+		assert.equal(cloneClause(huge()).length, 2 ** 32 - 1);
+		assert.ok(isSameClause(huge(), huge()));
+		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+
+	it('reads a hole by the list\'s own indexes, not by what Array.prototype holds', () => {
+		Object.defineProperty(Array.prototype, '1', { configurable: true, value: 'inherited', writable: true });
+		try {
+			// eslint-disable-next-line no-sparse-arrays -- The hole is what's tested.
+			assert.throws(() => parseFilter({ a: { $in: [1, , 3] } }), { code: 'SparseArray' });
+		} finally {
+			delete (Array.prototype as unknown as Record<string, unknown>)['1'];
+		}
 	});
 });

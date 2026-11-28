@@ -25,7 +25,7 @@ import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
-import { assertDepth, assertRowLevels, denseEntries, valueDepth } from './shared/walk.js';
+import { assertDense, assertDepth, assertRowLevels, valueDepth } from './shared/walk.js';
 import { parseOperatorUpdate } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { storedValues } from './update/queries.js';
@@ -239,7 +239,8 @@ export function parseProjection(raw: unknown, options: ProjectionParseOptions = 
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
 	assertDepth(raw, '', 'update');
-	for (const [index, filter] of denseEntries(options.arrayFilters ?? [], 'arrayFilters')) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
+	assertDense(options.arrayFilters ?? [], 'arrayFilters');
+	for (const [index, filter] of (options.arrayFilters ?? []).entries()) assertDepth(filter, `arrayFilters.${index}`, 'arrayFilter');
 
 	if (Array.isArray(raw)) return parsePipelineUpdate(raw, options) as UpdateTree<TSchema>;
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(raw)}`);

@@ -3,6 +3,7 @@ import { childPath, FieldPath } from './path.js';
 import { ownEntries } from './shared/objects.js';
 import { Digits } from './shared/segments.js';
 import { valueKind } from './shared/values.js';
+import { sparseList } from './shared/walk.js';
 
 /** A value found below the path a clause stores or compares a whole value at. */
 export interface ValueAt {
@@ -13,7 +14,7 @@ export interface ValueAt {
 /**
  * The values inside `value`, stored or compared whole at `at`, whose paths `match` matches, `value` itself included:
  * each key of an object and each element of a list, at any depth. A DBRef, a date, a regex and a BSON value are
- * values of their own; an element's path holds its index, which names no field.
+ * values of their own; an element's path holds its index, which names no field. A sparse list is refused.
  */
 export function valuesAt(value: unknown, at: FieldPath, match: PathMatch): ValueAt[] {
 	const found: ValueAt[] = [];
@@ -22,8 +23,15 @@ export function valuesAt(value: unknown, at: FieldPath, match: PathMatch): Value
 
 		switch (valueKind(item)) {
 			case 'array':
-				for (const [index, element] of (item as unknown[]).entries()) visit(element, childPath(path, { index, kind: 'index', text: String(index) }));
+			{
+				const list = item as unknown[];
+
+				for (let index = 0; index < list.length; index++) {
+					if (!Object.hasOwn(list, index)) throw sparseList(path.raw, index);
+					visit(list[index], childPath(path, { index, kind: 'index', text: String(index) }));
+				}
 				break;
+			}
 			case 'leaf':
 				break;
 			case 'object':

@@ -1,7 +1,7 @@
 import { ClauseError } from '../errors.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 import { isPlainObject, joinPath, ownEntries } from './objects.js';
-import { denseEntries } from './walk.js';
+import { sparseList } from './walk.js';
 
 /** How a value is read below its path: an object of keys, a list of elements, or a value of its own. */
 export type ValueKind = 'array' | 'leaf' | 'object';
@@ -27,7 +27,10 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 	seen.push(value as object);
 
 	if (Array.isArray(value)) {
-		for (const [index, item] of denseEntries(value, path)) assertLiteral(item, joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
+		for (let index = 0; index < value.length; index++) {
+			if (!Object.hasOwn(value, index)) throw sparseList(path, index);
+			assertLiteral(value[index], joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
+		}
 	} else {
 		const isRef = isDbRef(value as object);
 

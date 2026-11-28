@@ -16,6 +16,17 @@ export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, fil
 export type DepthGrammar = keyof typeof MAX_DEPTH;
 
 /**
+ * Refuses `list` at its first hole, an index it doesn't own: BSON holds no sparse list, so no clause is one, and a
+ * list's `length` may promise far more elements than it holds. A dense list costs one pass; the walks over clauses
+ * check as they go, with {@link sparseList}.
+ */
+export function assertDense(list: readonly unknown[], at: string): void {
+	for (let index = 0; index < list.length; index++) {
+		if (!Object.hasOwn(list, index)) throw sparseList(at, index);
+	}
+}
+
+/**
  * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MAX_DEPTH}, or where one holds itself. The walk
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
  * many times over is walked once.
@@ -44,13 +55,20 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 
 		let height = 1;
 
-		for (const [key, item] of value instanceof Map ? value.entries() : Array.isArray(value) ? denseEntries(value, at) : Object.entries(value)) {
-			// An operator's argument is a list to mongod, written as one or not: a level of its own.
-			if (isExpression && typeof key === 'string' && key.startsWith('$') && !Array.isArray(item)) {
-				if (depth + 1 > limit) throw refuse();
-				height = Math.max(height, 2 + visit(item, depth + 2));
-			} else {
-				height = Math.max(height, 1 + visit(item, depth + 1));
+		if (Array.isArray(value)) {
+			for (let index = 0; index < value.length; index++) {
+				if (!Object.hasOwn(value, index)) throw sparseList(at, index);
+				height = Math.max(height, 1 + visit(value[index], depth + 1));
+			}
+		} else {
+			for (const [key, item] of value instanceof Map ? value.entries() : Object.entries(value)) {
+				// An operator's argument is a list to mongod, written as one or not: a level of its own.
+				if (isExpression && typeof key === 'string' && key.startsWith('$') && !Array.isArray(item)) {
+					if (depth + 1 > limit) throw refuse();
+					height = Math.max(height, 2 + visit(item, depth + 2));
+				} else {
+					height = Math.max(height, 1 + visit(item, depth + 1));
+				}
 			}
 		}
 		open.delete(value);
@@ -76,17 +94,6 @@ export function assertRowLevels(path: FieldPath, levels: number): void {
 	if (path.segments.length + levels > MAX_DEPTH.document) throw new ClauseError('NestingDepth', path.raw, `Document exceeds maximum nesting depth of ${MAX_DEPTH.document}`);
 }
 
-/**
- * `list`'s entries, refusing it at its first hole: BSON holds no sparse list, so no clause is one, and a list's
- * `length` may promise far more elements than it holds. A dense list costs what walking it does.
- */
-export function* denseEntries<T>(list: readonly T[], at: string): Generator<[number, T]> {
-	for (let index = 0; index < list.length; index++) {
-		if (!(index in list)) throw new ClauseError('SparseArray', at, `The list at '${at}' has a hole at ${index}: BSON holds no sparse list`);
-		yield [index, list[index]!];
-	}
-}
-
 function isContainer(value: unknown): value is Map<unknown, unknown> | object {
 	return Array.isArray(value) || value instanceof Map || isPlainObject(value);
 }
@@ -106,6 +113,11 @@ export function mapList<T>(list: readonly T[], map: (item: T, index: number) => 
 	}
 
 	return result ?? list;
+}
+
+/** The refusal of a list at `at` with a hole at `index`. */
+export function sparseList(at: string, index: number): ClauseError {
+	return new ClauseError('SparseArray', at, `The list at '${at}' has a hole at ${index}: BSON holds no sparse list`);
 }
 
 /**

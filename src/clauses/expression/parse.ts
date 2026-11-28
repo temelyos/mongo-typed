@@ -6,6 +6,7 @@ import { EXPR_META_KEYWORDS, EXPR_OPERATORS, isExprOperator } from '../operators
 import { parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath } from '../shared/objects.js';
 import { bsonClass, isBsonValue, isDbRef, numericValue } from '../shared/values.js';
+import { assertDense } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /** A `Map` read as the document BSON sends it as; a plain object as it is. */
@@ -20,6 +21,8 @@ export interface ExpressionScope {
 
 /** The variables in scope: the system ones, and `bound` by what the expression sits in (a `$lookup`'s `let`). */
 export function variablesInScope(bound?: readonly string[]): ReadonlySet<string> | undefined {
+	if (bound) assertDense(bound, 'variables');
+
 	return bound && bound.length > 0 ? new Set([...SystemVariables, ...bound]) : undefined;
 }
 

@@ -1,5 +1,6 @@
 import { ClauseError } from './errors.js';
 import { FieldPath, parsePath, Segment } from './path.js';
+import { assertDense } from './shared/walk.js';
 
 /** Which paths a query or transform acts on: a matcher, or a test of each path. */
 export type PathMatch = ((path: FieldPath) => boolean) | PathMatcher;
@@ -61,6 +62,8 @@ export function matches(match: PathMatch, path: FieldPath): boolean {
  * a schema; `modelClauses(model).pathMatcher` reads it by the model.
  */
 export function pathMatcher(paths: readonly (FieldPath | string)[], options: PathMatcherOptions = {}): PathMatcher {
+	assertDense(paths, 'paths');
+
 	const targets = paths.map(entry => (typeof entry === 'string' ? parsePath(entry, 'update') : entry));
 	const relations = accepted[options.relation ?? 'exact'];
 

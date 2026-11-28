@@ -189,3 +189,16 @@ describe('modelClauses() on extreme finite schemas', () => {
 		assert.ok(performance.now() - started < 2000, `took ${performance.now() - started}ms`);
 	});
 });
+
+describe('modelClauses().pathMatcher() and sparse lists', () => {
+	it('refuses a sparse list of paths in milliseconds', () => {
+		const paths: string[] = [];
+
+		paths.length = 2 ** 32 - 1;
+
+		const started = performance.now();
+
+		assert.throws(() => clauses.pathMatcher(paths), { code: 'SparseArray' });
+		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+});

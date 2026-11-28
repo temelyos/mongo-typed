@@ -266,7 +266,11 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 	const keys = Object.keys(raw);
 	const operators = keys.filter(key => key.startsWith('$')).length;
 
-	if (operators > 0 && operators < keys.length) throw new ClauseError('MixedOperators', '', `An update mixes operators with fields: ${bsonText(raw)}`);
+	if (operators > 0 && operators < keys.length) {
+		const offending = keys.find(key => key.startsWith('$') !== keys[0]!.startsWith('$'))!;
+
+		throw new ClauseError('MixedOperators', '', `An update mixes operators with fields: '${offending}' beside '${keys[0]}'`);
+	}
 	if (keys.length > 0 && operators === 0) throw new ClauseError('InvalidClause', '', 'Update document requires atomic operators');
 
 	const clauses = ownEntries(raw).map(([op, clause]) => parseClause(op, clause, options));

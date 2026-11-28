@@ -2,7 +2,7 @@ import type { DocumentNode, DocumentTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
-import { bsonText, isPlainObject, ownEntries } from '../shared/objects.js';
+import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
 import { valueKind } from '../shared/values.js';
 import { assertDepth, sparseList } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
@@ -62,7 +62,7 @@ function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, bu
  * levels. Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
  */
 export function parseDocumentTree(raw: unknown, options: { resolve?: SegmentResolver } = {}): DocumentTree {
-	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonText(raw)}`);
+	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonType(raw)}`);
 
 	assertDepth(raw, '', 'document');
 

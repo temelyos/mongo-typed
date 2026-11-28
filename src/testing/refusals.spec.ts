@@ -6,8 +6,10 @@ import type { InvalidClause } from './arbitraries.js';
 import type { ParseRefusal } from './refusals.js';
 
 import { canonical, ClauseError, isClauseError, mapValues, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serializeArrayFilters } from '../clauses/index.js';
+import { arbInvalid } from './arbitraries.js';
 import { differential } from './differential.js';
 import { PARSE_REFUSAL_SEEDS, parseRefusals } from './refusals.js';
+import { INVALID_SEEDS } from './seeds.js';
 
 function parse({ arrayFilters, grammar, raw }: InvalidClause): unknown {
 	switch (grammar) {
@@ -242,5 +244,50 @@ describe('skipped array filters', () => {
 		const mapped = mapValues(parseUpdate({ $set: { 'lines.$[e].qty': 1 } }, { arrayFilters: [null, { 'e.sku': 'a' }] }), pathMatcher(['lines.sku']), () => 'b');
 
 		assert.deepEqual(mapped.form === 'operators' && serializeArrayFilters(mapped.arrayFilters), [null, { 'e.sku': 'b' }]);
+	});
+});
+
+describe('refusal details', () => {
+	const secret = 'planted-secret';
+	/** Wordings where mongod prints the value itself (its probes): an unknown type alias. */
+	const printedByMongod = [/^Unknown type name alias: /];
+	const plant = (value: unknown): unknown => {
+		if (typeof value === 'string') return value.startsWith('$') ? value : secret;
+		if (Array.isArray(value)) return value.map(plant);
+		if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plant(item)]));
+
+		return value;
+	};
+	const detail = (seed: InvalidClause) => {
+		try {
+			parse({ ...seed, ...(seed.arrayFilters && { arrayFilters: plant(seed.arrayFilters) as readonly unknown[] }), raw: plant(seed.raw) });
+		} catch (error) {
+			if (isClauseError(error)) return error.detail;
+		}
+		return '';
+	};
+
+	it('print no value a clause holds beyond what mongod\'s own words print', () => {
+		const seeds: InvalidClause[] = [
+			...INVALID_SEEDS,
+			...Object.values(PARSE_REFUSAL_SEEDS).flat(),
+			...fc.sample(arbInvalid(), { numRuns: 500, seed: 3 }),
+			{ code: 'MixedOperators', grammar: 'filter', raw: { email: { $eq: 'ada@example.com', note: 'salary 90000' } } },
+			{ code: 'InvalidOperand', grammar: 'filter', raw: { name: { $elemMatch: 'ada@example.com' } } },
+			{ code: 'MixedOperators', grammar: 'update', raw: { $set: { a: 1 }, note: 'salary' } },
+			{ code: 'InvalidClause', grammar: 'filter', raw: 'ada@example.com' },
+			{ code: 'InvalidClause', grammar: 'document', raw: 'ada@example.com' }
+		];
+
+		for (const seed of seeds) {
+			const words = detail(seed);
+
+			if (!printedByMongod.some(wording => wording.test(words))) assert.ok(!words.includes(secret), words);
+		}
+	});
+
+	it('name the offending key, not its value', () => {
+		assert.equal(detail({ code: 'MixedOperators', grammar: 'filter', raw: { email: { $eq: 'x', note: 'y' } } }), 'The condition at \'email\' mixes operators and fields: \'note\' beside \'$eq\'');
+		assert.equal(detail({ code: 'InvalidOperand', grammar: 'filter', raw: { name: { $elemMatch: 'x' } } }), '$elemMatch needs an Object, got string');
 	});
 });

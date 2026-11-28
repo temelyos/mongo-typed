@@ -4,7 +4,7 @@ import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
-import { bsonText, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
+import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
@@ -140,7 +140,10 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
 		const operators = keys.filter(key => key.startsWith('$')).length;
 
 		if (operators > 0 && operators < keys.length) {
-			throw new ClauseError('MixedOperators', at, `The condition at '${at}' mixes operators and fields: ${bsonText(value)}`);
+			// The first key of the other kind than the first, by name: the value it holds stays out of the words.
+			const offending = keys.find(key => key.startsWith('$') !== keys[0]!.startsWith('$'))!;
+
+			throw new ClauseError('MixedOperators', at, `The condition at '${at}' mixes operators and fields: '${offending}' beside '${keys[0]}'`);
 		}
 
 		if (operators > 0) return parseOperators(value, at, scope, path);
@@ -156,7 +159,7 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
  * operator, otherwise a filter on its fields.
  */
 export function parseElementMatch(value: unknown, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
-	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonText(value)}`);
+	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonType(value)}`);
 	if (isDbRef(value)) {
 		assertLiteral(value, at);
 		return dbRefMatch(value);
@@ -166,7 +169,9 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
 	const fieldOperators = keys.filter(isFieldOperator).length;
 
 	if (fieldOperators > 0 && fieldOperators < keys.length) {
-		throw new ClauseError('MixedOperators', at, `The element condition at '${at}' mixes field operators with fields or filter operators: ${bsonText(value)}`);
+		const offending = keys.find(key => isFieldOperator(key) !== isFieldOperator(keys[0]!))!;
+
+		throw new ClauseError('MixedOperators', at, `The element condition at '${at}' mixes field operators with fields or filter operators: '${offending}' beside '${keys[0]}'`);
 	}
 
 	if (fieldOperators > 0) return { condition: parseOperators(value, at, scope, path), kind: 'condition' };
@@ -180,7 +185,7 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
  * is checked by its rule in `FILTER_OPERATORS`; where the planner refuses a whole filter, `assertQueryPlan` does.
  */
 export function parseFilterTree(raw: unknown, scope: FilterScope = { at: '', grammar: 'filter', prefix: [] }): FilterTree {
-	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', scope.at, `A filter must be an object, got ${bsonText(raw)}`);
+	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', scope.at, `A filter must be an object, got ${bsonType(raw)}`);
 
 	return { clauses: ownEntries(raw).map(([key, value]) => parseClause(key, value, scope)), kind: 'filter', raw };
 }

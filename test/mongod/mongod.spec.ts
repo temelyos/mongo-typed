@@ -155,6 +155,39 @@ describe(`mongod ${version}: the probes`, () => {
 	});
 });
 
+/** The strings `value` holds as values (not keys, operators or references), of four characters or more. */
+function heldStrings(value: unknown, found: string[] = []): string[] {
+	if (typeof value === 'string') {
+		if (value.length >= 4 && !value.startsWith('$')) found.push(value);
+	} else if (Array.isArray(value)) {
+		for (const item of value) heldStrings(item, found);
+	} else if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+		for (const item of Object.values(value)) heldStrings(item, found);
+	}
+
+	return found;
+}
+
+describe(`mongod ${version}: the words of a refusal`, () => {
+	it('print a value the clause holds only where mongod\'s words print it too', () => {
+		const printed: string[] = [];
+
+		for (const probe of cases) {
+			if (!('error' in probe.outcome)) continue;
+
+			const next = answer(probe);
+
+			if (!('code' in next)) continue;
+			for (const held of heldStrings(probe.input)) {
+				// mongod cuts a long value short; its start is enough to tell it printed it.
+				if (next.error.includes(held) && !probe.outcome.error.includes(held.slice(0, 40))) printed.push(`${probe.grammar}: ${probe.name}: '${held}' in ${next.error}`);
+			}
+		}
+
+		assert.deepEqual(printed, []);
+	});
+});
+
 describe(`mongod ${version}: what the parsers accept and refuse`, () => {
 	it('reads each probe as mongod does, or by a named difference', () => {
 		const explained: Record<string, string[]> = Object.fromEntries(Object.keys(differences).map(name => [name, []]));

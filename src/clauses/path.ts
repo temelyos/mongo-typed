@@ -44,10 +44,12 @@ export type SegmentResolver = (prefix: readonly string[], text: string) => Segme
 export const IdentifierPattern = /^[a-z][a-zA-Z0-9]*$/;
 
 /** The path of `segment` below `parent`. */
-export function childPath(parent: FieldPath, segment: Segment): FieldPath {
+/** `parent` and one segment more; with `isDeclared`, whether a schema declares that segment, which a path keeps only while every one is. */
+export function childPath(parent: FieldPath, segment: Segment, isDeclared?: boolean): FieldPath {
 	const segments = [...parent.segments, segment];
+	const declared = isDeclared === undefined ? parent.isDeclared : (parent.isDeclared ?? true) && isDeclared;
 
-	return withDeclared({ field: fieldOfSegments(segments), raw: parent.raw ? `${parent.raw}.${segment.text}` : segment.text, segments }, parent.isDeclared);
+	return withDeclared({ field: fieldOfSegments(segments), raw: parent.raw ? `${parent.raw}.${segment.text}` : segment.text, segments }, declared);
 }
 
 function emptySegmentRefusal(raw: string, grammar: PathGrammar): string {

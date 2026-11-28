@@ -119,3 +119,12 @@ describe('arbUpdate() on a path space', () => {
 		assert.ok(accepted.length >= 450, `${accepted.length} of 500 accepted`);
 	});
 });
+
+describe('modelClauses().parseDocument()', () => {
+	it('tells which of a document\'s paths the model declares', () => {
+		const tree = clauses.parseDocument({ labels: { a: 'x' }, lines: [{ extra: 1, qty: 2 }], note: 'n' });
+		const declared = documentValues(tree).filter(({ value }) => typeof value !== 'object').map(({ path }) => `${path.raw} ${String(path.isDeclared)}`);
+
+		assert.deepEqual(declared, ['labels.a true', 'lines.0.extra false', 'lines.0.qty true', 'note false']);
+	});
+});

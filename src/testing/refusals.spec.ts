@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import type { InvalidClause } from './arbitraries.js';
 import type { ParseRefusal } from './refusals.js';
 
-import { ClauseError, isClauseError, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
+import { canonical, ClauseError, isClauseError, mapValues, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serializeArrayFilters } from '../clauses/index.js';
 import { differential } from './differential.js';
 import { PARSE_REFUSAL_SEEDS, parseRefusals } from './refusals.js';
 
@@ -192,12 +192,12 @@ describe('parseArrayFilters()', () => {
 		] as const) {
 			assert.throws(() => parseArrayFilters(filters), { code }, JSON.stringify(filters));
 		}
-		assert.deepEqual(parseArrayFilters([{ 'e.qty': { $gt: 1 } }]).map(({ identifier }) => identifier), ['e']);
+		assert.deepEqual(parseArrayFilters([{ 'e.qty': { $gt: 1 } }]).map(entry => ('identifier' in entry ? entry.identifier : entry.kind)), ['e']);
 	});
 
 	it('passes a null array filter over, as mongod does', () => {
-		assert.deepEqual(parseArrayFilters([null]), []);
-		assert.deepEqual(parseArrayFilters([{ e: 1 }, null]).map(({ identifier }) => identifier), ['e']);
+		assert.deepEqual(parseArrayFilters([null]), [{ kind: 'skipped', raw: null }]);
+		assert.deepEqual(parseArrayFilters([{ e: 1 }, null]).map(entry => ('identifier' in entry ? entry.identifier : entry.kind)), ['e', 'skipped']);
 		assert.deepEqual(parseUpdate({ $set: { a: 1 } }, { arrayFilters: [null, null] }).kind, 'update');
 		assert.deepEqual(parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ e: 1 }, null] }).kind, 'update');
 		// The identifier the statement uses still has no filter: mongod's words.
@@ -210,5 +210,37 @@ describe('parseArrayFilters()', () => {
 		assert.throws(() => parseUpdate({ $set: { a: 1 } }, { arrayFilters: [{ e: 1 }] }), { code: 'UnusedArrayFilter' });
 		assert.throws(() => parseUpdate({ $set: { 'a.$[f]': 1 } }, { arrayFilters: [{ e: 1 }] }), { code: 'MissingArrayFilter' });
 		assert.throws(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ $where: 'true', e: 1 }] }), { code: 'InvalidClause' });
+	});
+});
+
+describe('skipped array filters', () => {
+	it('read undefined as null, as the driver sends it', () => {
+		assert.deepEqual(parseArrayFilters([undefined]), [{ kind: 'skipped', raw: undefined }]);
+		assert.doesNotThrow(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [undefined, { e: 1 }] }));
+	});
+
+	it('let a pipeline take a list of only null or undefined filters, as mongod does', () => {
+		assert.doesNotThrow(() => parseUpdate([{ $set: { a: 1 } }], { arrayFilters: [null] }));
+		assert.doesNotThrow(() => parseUpdate([{ $set: { a: 1 } }], { arrayFilters: [undefined, null] }));
+		assert.throws(() => parseUpdate([{ $set: { a: 1 } }], { arrayFilters: [null, { e: 1 }] }), { message: 'arrayFilters may not be specified for pipeline-style updates' });
+	});
+
+	it('write the list back exactly, after mapValues and canonical too', () => {
+		for (const [update, arrayFilters] of [
+			[{ $set: { 'a.$[e]': 1 } }, [null, { e: 1 }]],
+			[{ $set: { 'a.$[e].x': 1, 'b.$[f]': 2 } }, [{ e: 1 }, null, { f: 2 }]],
+			[{ $set: { 'a.$[e]': 1 } }, [undefined, { e: 1 }]]
+		] as const) {
+			const tree = parseUpdate(update, { arrayFilters });
+			const lists = (each: typeof tree) => (each.form === 'operators' ? serializeArrayFilters(each.arrayFilters) : []);
+
+			assert.deepEqual(lists(tree), arrayFilters);
+			assert.deepEqual(lists(canonical(tree)), arrayFilters);
+			assert.deepEqual(lists(mapValues(tree, () => true, ({ value }) => value)), arrayFilters);
+		}
+
+		const mapped = mapValues(parseUpdate({ $set: { 'lines.$[e].qty': 1 } }, { arrayFilters: [null, { 'e.sku': 'a' }] }), pathMatcher(['lines.sku']), () => 'b');
+
+		assert.deepEqual(mapped.form === 'operators' && serializeArrayFilters(mapped.arrayFilters), [null, { 'e.sku': 'b' }]);
 	});
 });

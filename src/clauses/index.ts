@@ -6,7 +6,7 @@ import type { FilterTree } from './filter/nodes.js';
 import type { FilterValueOptions } from './filter/transforms.js';
 import type { ProjectionTree } from './projection/nodes.js';
 import type { ValueSite } from './sites.js';
-import type { ArrayFilterNode, UpdateTree } from './update/nodes.js';
+import type { ArrayFilterEntry, ArrayFilterNode, UpdateTree } from './update/nodes.js';
 
 import { canonicalDocument, canonicalExpression, canonicalFilter, canonicalProjection, canonicalUpdate } from './canonical.js';
 import { parseDocumentTree } from './document/parse.js';
@@ -211,7 +211,7 @@ export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterT
  * are `parseUpdate`'s; so is reading an identifier's fields by a schema, which only the statement's paths place, so
  * they are read here as without one.
  */
-export function parseArrayFilters(raw: unknown): ArrayFilterNode[] {
+export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
 	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
 
 	assertDense(raw, 'arrayFilters');
@@ -287,4 +287,11 @@ export function serialize(tree: ClauseTree): unknown {
 		case 'update': return serializeUpdate(tree);
 		default: return serializeExpression(tree as ExpressionNode);
 	}
+}
+/**
+ * An update's `arrayFilters` written back as a list, each entry as given where untouched: a filter by `serialize`, a
+ * skipped `null` or `undefined` as it was, in its place.
+ */
+export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
+	return entries.map(entry => ('kind' in entry ? entry.raw : serialize(entry)));
 }

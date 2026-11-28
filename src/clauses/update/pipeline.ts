@@ -49,7 +49,8 @@ function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>,
  * a stage an update takes, each refused as mongod refuses it. An empty pipeline changes nothing, which mongod takes.
  */
 export function parsePipelineUpdate(raw: readonly unknown[], options: { arrayFilters?: readonly unknown[], resolve?: SegmentResolver, variables?: readonly string[] }): PipelineUpdateTree {
-	if (options.arrayFilters && options.arrayFilters.length > 0) throw new ClauseError('PipelineStage', '', 'arrayFilters may not be specified for pipeline-style updates');
+	// A null or undefined array filter mongod passes over, so only a filter counts.
+	if (options.arrayFilters?.some(filter => filter !== null && filter !== undefined)) throw new ClauseError('PipelineStage', '', 'arrayFilters may not be specified for pipeline-style updates');
 	if (!raw.every(isPlainObject)) throw new ClauseError('PipelineStage', '', 'Each element of the \'pipeline\' array must be an object');
 
 	return { form: 'pipeline', kind: 'update', raw, stages: raw.map((stage, index) => parseStage(stage as Record<string, unknown>, index, options.resolve, variablesInScope(options.variables))) };

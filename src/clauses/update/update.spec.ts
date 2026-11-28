@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../errors.js';
 
-import { canonical, mapValues, parseUpdate, pathMatcher, serialize, storedValues, writes } from '../index.js';
+import { canonical, mapValues, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {
 	assert.throws(() => parseUpdate(update, { arrayFilters }), { code, ...(message !== undefined && { message }) }, JSON.stringify(update));
@@ -28,7 +28,7 @@ describe('parseUpdate()', () => {
 		const tree = parseUpdate({ $set: { 'lines.$[].seen': true, 'lines.$[e].qty': 1, 'tags.$': 'x' } }, { arrayFilters: [{ $or: [{ 'e.sku': 'a' }, { 'e.sku': 'b' }] }] });
 
 		assert.equal(tree.form, 'operators');
-		assert.deepEqual(tree.arrayFilters.map(node => node.identifier), ['e']);
+		assert.deepEqual(tree.arrayFilters.map(node => ('identifier' in node ? node.identifier : undefined)), ['e']);
 		assert.deepEqual(writes(tree).map(({ path }) => path.field), ['lines.seen', 'lines.qty', 'tags']);
 	});
 
@@ -106,7 +106,7 @@ describe('mapValues() on an update', () => {
 		const mapped = mapValues(tree, pathMatcher(['lines.productId', 'members.userId', 'orders.productId', 'owner._id']), ({ value }) => (typeof value === 'string' ? value.toUpperCase() : value));
 
 		assert.deepEqual(serialize(mapped), { $pull: { members: { userId: 'U' } }, $push: { orders: { productId: 'P' } }, $set: { 'lines.$[e].productId': 'Q', 'owner': { _id: 'O', name: 'n' } } });
-		assert.deepEqual(mapped.form === 'operators' && mapped.arrayFilters.map(node => serialize(node)), [{ 'e.productId': 'R' }]);
+		assert.deepEqual(mapped.form === 'operators' && serializeArrayFilters(mapped.arrayFilters), [{ 'e.productId': 'R' }]);
 		assert.equal(mapValues(tree, pathMatcher(['other']), () => 'x'), tree);
 	});
 });

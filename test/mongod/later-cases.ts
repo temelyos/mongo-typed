@@ -290,7 +290,9 @@ function roundSeven(): ProbeCase[] {
 		['a null array filter beside a used one', { $set: { 'a.$[e]': 1 } }, [{ e: 1 }, null as unknown as object]],
 		['a null array filter, no identifier used', { $set: { a: 1 } }, [null as unknown as object]],
 		['only a null array filter, an identifier used', { $set: { 'a.$[e]': 1 } }, [null as unknown as object]],
-		['two null array filters', { $set: { a: 1 } }, [null as unknown as object, null as unknown as object]]
+		['two null array filters', { $set: { a: 1 } }, [null as unknown as object, null as unknown as object]],
+		['a pipeline with a null array filter', [{ $set: { a: 1 } }], [null as unknown as object]],
+		['an undefined array filter beside a used one', { $set: { 'a.$[e]': 1 } }, [undefined as unknown as object, { e: 1 }]]
 	];
 
 	return updates.map(([name, raw, arrayFilters]) => ({ arrayFilters, grammar: 'update' as const, name, raw }));

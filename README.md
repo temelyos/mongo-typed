@@ -227,8 +227,9 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   depth (`UpdateParseOptions`).
 - `parseProjection(raw, { grammar: 'aggregation' })` reads a `$project` stage's projection; the default is a find's.
 - `parseArrayFilters(raw)` reads an update's `arrayFilters` on their own, with every refusal that needs no statement
-  (each an object with one valid, distinct identifier, of the array-filter grammar, within its depth; a `null` one
-  passed over, as mongod does). An identifier
+  (each an object with one valid, distinct identifier, of the array-filter grammar, within its depth; a `null` or `undefined` one
+  passed over, as mongod does, a `skipped` entry in its place). `serializeArrayFilters(entries)` writes the list back
+  exactly, `null`s and `undefined`s where they were. An identifier
   no filter defines, or a filter no path uses, needs the statement: `parseUpdate` refuses those.
 
 A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,

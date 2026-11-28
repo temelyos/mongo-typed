@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
-import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serialize, writes } from '../clauses/index.js';
+import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serializeArrayFilters, writes } from '../clauses/index.js';
 import { arbUpdate } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
@@ -58,7 +58,7 @@ describe('modelClauses()', () => {
 		const mapped = mapValues(update, pathMatcher(['lines.productId']), () => 'P');
 
 		assert.deepEqual(writes(update).map(({ path }) => path.field), ['lines.qty']);
-		assert.deepEqual(mapped.form === 'operators' && mapped.arrayFilters.map(node => serialize(node)), [{ 'e.productId': 'P' }]);
+		assert.deepEqual(mapped.form === 'operators' && serializeArrayFilters(mapped.arrayFilters), [{ 'e.productId': 'P' }]);
 	});
 
 	it('reads a matcher\'s paths by the model, so a record key in digits matches only itself', () => {
@@ -205,7 +205,7 @@ describe('modelClauses().pathMatcher() and sparse lists', () => {
 
 describe('modelClauses().parseArrayFilters()', () => {
 	it('reads array filters on their own', () => {
-		assert.deepEqual(clauses.parseArrayFilters([{ 'l.qty': { $gt: 1 } }]).map(({ identifier }) => identifier), ['l']);
+		assert.deepEqual(clauses.parseArrayFilters([{ 'l.qty': { $gt: 1 } }]).map(entry => ('identifier' in entry ? entry.identifier : entry.kind)), ['l']);
 		assert.throws(() => clauses.parseArrayFilters([{ L: 1 }]), { code: 'InvalidIdentifier' });
 	});
 });

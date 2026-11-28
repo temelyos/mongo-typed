@@ -1,4 +1,4 @@
-import type { ArrayFilterNode, OperatorUpdateTree, UpdateClause, UpdateEntry } from './nodes.js';
+import type { ArrayFilterEntry, ArrayFilterNode, OperatorUpdateTree, UpdateClause, UpdateEntry } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
@@ -102,13 +102,14 @@ function listsByIdentifier(clauses: readonly UpdateClause[]): Map<string, readon
 	return lists;
 }
 
-function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterNode[] {
+function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterEntry[] {
 	const lists = listsByIdentifier(clauses);
-	const nodes = readArrayFilters(options.arrayFilters ?? [], options.resolve && ((identifier) => {
+	const entries = readArrayFilters(options.arrayFilters ?? [], options.resolve && ((identifier) => {
 		const list = lists.get(identifier);
 
 		return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
 	}));
+	const nodes = entries.filter((entry): entry is ArrayFilterNode => !('kind' in entry));
 	const identifiers = new Set(nodes.map(({ identifier }) => identifier));
 
 	for (const { entries } of clauses) {
@@ -127,7 +128,7 @@ function parseArrayFilters(clauses: readonly UpdateClause[], update: object, opt
 
 	if (unused) throw new ClauseError('UnusedArrayFilter', '', `The array filter for identifier '${unused.identifier}' was not used in the update ${bsonText(update)}`);
 
-	return nodes;
+	return entries;
 }
 
 function parseClause(op: string, clause: unknown, options: OperatorParseOptions): UpdateClause {
@@ -276,20 +277,24 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 }
 
 /**
- * Each array filter of `raw` read on its own, with the refusals that need no statement: an object each (`null` passed
- * over, as mongod does), one top-level identifier each, a valid and distinct one, and a filter of the array-filter
+ * Each array filter of `raw` read on its own, with the refusals that need no statement: an object each (`null` or
+ * `undefined` passed over, as mongod does, a skipped node in its place), one top-level identifier each, a valid and distinct one, and a filter of the array-filter
  * grammar (no `$expr`, `$where`, `$text`, `$jsonSchema` or `$near`). `resolveFor` gives the schema's reading of an identifier's fields, which only the statement's paths
  * tell.
  */
-export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifier: string) => SegmentResolver): ArrayFilterNode[] {
-	const nodes: ArrayFilterNode[] = [];
+export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifier: string) => SegmentResolver): ArrayFilterEntry[] {
+	const nodes: ArrayFilterEntry[] = [];
 	const identifiers = new Set<string>();
 
 	for (const [index, filter] of raw.entries()) {
 		const at = `arrayFilters.${index}`;
 
-		// mongod passes a null array filter over: it filters nothing, and an identifier it can't define stays missing.
-		if (filter === null) continue;
+		// mongod passes a null array filter over (the driver sends undefined as null): it filters nothing, and an
+		// identifier it can't define stays missing. Its node keeps its place, so the list writes back as given.
+		if (filter === null || filter === undefined) {
+			nodes.push({ kind: 'skipped', raw: filter });
+			continue;
+		}
 		if (!isPlainObject(filter)) throw new ClauseError('InvalidClause', at, 'Each array filter must be an object');
 
 		const [identifier, other] = arrayFilterIdentifiers(filter);

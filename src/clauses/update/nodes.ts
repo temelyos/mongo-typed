@@ -4,6 +4,9 @@ import type { UpdateOperatorName } from '../operators/update.js';
 import type { FieldPath } from '../path.js';
 import type { ProjectionTree } from '../projection/nodes.js';
 
+/** One entry of an update's `arrayFilters`: a filter, or a `null` or `undefined` one mongod passes over, kept so the list writes back as given. */
+export type ArrayFilterEntry = ArrayFilterNode | SkippedArrayFilterNode;
+
 /** An array filter: the identifier its paths start with, and the filter on the elements `$[identifier]` reaches. */
 export interface ArrayFilterNode {
 	filter: FilterTree,
@@ -11,9 +14,9 @@ export interface ArrayFilterNode {
 	raw?: object
 }
 
-/** An update given as operators: its clauses, one per operator, in order, and its array filters. */
+/** An update given as operators: its clauses, one per operator, in order, and its array filters, as given. */
 export interface OperatorUpdateTree<TSchema = unknown> {
-	arrayFilters: readonly ArrayFilterNode[],
+	arrayFilters: readonly ArrayFilterEntry[],
 	clauses: readonly UpdateClause[],
 	form: 'operators',
 	kind: 'update',
@@ -30,6 +33,12 @@ export interface PipelineUpdateTree<TSchema = unknown> {
 	/** @internal Carries the schema's type; never set. */
 	readonly schema?: TSchema,
 	stages: readonly StageNode[]
+}
+
+/** A `null` or `undefined` array filter: it defines no identifier, and queries and transforms pass it over. */
+export interface SkippedArrayFilterNode {
+	kind: 'skipped',
+	raw: null | undefined
 }
 
 /** A field an `$addFields` or `$set` stage writes: an expression, or an object of fields below it. */

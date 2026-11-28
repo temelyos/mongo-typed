@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { ClauseTree, ValueSite } from './index.js';
 
 import { arbDocument, arbExpression, arbFilter, arbInvalid, arbProjection, arbUpdate, cloneClause, isSameClause } from '../testing/index.js';
-import { and, canonical, isClauseError, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from './index.js';
+import { and, canonical, isClauseError, mapValues, or, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize, serializeArrayFilters } from './index.js';
 
 const NUM_RUNS = 400;
 
@@ -106,7 +106,7 @@ describe('acceptance: closure', () => {
 			if (!tree) return;
 
 			for (const result of [mapValues(tree, () => true, changeEach), canonical(tree)]) {
-				parseUpdate(serialize(result), { arrayFilters: result.form === 'operators' ? result.arrayFilters.map(node => serialize(node)) : undefined });
+				parseUpdate(serialize(result), { arrayFilters: result.form === 'operators' ? serializeArrayFilters(result.arrayFilters) : undefined });
 			}
 		}), { numRuns: NUM_RUNS });
 

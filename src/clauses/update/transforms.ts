@@ -1,7 +1,7 @@
 import type { ExpressionNode } from '../expression/nodes.js';
 import type { ProjectionEntry } from '../projection/nodes.js';
 import type { ValueTake } from '../sites.js';
-import type { ArrayFilterNode, StageField, StageNode, UpdateClause, UpdateEntry, UpdateTree } from './nodes.js';
+import type { ArrayFilterEntry, StageField, StageNode, UpdateClause, UpdateEntry, UpdateTree } from './nodes.js';
 
 import { RootContext } from '../context.js';
 import { constantNode, constantOf } from '../expression/constant.js';
@@ -31,7 +31,9 @@ function listBase(clauses: readonly UpdateClause[], identifier: string): FieldPa
 }
 
 /** An array filter's paths read from the list its identifier names: `e.sku` under `lines.$[e]` is `lines.$[e].sku`. */
-function mapArrayFilter(node: ArrayFilterNode, clauses: readonly UpdateClause[], match: PathMatch, take: ValueTake): ArrayFilterNode {
+function mapArrayFilter(node: ArrayFilterEntry, clauses: readonly UpdateClause[], match: PathMatch, take: ValueTake): ArrayFilterEntry {
+	if ('kind' in node) return node;
+
 	const base = listBase(clauses, node.identifier);
 
 	if (!base) return node;

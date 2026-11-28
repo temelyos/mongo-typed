@@ -140,7 +140,7 @@ export function canonicalUpdate<TSchema>(update: UpdateTree<TSchema>): UpdateTre
 	if (update.form === 'pipeline') return { form: 'pipeline', kind: 'update', stages: update.stages.map(canonicalStage) };
 
 	return {
-		arrayFilters: update.arrayFilters.map(({ filter, identifier }) => ({ filter: canonicalFilter(filter), identifier })),
+		arrayFilters: update.arrayFilters.map(entry => ('kind' in entry ? entry : { filter: canonicalFilter(entry.filter), identifier: entry.identifier })),
 		clauses: update.clauses.map(({ entries, op }) => ({ entries: entries.map(canonicalEntry), op })),
 		form: 'operators',
 		kind: 'update'

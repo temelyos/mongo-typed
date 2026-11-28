@@ -1,8 +1,11 @@
 import { isPlainObject } from './shared/objects.js';
-import { isSameNumber } from './shared/values.js';
+import { bsonClass, isSameNumber } from './shared/values.js';
 
 /** How two strings compare as one under a collation. */
 export type BsonEquals = (left: unknown, right: unknown) => boolean;
+
+/** A field of a BSON value, read by name. */
+type Fields = Readonly<Record<string, unknown>>;
 
 /**
  * How strictly two values are compared:
@@ -13,6 +16,36 @@ export type BsonEquals = (left: unknown, right: unknown) => boolean;
  * - `write`, as what a store keeps: BSON types (`1` and `Long(1)` differ), prototypes and key order all count.
  */
 type Strictness = 'bson' | 'sent' | 'value' | 'write';
+
+/**
+ * How two values of one BSON class compare, as mongod compares them, by every part it compares: for each class whose
+ * `equals` or `toJSON` leaves a part out, or that has neither. `undefined` where a value isn't shaped as bson 7's.
+ */
+const bsonRules: Readonly<Record<string, (a: Fields, b: Fields, strictness: Strictness) => boolean | undefined>> = {
+	// Its `toJSON` gives the bytes alone: mongod compares the length, the subtype, then the bytes. A UUID is one too.
+	Binary: (a, b) => {
+		const [left, right] = [binaryOf(a), binaryOf(b)];
+
+		return left && right && left.subType === right.subType && isSameBytes(left.bytes, right.bytes);
+	},
+	BSONRegExp: (a, b) => a['pattern'] === b['pattern'] && a['options'] === b['options'],
+	BSONSymbol: (a, b) => a['value'] === b['value'],
+	// Code with a scope is a type of its own: code alone and code with a scope never compare as one.
+	Code: (a, b, strictness) => a['code'] === b['code'] && ((a['scope'] ?? null) === null ? (b['scope'] ?? null) === null : (b['scope'] ?? null) !== null && isSame(a['scope'], b['scope'], strictness)),
+	DBRef: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'], b['fields'], strictness),
+	MaxKey: () => true,
+	MinKey: () => true,
+	Timestamp: (a, b) => a['t'] === b['t'] && a['i'] === b['i']
+};
+
+/** A BSON Binary's subtype and bytes, as bson 7 holds them (`sub_type`, and `buffer` up to `position`). */
+function binaryOf(value: Fields): { bytes: Uint8Array, subType: number } | undefined {
+	const { buffer, position, sub_type: subType } = value;
+
+	if (typeof subType !== 'number' || typeof position !== 'number' || !(buffer instanceof Uint8Array)) return undefined;
+
+	return { bytes: buffer.subarray(0, position), subType };
+}
 
 function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEquals): boolean {
 	// The driver sends undefined as null: one is the same as the other, and as nothing else.
@@ -59,20 +92,30 @@ export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean
 	return isSame(a, b, 'bson', equals);
 }
 
-/** Two values that are neither lists nor plain objects: dates by time, regexes by source and flags, bytes by content, a class's values by its `equals`. */
+/** Whether two views hold the same bytes. */
+function isSameBytes(a: ArrayBufferView, b: ArrayBufferView): boolean {
+	if (a.byteLength !== b.byteLength) return false;
+
+	const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+	const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+
+	return left.every((byte, index) => byte === right[index]);
+}
+
+/**
+ * Two values that are neither lists nor plain objects: dates by time, regexes by source and flags, bytes by content,
+ * a BSON class's values by its rule (see `bsonRules`), then by its `equals`.
+ */
 function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 	if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
 	if (a instanceof RegExp || b instanceof RegExp) return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+	if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) return ArrayBuffer.isView(a) && ArrayBuffer.isView(b) && isSameBytes(a, b);
 
-	if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
-		if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b) || a.byteLength !== b.byteLength) return false;
+	const type = bsonClass(a);
+	const rule = type !== undefined && type === bsonClass(b) ? bsonRules[type] : undefined;
+	const ruled = rule?.(a as Fields, b as Fields, strictness);
 
-		const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-		const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-
-		return left.every((byte, index) => byte === right[index]);
-	}
-
+	if (ruled !== undefined) return ruled;
 	if (Object.getPrototypeOf(a) === Object.getPrototypeOf(b) && typeof (a as { equals?: unknown }).equals === 'function') return (a as { equals(other: unknown): boolean }).equals(b);
 	// What a store keeps of a value with no `equals` is unknown: only the same object is the same write.
 	if (strictness === 'write') return false;

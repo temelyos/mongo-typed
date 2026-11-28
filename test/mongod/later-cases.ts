@@ -174,8 +174,36 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...documents.map(([name, raw]) => ({ grammar: 'document' as const, name, raw })),
 		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
 		...roundThree(bson),
-		...roundFour(bson)
+		...roundFour(bson),
+		...roundFive()
 	];
+}
+
+/** The pre-release probes: upsert depth through an empty $each and constants inside expressions. */
+function roundFive(): ProbeCase[] {
+	const upserts: [string, unknown][] = [];
+
+	for (const count of [178, 179, 180, 181]) {
+		upserts.push(
+			[`$push an empty $each on a path of ${count} segments`, { $push: { [segments(count)]: { $each: [] } } }],
+			[`$addToSet an empty $each on a path of ${count} segments`, { $addToSet: { [segments(count)]: { $each: [] } } }]
+		);
+	}
+	for (const depth of [179, 180, 181]) {
+		upserts.push(
+			[`pipeline $replaceWith a $literal of depth ${depth}`, [{ $replaceWith: { $literal: nestedObject(depth) } }]],
+			[`pipeline $replaceRoot a $literal of depth ${depth}`, [{ $replaceRoot: { newRoot: { $literal: nestedObject(depth) } } }]],
+			[`pipeline $replaceWith a document of depth ${depth}`, [{ $replaceWith: nestedObject(depth) }]]
+		);
+	}
+	for (const depth of [178, 179, 180]) {
+		upserts.push(
+			[`pipeline $set a $mergeObjects of depth ${depth}`, [{ $set: { a: { $mergeObjects: [nestedObject(depth), { b: 1 }] } } }]],
+			[`pipeline $set a $literal of depth ${depth}`, [{ $set: { a: { $literal: nestedObject(depth) } } }]]
+		);
+	}
+
+	return upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }));
 }
 
 /** The release round's probes: upsert depth by operator, DBRefs in expressions, $jsonSchema and $bits* widths. */

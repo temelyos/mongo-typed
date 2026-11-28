@@ -4,6 +4,12 @@ import { bsonClass, isSameNumber } from './shared/values.js';
 /** How two strings compare as one under a collation. */
 export type BsonEquals = (left: unknown, right: unknown) => boolean;
 
+/** How two values of one BSON class compare: `isShaped`, whether a value holds the fields `compare` reads, as bson 7's does. */
+interface BsonRule {
+	compare(a: Fields, b: Fields, strictness: Strictness): boolean,
+	isShaped(value: Fields): boolean
+}
+
 /** A field of a BSON value, read by name. */
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -19,27 +25,46 @@ type Strictness = 'bson' | 'sent' | 'value' | 'write';
 
 /**
  * How two values of one BSON class compare, as mongod compares them, by every part it compares: for each class whose
- * `equals` or `toJSON` leaves a part out, or that has neither. `undefined` where a value isn't shaped as bson 7's.
+ * `equals` or `toJSON` leaves a part out, or that has neither. A value not shaped as bson 7's is left to its `equals`.
  */
-const bsonRules: Readonly<Record<string, (a: Fields, b: Fields, strictness: Strictness) => boolean | undefined>> = {
+const bsonRules: Readonly<Record<string, BsonRule>> = {
 	// Its `toJSON` gives the bytes alone: mongod compares the length, the subtype, then the bytes. A UUID is one too.
-	Binary: (a, b) => {
-		const [left, right] = [binaryOf(a), binaryOf(b)];
+	Binary: {
+		compare: (a, b) => {
+			const [left, right] = [binaryOf(a)!, binaryOf(b)!];
 
-		return left && right && left.subType === right.subType && isSameBytes(left.bytes, right.bytes);
+			return left.subType === right.subType && isSameBytes(left.bytes, right.bytes);
+		},
+		isShaped: value => binaryOf(value) !== undefined
 	},
-	BSONRegExp: (a, b) => a['pattern'] === b['pattern'] && a['options'] === b['options'],
-	BSONSymbol: (a, b) => a['value'] === b['value'],
+	BSONRegExp: {
+		compare: (a, b) => a['pattern'] === b['pattern'] && a['options'] === b['options'],
+		isShaped: value => typeof value['pattern'] === 'string' && typeof value['options'] === 'string'
+	},
+	BSONSymbol: {
+		compare: (a, b) => a['value'] === b['value'],
+		isShaped: value => typeof value['value'] === 'string'
+	},
 	// Code with a scope is a type of its own: code alone and code with a scope never compare as one.
-	Code: (a, b, strictness) => a['code'] === b['code'] && ((a['scope'] ?? null) === null ? (b['scope'] ?? null) === null : (b['scope'] ?? null) !== null && isSame(a['scope'], b['scope'], strictness)),
-	DBRef: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'], b['fields'], strictness),
-	MaxKey: () => true,
-	MinKey: () => true,
-	Timestamp: (a, b) => a['t'] === b['t'] && a['i'] === b['i']
+	Code: {
+		compare: (a, b, strictness) => a['code'] === b['code'] && ((a['scope'] ?? null) === null ? (b['scope'] ?? null) === null : (b['scope'] ?? null) !== null && isSame(a['scope'], b['scope'], strictness)),
+		isShaped: value => typeof value['code'] === 'string'
+	},
+	DBRef: {
+		compare: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'] ?? {}, b['fields'] ?? {}, strictness),
+		isShaped: value => typeof value['collection'] === 'string' && value['oid'] !== undefined && (value['db'] === undefined || typeof value['db'] === 'string')
+	},
+	// No fields: every value of one is the same.
+	MaxKey: { compare: () => true, isShaped: () => true },
+	MinKey: { compare: () => true, isShaped: () => true },
+	Timestamp: {
+		compare: (a, b) => a['t'] === b['t'] && a['i'] === b['i'],
+		isShaped: value => typeof value['t'] === 'number' && typeof value['i'] === 'number'
+	}
 };
 
 /** A BSON Binary's subtype and bytes, as bson 7 holds them (`sub_type`, and `buffer` up to `position`). */
-function binaryOf(value: Fields): { bytes: Uint8Array, subType: number } | undefined {
+function binaryOf(value: Fields): undefined | { bytes: Uint8Array, subType: number } {
 	const { buffer, position, sub_type: subType } = value;
 
 	if (typeof subType !== 'number' || typeof position !== 'number' || !(buffer instanceof Uint8Array)) return undefined;
@@ -113,9 +138,8 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 
 	const type = bsonClass(a);
 	const rule = type !== undefined && type === bsonClass(b) ? bsonRules[type] : undefined;
-	const ruled = rule?.(a as Fields, b as Fields, strictness);
 
-	if (ruled !== undefined) return ruled;
+	if (rule?.isShaped(a as Fields) && rule.isShaped(b as Fields)) return rule.compare(a as Fields, b as Fields, strictness);
 	if (Object.getPrototypeOf(a) === Object.getPrototypeOf(b) && typeof (a as { equals?: unknown }).equals === 'function') return (a as { equals(other: unknown): boolean }).equals(b);
 	// What a store keeps of a value with no `equals` is unknown: only the same object is the same write.
 	if (strictness === 'write') return false;

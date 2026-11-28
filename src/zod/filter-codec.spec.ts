@@ -363,11 +363,22 @@ describe('filterCodec() with forbiddenPaths', () => {
 		}
 	});
 
-	it('checks what an $expr reads where it names its fields, from a trusted caller', () => {
+	it('refuses every $expr, as one reading an ancestor or the whole row reads the forbidden field too', () => {
 		const schema = filterCodec(account, { forbiddenPaths: ['config.password'] });
+		const message = 'Filter references fields through an operator forbiddenPaths cannot check.';
 
-		assert.deepEqual(refused(schema, { $expr: { $eq: ['$config.password', 'x'] } }), ['Filter references a forbidden field.']);
-		assert.equal(schema.safeParse({ $expr: { $eq: ['$config.theme', 'x'] } }).success, true);
+		for (const filter of [
+			{ $expr: { $eq: ['$config.theme', 'x'] } },
+			{ $expr: { $eq: ['$config', { password: 'x' }] } },
+			{ $expr: { $eq: ['$$ROOT', {}] } },
+			{ $or: [{ name: 'a' }, { $expr: { $eq: [1, 1] } }] }
+		]) {
+			assert.deepEqual(refused(schema, filter), [message], JSON.stringify(filter));
+		}
+	});
+
+	it('takes $text, as 1.x did', () => {
+		assert.equal(filterCodec(account, { forbiddenPaths: ['config.password'] }).safeParse({ $text: { $search: 'x' } }).success, true);
 	});
 
 	it('refuses a __proto__ key at the top of the filter, which a record parse would drop', () => {
@@ -387,6 +398,19 @@ describe('filterCodec() with forbiddenPaths', () => {
 		const schema = filterCodec(z.object({ data: z.json() }));
 
 		assert.equal(schema.safeParse({ 'data.a.b.c.d': 1, 'data.x': { $gt: 1 } }).success, true);
+	});
+
+	it('reads a 10-segment path on z.json() and on a lazy union of itself in milliseconds', () => {
+		type Node = Node[] | Record<string, Node> | string | { left: Node, right: Node };
+		const node: z.ZodType<Node> = z.lazy(() => z.union([z.array(node), z.array(z.array(node)), z.record(z.string(), node), z.object({ left: node, right: node }), z.string()]));
+		const path = 'meta.k0.k1.k2.k3.k4.k5.k6.k7.k8';
+
+		for (const model of [z.object({ meta: z.json() }), z.object({ meta: node })]) {
+			const started = performance.now();
+
+			assert.equal(filterCodec(model).safeParse({ [`${path}.0.left`]: { $gt: 'a' }, [path]: 1 }).success, true);
+			assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+		}
 	});
 
 	it('leaves a DBRef on a date or codec field as it is', () => {

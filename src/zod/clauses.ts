@@ -56,6 +56,7 @@ export function modelClauses<TModel extends z.ZodType<object>>(model: TModel): M
 /**
  * The paths `model` declares, up to `depth` fields deep, each with what it holds, for the arbitraries of
  * `mongo-typed/testing` to draw from. A list's element fields sit at the list's path; a record's keys are left to draw.
+ * A schema of itself is followed field by field to `depth`; within one field, met again, it stops.
  */
 export function pathSpace(model: z.ZodType, depth = 4): PathSpace {
 	const found: PathSpaceEntry[] = [];
@@ -85,7 +86,7 @@ export function pathSpace(model: z.ZodType, depth = 4): PathSpace {
 				break;
 			case 'object':
 				add('object');
-				for (const [key, child] of Object.entries(def.shape as Record<string, z.ZodType>)) walk(child, path ? `${path}.${key}` : key, level + 1, inner);
+				for (const [key, child] of Object.entries(def.shape as Record<string, z.ZodType>)) walk(child, path ? `${path}.${key}` : key, level + 1, new Set());
 				break;
 			case 'pipe':
 				if ('reverseTransform' in def) add('field');

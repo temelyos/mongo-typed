@@ -6,8 +6,10 @@ import type { FieldPath } from '../clauses/path.js';
 import type { DotNotation } from '../dot-notation.js';
 import type { ObjFilter } from '../filter.js';
 
+import { RootContext } from '../clauses/context.js';
 import { isClauseError } from '../clauses/errors.js';
-import { comparisons, fieldConditions, filterReads, mapValues, opaqueNodes, serialize } from '../clauses/index.js';
+import { walkClauses } from '../clauses/filter/queries.js';
+import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/index.js';
 import { isPlainObject } from '../clauses/shared/objects.js';
 import { isDbRef } from '../clauses/shared/values.js';
 import { modelClauses } from './clauses.js';
@@ -18,10 +20,10 @@ type EncodedFilter<TModel extends z.ZodType<object>> = ObjFilter<z.input<TModel>
 
 export interface FilterCodecOptions<TModel extends z.ZodType<object>> {
 	/**
-	 * Paths a decoded filter may not reference: at the path, below it, through `$elemMatch`, inside a parent compared
-	 * whole, or through what an `$expr` reads. A parent with no field value (`$exists`, `$size`) stays allowed. An
-	 * operator whose reads can't be checked (`$where`, `$text`, `$jsonSchema`, an `$expr` naming fields only when it
-	 * runs) is refused whenever this is set, trusted or not.
+	 * Paths a decoded filter may not reference: at the path, below it, through `$elemMatch`, or inside a parent compared
+	 * whole. A parent with no field value (`$exists`, `$size`) stays allowed. Operators that name fields where they
+	 * can't be checked (`$expr`, which may read an ancestor or the whole row, `$where`, `$jsonSchema`) are refused
+	 * whenever this is set, trusted or not.
 	 */
 	forbiddenPaths?: readonly DotNotation<z.output<TModel> & object>[],
 	/**
@@ -150,8 +152,8 @@ function convertValue(field: z.ZodType, value: unknown, path: string[], issues: 
 }
 
 /**
- * `filter` decoded, with an issue for each path it references at or below a forbidden one, through what its `$expr`
- * reads and the keys of a value compared whole included, each once, in order; then the conversions' issues.
+ * `filter` decoded, with an issue for each path it references at or below a forbidden one, the keys of a value compared
+ * whole included, each once, in order; then the conversions' issues.
  */
 function decodeGuarded(model: z.ZodType, filter: FilterTree, forbidden: PathMatcher, issues: Issues): ObjFilter<object> {
 	const found = new Map<string, FieldPath>();
@@ -161,9 +163,6 @@ function decodeGuarded(model: z.ZodType, filter: FilterTree, forbidden: PathMatc
 
 	for (const { path } of fieldConditions(filter)) {
 		if (forbidden.matches(path)) add(path);
-	}
-	for (const path of filterReads(filter).paths) {
-		if (path.raw !== '' && forbidden.matches(path)) add(path);
 	}
 	for (const { compared, path } of comparisons(filter, undefined, { expand: forbidden })) {
 		if (compared) add(path);
@@ -217,7 +216,7 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 
 			if (!forbiddenMatcher) return convertFilter(model, tree, payload.issues, 'decode') as Record<string, unknown>;
 
-			if (opaqueNodes(tree).length > 0 || filterReads(tree).uncheckable) {
+			if (namesFieldsUnchecked(tree)) {
 				payload.issues.push({ code: 'custom', input: filter, message: 'Filter references fields through an operator forbiddenPaths cannot check.' });
 				return filter;
 			}
@@ -277,4 +276,15 @@ function keepsScalars(field: z.ZodType, depth = 0): boolean {
 
 	if (depth === 0) scalarsCache.set(field, isKept);
 	return isKept;
+}
+
+/** Whether `filter` names fields where forbiddenPaths can't check them: in an `$expr`, a `$where` or a `$jsonSchema`. */
+function namesFieldsUnchecked(filter: FilterTree): boolean {
+	let found = false;
+
+	walkClauses(filter, 'all', RootContext, undefined, (clause) => {
+		if (clause.kind === 'expr' || (clause.kind === 'operator' && (clause.op === '$where' || clause.op === '$jsonSchema'))) found = true;
+	});
+
+	return found;
 }

@@ -90,7 +90,7 @@ describe('modelClauses()', () => {
 		assert.deepEqual(pathSpace(order).map(({ kind, path }) => `${kind} ${path}`), [
 			'object codes', 'field codes.0', 'record labels', 'array lines', 'object lines', 'field lines.productId', 'field lines.qty', 'field range', 'object tagged', 'array tagged.at', 'field tagged.at', 'record tagged.at'
 		]);
-		// A lazy that builds a new object each time it is read stops at the depth asked for, not before.
+		// A schema of itself is followed to the depth asked for.
 		const paths = pathSpace(z.object({ tree }), 3).map(({ path }) => path);
 
 		assert.ok(paths.includes('tree.name') && paths.includes('tree.children.name'));

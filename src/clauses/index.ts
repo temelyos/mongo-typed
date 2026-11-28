@@ -20,7 +20,7 @@ import { parseFilterTree } from './filter/parse.js';
 import { assertQueryPlan } from './filter/plan.js';
 import { serializeFilter } from './filter/serialize.js';
 import { mapFilterTree } from './filter/transforms.js';
-import { PathMatch } from './matcher.js';
+import { assertTransformMatch, PathMatch } from './matcher.js';
 import { SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
@@ -45,7 +45,7 @@ export type { EqualityMode, EqualityPin } from './filter/pins.js';
 export { comparisons, conditionLeaves, fieldConditions, filterReads, opaqueNodes } from './filter/queries.js';
 export type { Comparison, ConditionClass, ConditionLeaf, FieldCondition, FilterReads } from './filter/queries.js';
 export type { FilterValueOptions } from './filter/transforms.js';
-export { pathMatcher } from './matcher.js';
+export { assertTransformMatch, pathMatcher } from './matcher.js';
 export type { PathMatch, PathMatcher, PathMatcherOptions, PathRelation } from './matcher.js';
 export { EXPR_META_KEYWORDS, EXPR_OPERATORS } from './operators/expression.js';
 export type { ArgKind, ExprCategory, ExprOperatorName, ExprOperatorSpec } from './operators/expression.js';
@@ -109,9 +109,12 @@ export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
  * - a document's values.
  * A stored value is offered whole where its path matches, otherwise what lies below it is. A value mapped into an
  * expression goes back as a constant, in `$literal` where it would read as an expression. The same tree comes back
- * when no value changes; a value that would read as operators is refused.
+ * when no value changes; a value that would read as operators is refused. A matcher acts by `exact` or `within` only
+ * (`assertTransformMatch`); one by `covers` or `overlaps` is refused.
  */
 export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
+	assertTransformMatch(match);
+
 	switch (tree.kind) {
 		case 'filter': return mapFilterTree(tree, match, map, options) as TTree;
 		case 'item': return mapDocumentTree(tree, match, map) as TTree;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { comparisons, conditionLeaves, parseFilter, parsePath, parseUpdate, pathMatcher, storedValues, valuesAt } from './index.js';
+import { comparisons, conditionLeaves, mapValues, parseFilter, parsePath, parseUpdate, pathMatcher, storedValues, valuesAt, writes } from './index.js';
 
 describe('pathMatcher()', () => {
 	it('matches field by field, positions and positional operators naming no field', () => {
@@ -73,5 +73,26 @@ describe('conditionLeaves()', () => {
 			['h', '$eq', 'value']
 		]);
 		assert.deepEqual(conditionLeaves(parseFilter({ token: { $regex: '^a' } }), pathMatcher(['token'])).map(({ op }) => op), ['$regex']);
+	});
+});
+
+describe('transforms and matcher relations', () => {
+	it('map by exact and within matchers, and refuse covers and overlaps ones', () => {
+		const update = parseUpdate({ $set: { token: { ciphertext: 'c' } } });
+
+		assert.doesNotThrow(() => mapValues(update, pathMatcher(['token']), ({ value }) => value));
+		assert.doesNotThrow(() => mapValues(update, pathMatcher(['token'], { relation: 'within' }), ({ value }) => value));
+
+		for (const relation of ['covers', 'overlaps'] as const) {
+			assert.throws(() => mapValues(update, pathMatcher(['token.ciphertext'], { relation }), ({ value }) => value), { code: 'InvalidClause' }, relation);
+		}
+	});
+
+	it('match a whole-row write only by covers or overlaps', () => {
+		const [write] = writes(parseUpdate([{ $replaceWith: { a: 1 } }]));
+
+		assert.equal(write!.path.raw, '');
+		assert.equal(pathMatcher(['a'], { relation: 'within' }).matches(write!.path), false);
+		assert.equal(pathMatcher(['a'], { relation: 'covers' }).matches(write!.path), true);
 	});
 });

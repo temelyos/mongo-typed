@@ -19,7 +19,7 @@ export interface StoredValue {
 	kind: 'computed' | 'expression' | 'given' | 'moved',
 	/** The operator, or the pipeline stage, that stores it. */
 	op: string,
-	/** Where it is stored; an empty path for the whole row. */
+	/** Where it is stored; an empty path for the whole row, which only a `covers` or `overlaps` matcher matches. */
 	path: FieldPath,
 	/** For a value found inside one stored whole (`expand`), the path that whole value is stored at. */
 	storedAt?: FieldPath,
@@ -33,7 +33,7 @@ export interface UpdateWrite {
 	kind: 'removes' | 'renameFrom' | 'renameTo' | 'stores',
 	/** The operator, or the pipeline stage. */
 	op: string,
-	/** An empty path for a stage that writes the whole row. */
+	/** An empty path for a stage that writes the whole row, which only a `covers` or `overlaps` matcher matches. */
 	path: FieldPath
 }
 
@@ -85,7 +85,7 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
  * `$addToSet` add, `$rename`'s target, each expression a pipeline stage computes, and each constant it stores, those
  * inside a document `$replaceWith` leaves included. Operators that only remove store nothing. With `expand`, a value
  * stored whole also gives the values inside it at the paths `expand` matches, so a `$set` of `token` is reported at
- * `token.ciphertext`.
+ * `token.ciphertext`. A whole-row stage stores at an empty path, which only a `covers` or `overlaps` matcher matches.
  */
 export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
 	const found = update.form === 'pipeline' ? pipelineValues(update) : operatorValues(update);
@@ -101,7 +101,11 @@ export function storedValues(update: UpdateTree, options: { expand?: PathMatch }
 	});
 }
 
-/** Every path `update` writes, in order: each operator's path, a `$rename`'s target after its source, and each path a pipeline stage writes. */
+/**
+ * Every path `update` writes, in order: each operator's path, a `$rename`'s target after its source, and each path a
+ * pipeline stage writes. A stage writing the whole row (`$replaceWith`, `$replaceRoot`, an inclusion `$project`) writes
+ * an empty path, which only a `covers` or `overlaps` matcher matches.
+ */
 export function writes(update: UpdateTree): UpdateWrite[] {
 	if (update.form === 'pipeline') {
 		return update.stages.flatMap((stage): UpdateWrite[] => {

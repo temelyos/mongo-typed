@@ -1,3 +1,4 @@
+import { ClauseError } from './errors.js';
 import { FieldPath, parsePath, Segment } from './path.js';
 
 /** Which paths a query or transform acts on: a matcher, or a test of each path. */
@@ -5,6 +6,8 @@ export type PathMatch = ((path: FieldPath) => boolean) | PathMatcher;
 
 /** Matches a path by the field it names, positions and indexes left out. */
 export interface PathMatcher {
+	/** The relations it matches by, as `PathMatcherOptions.relation` gave them. */
+	readonly accepts: NonNullable<PathMatcherOptions['relation']>,
 	matches(path: FieldPath): boolean,
 	readonly paths: readonly FieldPath[],
 	/** How `path` relates to the closest of the matcher's paths: it names it (`exact`), lies below it (`within`), or above it (`covers`). */
@@ -29,6 +32,16 @@ const accepted: Readonly<Record<NonNullable<PathMatcherOptions['relation']>, rea
 	within: ['exact', 'within']
 };
 
+/**
+ * Refuses a matcher a transform can't act by: one matching paths above its own (`covers`, `overlaps`), whose value
+ * holds more than the path it was given, so a mapping of it would rewrite fields beside that path.
+ */
+export function assertTransformMatch(match: PathMatch): void {
+	if (typeof match !== 'function' && (match.accepts === 'covers' || match.accepts === 'overlaps')) {
+		throw new ClauseError('InvalidClause', '', `A transform matches its paths exact or within them, not by '${match.accepts}'`);
+	}
+}
+
 /** Whether `segment` names no field when read: a position, an index, a positional operator. */
 function isSkipped(segment: Segment): boolean {
 	return segment.kind !== 'field' && segment.kind !== 'key' && segment.kind !== 'digits';
@@ -49,6 +62,7 @@ export function pathMatcher(paths: readonly (FieldPath | string)[], options: Pat
 	const relations = accepted[options.relation ?? 'exact'];
 
 	return {
+		accepts: options.relation ?? 'exact',
 		matches: path => targets.some(target => [...relate(path.segments, target.segments)].some(each => relations.includes(each))),
 		paths: targets,
 		relation: (path) => {

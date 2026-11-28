@@ -114,6 +114,13 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 
 						if (given === undefined && side.kind !== 'value') return side;
 
+						// A list `$in` takes as a constant ($literal's, or one a mapping put back): each item is a value.
+						if (node.op === '$in' && side === right && Array.isArray(given)) {
+							const items = mapList(given, item => takeValue(take, { context, op: node.op, path: field, role: 'operand', value: item }, true));
+
+							return items === given ? side : constantNode(items);
+						}
+
 						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: given }, true);
 
 						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression.

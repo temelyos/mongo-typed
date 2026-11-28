@@ -39,6 +39,32 @@ describe('pipeline constants', () => {
 		assert.deepEqual(storedValues(parseUpdate(pipeline)).filter(({ kind }) => kind === 'given').map(({ path }) => path.raw), ['list', 'literal', 'name', 'kept', 'seen']);
 	});
 
+	it('offers a list of documents a pipeline stores, whole and by its documents\' leaves, as an update operator does', () => {
+		for (const [update, expected] of [
+			[[{ $set: { lines: [{ sku: 'a' }] } }], [{ $set: { lines: [{ sku: 'A' }] } }]],
+			[[{ $replaceWith: { $mergeObjects: ['$$ROOT', { lines: [{ sku: 'a' }] }] } }], [{ $replaceWith: { $mergeObjects: ['$$ROOT', { lines: [{ sku: 'A' }] }] } }]],
+			[[{ $set: { lines: { $mergeObjects: [{ sku: 'a' }, '$x'] } } }], [{ $set: { lines: { $mergeObjects: [{ sku: 'A' }, '$x'] } } }]]
+		] as const) {
+			const sites: string[] = [];
+			const mapped = mapValues(parseUpdate(update), pathMatcher(['lines.sku']), (site) => {
+				sites.push(site.path.raw);
+				return upper(site);
+			});
+
+			assert.deepEqual(serialize(mapped), expected);
+			assert.ok(sites.includes('lines.0.sku') || sites.includes('lines.sku'), JSON.stringify(sites));
+		}
+
+		const whole: unknown[] = [];
+
+		mapValues(parseUpdate([{ $set: { lines: [{ sku: 'a' }] } }]), pathMatcher(['lines']), ({ value }) => {
+			whole.push(value);
+			return value;
+		});
+		assert.deepEqual(whole, [[{ sku: 'a' }]]);
+		assert.deepEqual(serialize(mapValues(parseUpdate([{ $set: { lines: [{ sku: 'a' }] } }]), pathMatcher(['lines']), () => [{ sku: '$b' }])), [{ $set: { lines: { $literal: [{ sku: '$b' }] } } }]);
+	});
+
 	it('wraps a mapped value in $literal where it would read as an expression, in a pipeline and in $expr', () => {
 		const update = mapValues(parseUpdate([{ $set: { a: 'x', b: 'y', c: 'z' } }]), () => true, ({ path }) => (path.raw === 'a' ? '$path' : path.raw === 'b' ? { $gt: 1 } : ['$p']));
 
@@ -48,6 +74,17 @@ describe('pipeline constants', () => {
 		const filter = mapValues(parseFilter({ $expr: { $eq: ['$name', 'a'] } }), pathMatcher(['name']), () => '$other', { expr: true });
 
 		assert.deepEqual(serialize(filter), { $expr: { $eq: ['$name', { $literal: '$other' }] } });
+	});
+
+	it('offers each item of a $literal list an $expr $in takes', () => {
+		const offered: unknown[] = [];
+		const filter = mapValues(parseFilter({ $expr: { $in: ['$name', { $literal: ['a', '$b'] }] } }), pathMatcher(['name']), (site) => {
+			offered.push(site.value);
+			return upper(site);
+		}, { expr: true });
+
+		assert.deepEqual(offered, ['a', '$b']);
+		assert.deepEqual(serialize(filter), { $expr: { $in: ['$name', { $literal: ['A', '$B'] }] } });
 	});
 });
 

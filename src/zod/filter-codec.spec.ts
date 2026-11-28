@@ -260,7 +260,7 @@ const account = z.object({
 	name: z.string()
 });
 
-const guarded = filterCodec(account, { forbidden: ['authorizations.hash', 'config.password'], untrusted: true });
+const guarded = filterCodec(account, { forbiddenPaths: ['authorizations.hash', 'config.password'], untrusted: true });
 
 function refused(schema: z.ZodType, filter: unknown): string[] {
 	const result = schema.safeParse(filter);
@@ -313,7 +313,7 @@ describe('filterCodec() with untrusted', () => {
 	});
 });
 
-describe('filterCodec() with forbidden', () => {
+describe('filterCodec() with forbiddenPaths', () => {
 	it('refuses a forbidden path however the filter names it', () => {
 		for (const filter of [
 			{ 'authorizations.hash': 'x' },
@@ -337,7 +337,7 @@ describe('filterCodec() with forbidden', () => {
 	});
 
 	it('refuses what lies below a forbidden object', () => {
-		refused(filterCodec(account, { forbidden: ['config'] }), { 'config.theme': 'dark' });
+		refused(filterCodec(account, { forbiddenPaths: ['config'] }), { 'config.theme': 'dark' });
 	});
 
 	it('names the forbidden path in the issue', () => {
@@ -352,25 +352,57 @@ describe('filterCodec() with forbidden', () => {
 	});
 
 	it('refuses operators that name fields where they cannot be checked, even from a trusted caller', () => {
-		const schema = filterCodec(account, { forbidden: ['config.password'] });
+		const schema = filterCodec(account, { forbiddenPaths: ['config.password'] });
 
 		for (const filter of [
-			{ $expr: { $eq: ['$config.password', 'x'] } },
+			{ $expr: { $eq: [{ $getField: { field: { $concat: ['pass', 'word'] }, input: '$config' } }, 'x'] } },
 			{ $or: [{ $where: 'this.config.password === "x"' }] },
 			{ $jsonSchema: { properties: { config: { properties: { password: { enum: ['x'] } } } } } }
 		]) {
-			assert.deepEqual(refused(schema, filter), ['Filter references fields through an operator forbiddenFields cannot check.'], JSON.stringify(filter));
+			assert.deepEqual(refused(schema, filter), ['Filter references fields through an operator forbiddenPaths cannot check.'], JSON.stringify(filter));
 		}
 	});
 
+	it('checks what an $expr reads where it names its fields, from a trusted caller', () => {
+		const schema = filterCodec(account, { forbiddenPaths: ['config.password'] });
+
+		assert.deepEqual(refused(schema, { $expr: { $eq: ['$config.password', 'x'] } }), ['Filter references a forbidden field.']);
+		assert.equal(schema.safeParse({ $expr: { $eq: ['$config.theme', 'x'] } }).success, true);
+	});
+
+	it('refuses a __proto__ key at the top of the filter, which a record parse would drop', () => {
+		const result = filterCodec(account).safeParse(JSON.parse('{"__proto__": {"name": "x"}}'));
+
+		assert.equal(result.success, false);
+	});
+
+	it('refuses a forbidden record key spelled in digits, and no other key of the record', () => {
+		const schema = filterCodec(z.object({ prices: z.record(z.string(), z.number()) }), { forbiddenPaths: ['prices.2024' as never] });
+
+		assert.equal(schema.safeParse({ 'prices.2024': 1 }).success, false);
+		assert.equal(schema.safeParse({ 'prices.1999': 1 }).success, true);
+	});
+
+	it('reads a filter on a recursive schema without overflowing, and makes any failure an issue', () => {
+		const schema = filterCodec(z.object({ data: z.json() }));
+
+		assert.equal(schema.safeParse({ 'data.a.b.c.d': 1, 'data.x': { $gt: 1 } }).success, true);
+	});
+
+	it('leaves a DBRef on a date or codec field as it is', () => {
+		const ref = Object.fromEntries([['$ref', 'users'], ['$id', 'x']]);
+
+		assert.deepEqual(request.parse({ where: { createdAt: ref, reviewedAt: { $eq: ref } } }), { where: { createdAt: ref, reviewedAt: { $eq: ref } } });
+	});
+
 	it('reports a forbidden path before a value that fails to convert', () => {
-		const schema = filterCodec(roster, { forbidden: ['owner.name'] });
+		const schema = filterCodec(roster, { forbiddenPaths: ['owner.name'] });
 		const result = schema.safeParse({ 'createdAt': 'not a date', 'owner.name': 'x' });
 		assert.deepEqual(result.error?.issues.map(issue => issue.path), [['owner', 'name'], ['createdAt']]);
 	});
 
 	it('takes only paths of the model', () => {
 		// @ts-expect-error a misspelt path is not one of the model's
-		filterCodec(account, { forbidden: ['authorizations.hsah'] });
+		filterCodec(account, { forbiddenPaths: ['authorizations.hsah'] });
 	});
 });

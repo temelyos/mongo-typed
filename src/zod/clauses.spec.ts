@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
-import { fieldConditions, mapValues, pathMatcher, serialize, writes } from '../clauses/index.js';
-import { modelClauses } from './clauses.js';
+import { comparisons, documentValues, fieldConditions, mapValues, parseFilter, pathMatcher, serialize, writes } from '../clauses/index.js';
+import { modelClauses, pathSpace } from './clauses.js';
 
 const order = z.object({
 	codes: z.object({ 0: z.string() }),
@@ -57,5 +57,43 @@ describe('modelClauses()', () => {
 
 		assert.deepEqual(writes(update).map(({ path }) => path.field), ['lines.qty']);
 		assert.deepEqual(mapped.form === 'operators' && mapped.arrayFilters.map(node => serialize(node)), [{ 'e.productId': 'P' }]);
+	});
+
+	it('reads a matcher\'s paths by the model, so a record key in digits matches only itself', () => {
+		const prices = modelClauses(z.object({ prices: z.record(z.string(), z.number()) }));
+		const matcher = prices.pathMatcher(['prices.2024']);
+
+		assert.equal(comparisons(prices.parseFilter({ 'prices.2024': 1 }), matcher).length, 1);
+		assert.equal(comparisons(prices.parseFilter({ 'prices.1999': 1 }), matcher).length, 0);
+		assert.equal(comparisons(parseFilter({ 'prices.1999': 1 }), pathMatcher(['prices.2024'])).length, 1, 'without a schema, either may be a position');
+	});
+
+	it('reads an inserted document by the model: record keys as keys, undeclared fields so marked', () => {
+		const document = clauses.parseDocument({ labels: { '07': 'x' }, lines: [{ qty: 1 }] });
+
+		assert.deepEqual(documentValues(document).map(({ path }) => [path.raw, path.segments.map(segment => segment.kind).join('.')]), [
+			['labels', 'field'],
+			['labels.07', 'field.key'],
+			['lines', 'field'],
+			['lines.0', 'field.index'],
+			['lines.0.qty', 'field.index.field']
+		]);
+	});
+
+	it('lists the paths a model declares, with what each holds, through a schema of itself', () => {
+		interface Tree {
+			children: Tree[],
+			name: string
+		}
+		const tree: z.ZodType<Tree> = z.lazy(() => z.object({ children: z.array(tree), name: z.string() }));
+
+		assert.deepEqual(pathSpace(order).map(({ kind, path }) => `${kind} ${path}`), [
+			'object codes', 'field codes.0', 'record labels', 'array lines', 'object lines', 'field lines.productId', 'field lines.qty', 'field range', 'object tagged', 'array tagged.at', 'field tagged.at', 'record tagged.at'
+		]);
+		// A lazy that builds a new object each time it is read stops at the depth asked for, not before.
+		const paths = pathSpace(z.object({ tree }), 3).map(({ path }) => path);
+
+		assert.ok(paths.includes('tree.name') && paths.includes('tree.children.name'));
+		assert.ok(paths.every(path => path.split('.').length <= 3));
 	});
 });

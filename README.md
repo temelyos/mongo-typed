@@ -309,7 +309,9 @@ name fields where they can't be checked. `untrusted` refuses operators that run 
 
 An issue for a clause the parse refuses carries the `ClauseError`'s code and its path in the filter in `params`
 (`FilterIssueParams`: `{ clauseCode, clausePath }`, the path `''` for the filter whole), so an API can report it
-with its own error keys, by field:
+with its own error keys, by field. The path is the refusal's position in the clause, logical arms and the
+`$elemMatch` or `$not` it sits below included (`$or.1.items.$elemMatch.a.constructor`): strip those to get the field.
+A path of exactly `__proto__` is a top-level key.
 
 ```ts
 const result = where.safeParse({ name: { $like: 'a' } });

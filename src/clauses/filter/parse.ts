@@ -1,6 +1,6 @@
 import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
-import { ClauseError } from '../errors.js';
+import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
@@ -61,6 +61,20 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	return { ...scope, at, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
 }
 
+/**
+ * `key` read as a path of `scope`'s grammar, refused at its position in the clause (`at`): logical arms and the
+ * `$elemMatch` or `$not` it sits below included, so `items.$elemMatch.a.constructor`, not `a.constructor`. A path
+ * of exactly `__proto__` is then a real top-level key alone.
+ */
+function keyPath(key: string, at: string, scope: FilterScope): FieldPath {
+	try {
+		return parsePath(key, scope.grammar, { prefix: scope.prefix, resolve: scope.resolve });
+	} catch (error) {
+		if (!isClauseError(error) || error.path === at) throw error;
+		throw new ClauseError(error.code, at, error.detail);
+	}
+}
+
 function parseAllItems(operand: readonly unknown[], at: string, scope: FilterScope, path: FieldPath): AllItemNode[] {
 	const isElemMatch = (item: unknown) => isPlainObject(item) && Object.keys(item)[0] === '$elemMatch' && Object.keys(item).length === 1;
 	const first = operand.length > 0 && isElemMatch(operand[0]);
@@ -112,7 +126,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 		return { kind: 'operator', op: key as Extract<FilterClause, { kind: 'operator' }>['op'], value };
 	}
 
-	const path = parsePath(key, scope.grammar, { prefix: scope.prefix, resolve: scope.resolve });
+	const path = keyPath(key, at, scope);
 
 	if (scope.prefix.length + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
 

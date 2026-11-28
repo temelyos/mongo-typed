@@ -44,8 +44,9 @@ export type FilterCodecSchema<TModel extends z.ZodType<object>> = z.ZodCodec<
 >;
 
 /**
- * What a filter issue made from a `ClauseError` carries in its `params`: the error's code, and the dotted path in the
- * filter it refused (`''` for the filter whole), for a consumer to map the refusal onto its own errors.
+ * What a filter issue made from a `ClauseError` carries in its `params`: the error's code, and the dotted position in
+ * the filter it refused (`''` for the filter whole), logical arms and `$elemMatch`/`$not` included, for a consumer
+ * to map the refusal onto its own errors.
  */
 export interface FilterIssueParams {
 	clauseCode: ClauseErrorCode,

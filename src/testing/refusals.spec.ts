@@ -142,3 +142,37 @@ describe('refusals inside a reference', () => {
 		assert.throws(() => parseExpression({ $let: { in: 1, vars: Object.fromEntries([['constructor', 1]]) } }), { code: 'UnsafeKey' });
 	});
 });
+
+describe('refusal positions', () => {
+	const at = (run: () => unknown) => {
+		try {
+			run();
+		} catch (error) {
+			if (isClauseError(error)) return `${error.code} ${error.path}`;
+		}
+		throw new Error('parsed');
+	};
+
+	it('put a path code at its position in the filter, arms and $elemMatch/$not included', () => {
+		assert.equal(at(() => parseFilter({ items: { $elemMatch: { 'a.constructor': 1 } } })), 'UnsafeKey items.$elemMatch.a.constructor');
+		assert.equal(at(() => parseFilter({ $or: [{ a: 1 }, { 'meta.constructor': 1 }] })), 'UnsafeKey $or.1.meta.constructor');
+		assert.equal(at(() => parseFilter({ a: { $not: { $elemMatch: { 'x.$y': 1 } } } })), 'OperatorSegment a.$not.$elemMatch.x.$y');
+		assert.equal(at(() => parseFilter({ $and: [{ items: { $elemMatch: { $or: [{ 'b.$': 1 }] } } }] })), 'PositionalInFilter $and.0.items.$elemMatch.$or.0.b.$');
+		assert.equal(at(() => parseFilter({ items: { $elemMatch: JSON.parse('{"__proto__": 1}') } })), 'UnsafeKey items.$elemMatch.__proto__');
+		assert.equal(at(() => parseFilter(JSON.parse('{"__proto__": 1}'))), 'UnsafeKey __proto__');
+		assert.equal(at(() => parseUpdate({ $set: { 'a.$[e]': 1 } }, { arrayFilters: [{ 'e.constructor': 1 }] })), 'UnsafeKey arrayFilters.0.e.constructor');
+	});
+
+	it('put a pipeline\'s refusal at its stage, its operator and its field, so no two share a path', () => {
+		const ref = '$x.__proto__';
+
+		assert.equal(at(() => parseUpdate([{ $set: { a: { b: ref } } }])), 'UnsafeKey 0.$set.a.b');
+		assert.equal(at(() => parseUpdate([{ $set: { z: 1 } }, { $set: { a: ref } }])), 'UnsafeKey 1.$set.a');
+		assert.equal(at(() => parseUpdate([{ $addFields: { a: { $concat: [ref] } } }])), 'UnsafeKey 0.$addFields.a.$concat.0');
+		assert.equal(at(() => parseUpdate([{ $replaceWith: { a: ref } }])), 'UnsafeKey 0.$replaceWith.a');
+		assert.equal(at(() => parseUpdate([{ $replaceRoot: { newRoot: ref } }])), 'UnsafeKey 0.$replaceRoot.newRoot');
+		assert.equal(at(() => parseUpdate([{ $project: { a: ref } }])), 'UnsafeKey 0.$project.a');
+		assert.equal(at(() => parseUpdate([{ $set: 'x' }])), 'PipelineStage 0.$set');
+		assert.equal(at(() => parseUpdate([{ $bogus: 1 }])), 'PipelineStage 0');
+	});
+});

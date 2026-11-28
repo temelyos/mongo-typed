@@ -3,18 +3,18 @@ import type { PipelineUpdateTree, StageField, StageNode } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression, variablesInScope } from '../expression/parse.js';
-import { isStage, isUpdateStage, STAGES, StageSpec } from '../operators/stage.js';
+import { isStage, isUpdateStage, STAGES, StageSpec, UpdateStageName } from '../operators/stage.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { assertNoCollision, assertStageFieldPath, parseProjectionTree } from '../projection/parse.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
 
-function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>, at: string, stageExpression: (value: unknown, prefix: string) => ExpressionNode, resolve?: SegmentResolver): StageField[] {
+function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>, stageExpression: (value: unknown, prefix: string, at: string) => ExpressionNode, resolve?: SegmentResolver): StageField[] {
 	const written = new PathTrie();
 	const invalid = (code: 'PathConflict' | 'PipelineField', path: string, detail: string) => new ClauseError(code, path, `Invalid ${name} :: caused by :: ${detail}`);
 	const collect = (fields: Record<string, unknown>, prefix: string): StageField[] => ownEntries(fields).map(([key, value]): StageField => {
 		if (prefix && key.includes('.')) throw invalid('PipelineField', joinPath(prefix, key), `cannot use dotted field name '${key}' in a sub object: ${bsonText(spec)}`);
-		if (key === '') throw invalid('PipelineField', prefix || at, prefix ? 'FieldPath must not end with a \'.\'.' : 'FieldPath cannot be constructed with empty string');
+		if (key === '') throw invalid('PipelineField', prefix, prefix ? 'FieldPath must not end with a \'.\'.' : 'FieldPath cannot be constructed with empty string');
 
 		const raw = joinPath(prefix, key);
 
@@ -34,7 +34,7 @@ function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>,
 
 		if (earlier !== undefined) throw invalid('PathConflict', raw, `specification contains two conflicting paths. Cannot specify both '${raw}' and '${earlier.raw}': ${bsonText(spec)}`);
 
-		const expression = stageExpression(value, `Invalid ${name} :: caused by :: `);
+		const expression = stageExpression(value, `Invalid ${name} :: caused by :: `, raw);
 
 		written.add(raw);
 
@@ -70,45 +70,56 @@ function parseStage(stage: Record<string, unknown>, index: number, resolve?: Seg
 	}
 
 	const spec = stage[name];
-	const stageExpression = (value: unknown, prefix: string): ExpressionNode => {
+	// Read within the stage, every position relative to it; the stage's own, `0.$set`, goes before each below.
+	const stageExpression = (value: unknown, prefix: string, within: string): ExpressionNode => {
 		try {
-			return parseExpression(value, { at, resolve, variables });
+			return parseExpression(value, { at: within, resolve, variables });
 		} catch (error) {
 			if (isClauseError(error) && (error.code === 'UnknownOperator' || error.code === 'UndefinedVariable')) throw new ClauseError(error.code, error.path, `${prefix}${error.detail}`);
 			throw error;
 		}
 	};
 
+	try {
+		return parseStageSpec(name, spec, stage, stageExpression, resolve);
+	} catch (error) {
+		if (!isClauseError(error)) throw error;
+		throw new ClauseError(error.code, error.path === '' ? `${at}.${name}` : `${at}.${name}.${error.path}`, error.detail);
+	}
+}
+
+/** The stage `name` of `spec`, each refusal at its position within the stage. */
+function parseStageSpec(name: UpdateStageName, spec: unknown, stage: Record<string, unknown>, stageExpression: (value: unknown, prefix: string, within: string) => ExpressionNode, resolve?: SegmentResolver): StageNode {
 	switch (name) {
 		case '$addFields':
 		case '$set':
-			if (!isPlainObject(spec)) throw new ClauseError('PipelineStage', at, `${name} specification stage must be an object, got ${bsonType(spec)}`);
+			if (!isPlainObject(spec)) throw new ClauseError('PipelineStage', '', `${name} specification stage must be an object, got ${bsonType(spec)}`);
 
-			return { fields: parseFields(name, spec, at, stageExpression, resolve), op: name, raw: stage };
+			return { fields: parseFields(name, spec, stageExpression, resolve), op: name, raw: stage };
 		case '$project':
 			return { op: name, projection: parseProjectionTree(spec, { grammar: 'aggregation', resolve }), raw: stage };
 		case '$replaceRoot': {
-			if (!isPlainObject(spec)) throw new ClauseError('PipelineStage', at, `expected an object as specification for $replaceRoot stage, got ${bsonType(spec)}`);
+			if (!isPlainObject(spec)) throw new ClauseError('PipelineStage', '', `expected an object as specification for $replaceRoot stage, got ${bsonType(spec)}`);
 
 			const unknown = Object.keys(spec).find(key => key !== 'newRoot');
 
-			if (unknown !== undefined) throw new ClauseError('PipelineStage', at, `BSON field '$replaceRoot.${unknown}' is an unknown field.`);
-			if (!Object.hasOwn(spec, 'newRoot')) throw new ClauseError('PipelineStage', at, 'BSON field \'$replaceRoot.newRoot\' is missing but a required field');
+			if (unknown !== undefined) throw new ClauseError('PipelineStage', unknown, `BSON field '$replaceRoot.${unknown}' is an unknown field.`);
+			if (!Object.hasOwn(spec, 'newRoot')) throw new ClauseError('PipelineStage', '', 'BSON field \'$replaceRoot.newRoot\' is missing but a required field');
 
-			return { newRoot: stageExpression(spec['newRoot'], ''), op: name, raw: stage };
+			return { newRoot: stageExpression(spec['newRoot'], '', 'newRoot'), op: name, raw: stage };
 		}
 		case '$replaceWith':
-			return { op: name, raw: stage, value: stageExpression(spec, '') };
+			return { op: name, raw: stage, value: stageExpression(spec, '', '') };
 		case '$unset': {
-			if (typeof spec !== 'string' && !Array.isArray(spec)) throw new ClauseError('PipelineStage', at, '$unset specification must be a string or an array');
-			if (Array.isArray(spec) && spec.length === 0) throw new ClauseError('PipelineStage', at, '$unset specification must be a string or an array with at least one field');
-			if (Array.isArray(spec) && spec.some(path => typeof path !== 'string')) throw new ClauseError('PipelineStage', at, '$unset specification must be a string or an array containing only string values');
+			if (typeof spec !== 'string' && !Array.isArray(spec)) throw new ClauseError('PipelineStage', '', '$unset specification must be a string or an array');
+			if (Array.isArray(spec) && spec.length === 0) throw new ClauseError('PipelineStage', '', '$unset specification must be a string or an array with at least one field');
+			if (Array.isArray(spec) && spec.some(path => typeof path !== 'string')) throw new ClauseError('PipelineStage', '', '$unset specification must be a string or an array containing only string values');
 
 			const paths = new PathTrie();
 			const given = [spec].flat() as string[];
 
 			for (const path of given) {
-				if (path === '') throw new ClauseError('PipelineField', at, 'Invalid $unset :: caused by :: FieldPath cannot be constructed with empty string');
+				if (path === '') throw new ClauseError('PipelineField', '', 'Invalid $unset :: caused by :: FieldPath cannot be constructed with empty string');
 
 				assertStageFieldPath('$unset', path);
 				assertNoCollision('Invalid $unset :: caused by :: ', paths, path);

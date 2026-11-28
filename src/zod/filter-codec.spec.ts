@@ -483,3 +483,11 @@ describe('filterCodec() and a reference\'s refusal', () => {
 		assert.deepEqual(result.error?.issues.map(issue => ({ params: (issue as { params?: unknown }).params, path: issue.path })), [{ params: { clauseCode: 'UnsafeKey', clausePath: '$expr.$eq.0' }, path: ['$expr', '$eq', '0'] }]);
 	});
 });
+
+describe('filterCodec() clause paths', () => {
+	it('give a path code\'s position in the filter, $elemMatch included', () => {
+		const result = filterCodec(z.object({ items: z.array(z.object({ a: z.string() })) })).safeParse({ items: { $elemMatch: { 'a.constructor': 1 } } });
+
+		assert.deepEqual((result.error?.issues[0] as undefined | { params?: unknown })?.params, { clauseCode: 'UnsafeKey', clausePath: 'items.$elemMatch.a.constructor' });
+	});
+});

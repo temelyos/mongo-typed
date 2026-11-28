@@ -14,9 +14,14 @@ export function laterProbes(bson: any): ProbeCase[] {
 	const updates: [string, unknown, object[]?][] = [];
 	const projections: [string, unknown][] = [];
 	const documents: [string, unknown][] = [];
-	const seeds: [string, unknown][] = [];
-
-	void bson;
+	const { Decimal128, Long } = bson;
+	const seeds: [string, unknown][] = [
+		['$in of Long 2^53 + 1 and the double 2^53', { n: { $in: [Long.fromString('9007199254740993'), 9_007_199_254_740_992] } }],
+		['$in of Decimal128 0.1 and the double 0.1', { n: { $in: [Decimal128.fromString('0.1'), 0.1] } }],
+		['$or of Decimal128 2^53 + 1 and Long 2^53', { $or: [{ n: Decimal128.fromString('9007199254740993') }, { n: Long.fromString('9007199254740992') }] }],
+		['$in of Decimal128 1.0, Long 1 and 1', { n: { $in: [Decimal128.fromString('1.0'), Long.fromString('1'), 1] } }],
+		['$in of Decimal128 0.5, 0.5 and Decimal128 0.50', { n: { $in: [Decimal128.fromString('0.5'), 0.5, Decimal128.fromString('0.50')] } }]
+	];
 
 	return [
 		...filters.map(([name, raw]) => ({ grammar: 'filter' as const, name, raw })),

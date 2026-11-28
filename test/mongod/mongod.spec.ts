@@ -118,7 +118,7 @@ const standInBson = {
 			return bsonStandIn('Int32', String(value));
 		}
 	},
-	Long: { fromNumber: (value: number) => bsonStandIn('Long', String(value)) },
+	Long: { fromNumber: (value: number) => bsonStandIn('Long', String(value)), fromString: (text: string) => bsonStandIn('Long', text) },
 	ObjectId: class {
 		constructor() {
 			return bsonStandIn('ObjectId', '');

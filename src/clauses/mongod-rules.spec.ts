@@ -128,6 +128,18 @@ describe('upsert seeds', () => {
 		assert.throws(() => seeds({ $and: [{ n: 1 }, { n: long('1') }] }), { code: 'MatchedTwice' });
 	});
 
+	it('compares numbers exactly, never through a double, as mongod does', () => {
+		const decimal = (text: string) => Object.assign(Object.create(Object.defineProperty({ toString: () => text }, '_bsontype', { value: 'Decimal128' })) as object, {});
+
+		// mongod seeds nothing from each: the two are different numbers, though one double holds both.
+		assert.deepEqual(seeds({ n: { $in: [long('9007199254740993'), 9_007_199_254_740_992] } }), []);
+		assert.deepEqual(seeds({ n: { $in: [decimal('0.1'), 0.1] } }), []);
+		assert.deepEqual(seeds({ $or: [{ n: decimal('9007199254740993') }, { n: long('9007199254740992') }] }), []);
+		// And seeds one from numbers that are one.
+		assert.deepEqual(seeds({ n: { $in: [decimal('1.0'), long('1'), 1] } }).length, 1);
+		assert.deepEqual(seeds({ n: { $in: [decimal('0.5'), 0.5, decimal('5E-1')] } }).length, 1);
+	});
+
 	it('refuses $expr anywhere in an upsert\'s query, as mongod does', () => {
 		for (const filter of [{ $expr: true, a: 1 }, { $or: [{ $expr: true }, { a: 2 }] }, { $nor: [{ $expr: true }] }]) {
 			assert.throws(() => seeds(filter), { message: '$expr is not allowed in the query predicate for an upsert' }, JSON.stringify(filter));

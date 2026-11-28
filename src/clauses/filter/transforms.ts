@@ -20,21 +20,6 @@ function isPattern(value: unknown): boolean {
 	return value instanceof RegExp || (value !== null && typeof value === 'object' && (value as { _bsontype?: unknown })._bsontype === 'BSONRegExp');
 }
 
-/**
- * The operand `take` maps `site`'s to. A regular expression where a value was would match as a pattern, or be refused,
- * anywhere but under `$eq`; refused, so the mapped filter keeps its operator's meaning. A bare equality is rewritten
- * to `$eq` by its caller.
- */
-function takeOperand(take: ValueTake, site: Parameters<ValueTake>[0]): unknown {
-	const value = takeValue(take, site);
-
-	if (site.op !== '$eq' && isPattern(value) && !isPattern(site.value)) {
-		throw new ClauseError('InvalidOperand', site.path.raw, `A value mapped to a regular expression at '${site.path.raw}' would no longer be a value under ${site.op}`);
-	}
-
-	return value;
-}
-
 function mapAllItem(item: AllItemNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): AllItemNode {
 	if (item.kind === 'elemMatch') {
 		const mapped = mapElementMatch(item.match, path, match, take, options, context);
@@ -223,4 +208,19 @@ function rowFieldRef(node: ExpressionNode): FieldPath | undefined {
 	if (node.kind === 'variable' && (node.name === 'ROOT' || node.name === 'CURRENT') && node.path) return parsePath(node.path.raw, 'expression');
 
 	return undefined;
+}
+
+/**
+ * The operand `take` maps `site`'s to. A regular expression where a value was would match as a pattern, or be refused,
+ * anywhere but under `$eq`; refused, so the mapped filter keeps its operator's meaning. A bare equality is rewritten
+ * to `$eq` by its caller.
+ */
+function takeOperand(take: ValueTake, site: Parameters<ValueTake>[0]): unknown {
+	const value = takeValue(take, site);
+
+	if (site.op !== '$eq' && isPattern(value) && !isPattern(site.value)) {
+		throw new ClauseError('InvalidOperand', site.path.raw, `A value mapped to a regular expression at '${site.path.raw}' would no longer be a value under ${site.op}`);
+	}
+
+	return value;
 }

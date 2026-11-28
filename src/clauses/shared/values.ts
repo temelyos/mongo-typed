@@ -8,6 +8,9 @@ export type ValueKind = 'array' | 'leaf' | 'object';
 const numericTypes: ReadonlySet<string> = new Set(['Decimal128', 'Double', 'Int32', 'Long']);
 const dbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
 
+/** A number exactly, as a fraction, or one of the values no fraction is. */
+type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, numerator: bigint };
+
 /**
  * Refuses a value a clause stores or compares whole where it names a key no field may have: `__proto__`,
  * `constructor` or `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys the
@@ -49,6 +52,59 @@ export function bsonClass(value: unknown): string | undefined {
 	return typeof type === 'string' ? type : undefined;
 }
 
+function exactDecimal(text: string): ExactNumber | undefined {
+	if (/^[+-]?nan$/i.test(text)) return 'nan';
+	if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith('-') ? '-infinity' : 'infinity';
+
+	const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
+
+	if (!match) return undefined;
+
+	const [, sign, whole = '', fraction = '', exponent = '0'] = match;
+	const scale = Number(exponent) - fraction.length;
+	const digits = BigInt(`${sign}${whole}${fraction}` === sign ? '0' : `${sign}${whole}${fraction}`);
+
+	return scale >= 0 ? { denominator: 1n, numerator: digits * 10n ** BigInt(scale) } : { denominator: 10n ** BigInt(-scale), numerator: digits };
+}
+
+function exactDouble(number: number): ExactNumber {
+	const view = new DataView(new ArrayBuffer(8));
+
+	view.setFloat64(0, number);
+
+	const bits = view.getBigUint64(0);
+	const sign = bits >> 63n === 1n ? -1n : 1n;
+	const biased = Number((bits >> 52n) & 0x7FFn);
+	const fraction = bits & 0xF_FFFF_FFFF_FFFFn;
+	const mantissa = biased === 0 ? fraction : fraction | (1n << 52n);
+	const exponent = (biased === 0 ? 1 : biased) - 1075;
+
+	return exponent >= 0
+		? { denominator: 1n, numerator: sign * mantissa * 2n ** BigInt(exponent) }
+		: { denominator: 2n ** BigInt(-exponent), numerator: sign * mantissa };
+}
+
+/**
+ * `value` as an exact number, when it is a number: a double by its binary fraction, a bigint or `Long` as the integer
+ * it is, a `Decimal128` by its decimal digits. Never through a double, which would make 2^53 + 1 and 2^53 one.
+ */
+function exactNumber(value: unknown): ExactNumber | undefined {
+	if (typeof value === 'bigint') return { denominator: 1n, numerator: value };
+
+	const type = typeof value === 'number' ? 'number' : bsonClass(value);
+
+	if (type === 'Long') return { denominator: 1n, numerator: BigInt(String(value)) };
+	if (type === 'Decimal128') return exactDecimal(String(value));
+	if (type !== 'number' && type !== 'Double' && type !== 'Int32') return undefined;
+
+	const number = type === 'number' ? value as number : Number((value as { valueOf(): unknown }).valueOf());
+
+	if (Number.isNaN(number)) return 'nan';
+	if (!Number.isFinite(number)) return number > 0 ? 'infinity' : '-infinity';
+
+	return exactDouble(number);
+}
+
 /** The whole number `value` is, when it is one: a number, a bigint, or a BSON `Int32`, `Long`, `Double` or `Decimal128`. */
 export function integerValue(value: unknown, options: { doubles?: boolean } = {}): number | undefined {
 	if (options.doubles === false && bsonClass(value) === 'Double') return undefined;
@@ -68,6 +124,21 @@ export function isDbRef(value: object): boolean {
 	if (!Object.hasOwn(value, '$ref') || !Object.hasOwn(value, '$id')) return false;
 
 	return Object.keys(value).every(key => !key.startsWith('$') || dbRefKeys.has(key));
+}
+
+/**
+ * Whether `a` and `b` are one number as mongod compares them, whatever their BSON width: exactly, so `Long(2^53 + 1)`
+ * and the double 2^53 differ, as do `Decimal128('0.1')` and the double 0.1; `-0` is `0`, and NaN is NaN. `undefined`
+ * when either isn't a number.
+ */
+export function isSameNumber(a: unknown, b: unknown): boolean | undefined {
+	const left = exactNumber(a);
+	const right = exactNumber(b);
+
+	if (left === undefined || right === undefined) return undefined;
+	if (typeof left === 'string' || typeof right === 'string') return left === right;
+
+	return left.numerator * right.denominator === right.numerator * left.denominator;
 }
 
 /** The number `value` is as MongoDB compares numbers: a number, a bigint, or a BSON numeric, whatever its width. */

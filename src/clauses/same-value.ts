@@ -1,22 +1,21 @@
 import { isPlainObject } from './shared/objects.js';
-import { numericValue } from './shared/values.js';
+import { isSameNumber } from './shared/values.js';
 
 /** How two strings compare as one under a collation. */
 export type BsonEquals = (left: unknown, right: unknown) => boolean;
 
 /**
- * Whether `a` and `b` are one value as MongoDB compares them: numbers by value, whatever their BSON width; an object's
- * keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by content; values of one class by their `equals`; and two
- * strings by `equals`, the collection's collation, when given.
+ * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
+ * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
+ * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
  */
 export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
 	if (equals && typeof a === 'string' && typeof b === 'string') return equals(a, b);
 
-	const left = numericValue(a);
-	const right = numericValue(b);
-
 	// mongod compares numbers by value whatever their width: 1, Long(1), Double(1) and Decimal128('1.0') are one.
-	if (left !== undefined && right !== undefined) return left === right || (Number.isNaN(left) && Number.isNaN(right));
+	const isSame = isSameNumber(a, b);
+
+	if (isSame !== undefined) return isSame;
 	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((value, index) => isSameBson(value, b[index], equals));
 
 	if (isPlainObject(a) && isPlainObject(b)) {

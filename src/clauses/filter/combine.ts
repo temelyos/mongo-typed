@@ -1,18 +1,29 @@
 import type { FilterTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
+import { optionsOf } from '../shared/raw.js';
+import { assertDepth } from '../shared/walk.js';
 import { assertQueryPlan } from './plan.js';
+import { serializeFilter } from './serialize.js';
+
+/** Refuses `filters` where, each an arm of a logical operator, two levels down, one would nest past a filter's depth. */
+function assertArmDepth(filters: readonly FilterTree[]): void {
+	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', (optionsOf(filter).outerDepth ?? 0) + 2);
+}
 
 /**
  * `filters` folded into one that matches what each matches: an empty one drops out, a lone one comes back as it is,
  * otherwise `{ $and: [...] }` with each whole, so no key of one can clobber another's. Refuses a fold mongod would
- * refuse: two `$near`s, two `$text`s, or `$text` beside `$near`.
+ * refuse: two `$near`s, two `$text`s, or `$text` beside `$near`, and one nesting past a filter's depth, each filter
+ * two levels further down.
  */
 export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
 	const kept = filters.filter(filter => filter.clauses.length > 0);
 
 	if (kept.length === 0) return filters[0] ?? { clauses: [], kind: 'filter' };
 	if (kept.length === 1) return kept[0]!;
+
+	assertArmDepth(kept);
 
 	const folded: FilterTree<TSchema> = { clauses: [{ arms: kept, kind: 'logical', op: '$and' }], kind: 'filter' };
 
@@ -34,6 +45,8 @@ export function orFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]): 
 
 	if (empty) return empty;
 	if (filters.length === 1) return filters[0]!;
+
+	assertArmDepth(filters);
 
 	const folded: FilterTree<TSchema> = { clauses: [{ arms: filters, kind: 'logical', op: '$or' }], kind: 'filter' };
 

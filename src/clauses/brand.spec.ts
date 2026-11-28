@@ -93,15 +93,18 @@ describe('the tree brand across two copies of the library', () => {
 	});
 
 	it('share what each node was parsed from: a tree one parses serialises exactly through the other', () => {
-		// Key order and spelling a rebuild from parts would lose: an $in written as given, $eq kept.
-		const raw = { b: { $in: [2, 1] }, a: { $eq: 1 } };
+		// What a rebuild from parts would lose: an operator object of no prototype, which only its source keeps.
+		const operators = Object.create(null) as Record<string, unknown>;
 
+		operators['$gt'] = 1;
+
+		const raw = { a: operators, b: { $in: [2, 1] } };
 		const ours = parseFilter(raw);
 		const theirs = other.parseFilter(raw);
 
 		// Each writes back the one source the parse kept, whichever copy asks.
-		assert.equal(other.serialize(ours), serialize(ours));
-		assert.equal(serialize(theirs), other.serialize(theirs));
+		assert.equal(Object.getPrototypeOf((other.serialize(ours) as Record<string, unknown>)['a']), null);
+		assert.equal(Object.getPrototypeOf((serialize(theirs) as Record<string, unknown>)['a']), null);
 		assert.deepEqual(serialize(theirs), raw);
 		assert.deepEqual(Object.keys(other.serialize(parseFilter({ b: 1, a: 2 }))), ['b', 'a']);
 	});

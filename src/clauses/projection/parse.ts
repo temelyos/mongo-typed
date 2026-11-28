@@ -28,6 +28,11 @@ export interface ModeLeaf {
 	readonly role: 'computed' | 'excluded' | 'included' | 'neutral'
 }
 
+/** The path `path` collides at: a positional `a.$` keeps an element of `a`, so it collides with `a` and every path below it. */
+export function collisionPathOf(path: FieldPath): string {
+	return path.segments.at(-1)?.kind === 'positional' ? path.raw.slice(0, -2) : path.raw;
+}
+
 /** Refuses `path` where it collides with a path of `earlier`, as MongoDB words it. */
 export function assertNoCollision(prefix: string, earlier: PathTrie, path: string): void {
 	const other = earlier.overlap(path)?.raw;
@@ -105,7 +110,7 @@ export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregat
 		const leaf = readLeaf(key, path, value, isStage, options.resolve);
 
 		// A positional `a.$` keeps an element of `a`: it collides with `a` and with every path below it, as mongod reads it.
-		const field = path.segments.at(-1)?.kind === 'positional' ? raw.slice(0, -2) : raw;
+		const field = collisionPathOf(path);
 
 		assertNoCollision(prefix, collisions, field);
 		collisions.add(field);

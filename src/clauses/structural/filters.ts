@@ -11,7 +11,7 @@ import type { TreeOptions } from '../shared/raw.js';
 import { RootContext, within } from '../context.js';
 import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
-import { MAX_FILTER_PATH, parseFilterTree } from '../filter/parse.js';
+import { assertFilterPathLength, parseFilterTree } from '../filter/parse.js';
 import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
@@ -65,7 +65,7 @@ interface Walk {
 }
 
 /** Refuses `filter` where two of its clauses would write one key, which an object can't hold. */
-function assertDistinct(filter: FilterTree): void {
+export function assertDistinct(filter: FilterTree): void {
 	const keys = new Set<string>();
 
 	for (const clause of filter.clauses) {
@@ -235,18 +235,49 @@ function mapElementMatch(match: ElementMatchNode, path: FieldPath, walk: Walk, c
 	return filter === match.filter ? match : { filter, kind: 'filter' };
 }
 
-/** Whether `clause` holds a deferred clause: is one, or has one in a logical arm. */
-function holdsDeferred(clause: FilterClause): boolean {
-	return clause.kind === 'deferred' || (clause.kind === 'logical' && clause.arms.some(arm => arm.clauses.some(holdsDeferred)));
+/**
+ * Whether `clause` holds a deferred clause, anywhere: is one, or has one in a logical arm or an element filter. With
+ * `isReached` false, where one sits where deferral doesn't reach (inside `$or`, `$nor`, `$not` or `$elemMatch`), it is
+ * refused: only the top and `$and` arms keep a clause every row must satisfy.
+ */
+export function holdsDeferred(clause: FilterClause, check?: { isReached: boolean }): boolean {
+	switch (clause.kind) {
+		case 'deferred':
+			if (check && !check.isReached) throw new ClauseError('TransformRefused', clause.path.raw, `A deferred clause can't sit at '${clause.path.raw}' inside $or, $nor, $not or $elemMatch: deferral reaches the top and $and arms alone`);
+			return true;
+		case 'field': return conditionHoldsDeferred(clause.condition, check && { isReached: false });
+		case 'logical': {
+			const inner = check && { isReached: check.isReached && clause.op === '$and' };
+
+			return clause.arms.map(arm => arm.clauses.map(each => holdsDeferred(each, inner)).some(Boolean)).some(Boolean);
+		}
+		default: return false;
+	}
+}
+
+function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: boolean }): boolean {
+	if (condition.kind === 'equals') return false;
+
+	const matchHolds = (match: ElementMatchNode): boolean => (match.kind === 'filter' ? match.filter.clauses.map(each => holdsDeferred(each, check)).some(Boolean) : conditionHoldsDeferred(match.condition, check));
+
+	return condition.ops.map((node) => {
+		switch (node.op) {
+			case '$all': return node.items.map(item => item.kind === 'elemMatch' && matchHolds(item.match)).some(Boolean);
+			case '$elemMatch': return matchHolds(node.match);
+			case '$not': return conditionHoldsDeferred(node.condition, check);
+			default: return false;
+		}
+	}).some(Boolean);
 }
 
 /**
  * `clause` parsed where it lands: in a filter object `depth` levels down, below `site.base`, read by `options`' schema
- * and variables, from a copy, as a parse reads one. A deferred clause it holds, where it is or in a logical arm, stays
- * deferred: its key read in its place, its value checked as plain data, as a parse defers one.
+ * and variables, from a copy, as a parse reads one. A deferred clause it holds, where it is or in an `$and` arm, stays
+ * deferred: its key read in its place, its value checked as plain data, as a parse defers one; anywhere else, refused.
  */
 function parsedAt(clause: FilterClause, site: ClauseSite, depth: number, options: TreeOptions): FilterClause {
-	const isDeferring = holdsDeferred(clause);
+	// A deferred clause handed back where deferral doesn't reach is refused.
+	const isDeferring = holdsDeferred(clause, { isReached: true });
 	const raw = rawOf(isDeferring ? withKeysOnly(clause) : clause);
 	const prefix = site.base ? site.base.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text) : [];
 
@@ -264,7 +295,7 @@ function restoreDeferred(parsed: FilterClause, given: FilterClause): FilterClaus
 		const path = parsePath(given.path.raw, 'filter');
 
 		if (!path.raw.startsWith(`${given.prefix.raw}.`)) throw new ClauseError('InvalidClause', path.raw, `The deferred clause at '${path.raw}' doesn't lie below its prefix '${given.prefix.raw}'`);
-		if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', path.raw, 'FieldPath is too long');
+		assertFilterPathLength(path, 0, path.raw);
 		assertLiteral(given.value, path.raw, true);
 
 		return { kind: 'deferred', path, prefix: given.prefix, value: copyChecked(given.value, path.raw, 'filter') };

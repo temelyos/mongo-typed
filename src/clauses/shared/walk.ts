@@ -37,9 +37,10 @@ export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 
 /**
  * `raw` copied, refused as {@link assertDepth} refuses it, in the same walk: what a parse reads, so a tree's values
- * are its own and the caller may change its object after. Objects keep their prototype (a null one too), a node shared
- * stays shared, and a leaf a caller could change in place is copied (a `Date`, a `RegExp`, a typed array or `Buffer`);
- * any other value of a class (a BSON value, read as one whole) is kept as it is.
+ * are its own and the caller may change its object after. Each property is read once, so the value checked is the
+ * value kept. Objects keep their prototype (a null one too), a node shared stays shared, and a leaf a caller could
+ * change in place is copied (a `Date`, a `RegExp`, a typed array, a `Buffer`, a `DataView`, an `ArrayBuffer`); any
+ * other value of a class (a BSON value, read as one whole) is kept as it is.
  */
 export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): unknown {
 	const copies = new Map<object, unknown>();
@@ -49,31 +50,71 @@ export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filt
 	return copyOf(raw, copies);
 }
 
-function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
-	if (isContainer(value)) return copies.get(value);
+/**
+ * `value` copied as a parse copies its input, without its checks: what the library hands out of a tree (what
+ * `serialize` writes, the values a query finds), so no edit of it reaches the tree. A primitive is itself.
+ */
+export function copyOut<TValue>(value: TValue): TValue {
+	const copies = new Map<object, unknown>();
+	const copy = (item: unknown): unknown => {
+		if (!isContainer(item)) return copyLeaf(item);
+
+		const known = copies.get(item);
+
+		if (known !== undefined) return known;
+
+		if (Array.isArray(item)) {
+			const list: unknown[] = [];
+
+			copies.set(item, list);
+			for (const each of item) list.push(copy(each));
+
+			return list;
+		}
+		if (item instanceof Map) {
+			const map = new Map();
+
+			copies.set(item, map);
+			for (const [key, each] of item) map.set(key, copy(each));
+
+			return map;
+		}
+
+		const object = emptyLike(item);
+
+		copies.set(item, object);
+		for (const [key, each] of Object.entries(item)) setField(object, key, copy(each));
+
+		return object;
+	};
+
+	return copy(value) as TValue;
+}
+
+function copyLeaf(value: unknown): unknown {
 	if (value instanceof Date) return new Date(value.getTime());
 	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+	if (value instanceof DataView) return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
 	if (ArrayBuffer.isView(value) && typeof (value.constructor as { from?: unknown }).from === 'function') return (value.constructor as { from(source: unknown): unknown }).from(value);
+	if (value instanceof ArrayBuffer) return value.slice(0);
 
 	return value;
 }
 
-/** A copy of `value`, a container whose own containers are copied already. */
-function copyContainer(value: Map<unknown, unknown> | object, copies: ReadonlyMap<object, unknown>): unknown {
-	if (Array.isArray(value)) return value.map(item => copyOf(item, copies));
-	if (value instanceof Map) return new Map([...value].map(([key, item]) => [key, copyOf(item, copies)]));
+function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
+	return isContainer(value) ? copies.get(value) : copyLeaf(value);
+}
 
+/** An empty object of `value`'s prototype. */
+function emptyLike(value: object): Plain {
 	const prototype = Object.getPrototypeOf(value) as object | null;
-	const copy = (prototype === Object.prototype ? {} : Object.create(prototype)) as Plain;
 
-	for (const key of Object.keys(value)) {
-		const item = (value as Plain)[key];
+	return (prototype === Object.prototype ? {} : Object.create(prototype)) as Plain;
+}
 
-		if (key === '__proto__') defineField(copy, key, copyOf(item, copies));
-		else copy[key] = copyOf(item, copies);
-	}
-
-	return copy;
+function setField(target: Plain, key: string, value: unknown): void {
+	if (key === '__proto__') defineField(target, key, value);
+	else target[key] = value;
 }
 
 function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): void {
@@ -86,7 +127,7 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 		if (!isContainer(value)) return 0;
 		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
 		if (grammar === 'document' && isEmpty(value)) {
-			if (copies && !copies.has(value)) copies.set(value, copyContainer(value, copies));
+			if (copies && !copies.has(value)) copies.set(value, Array.isArray(value) ? [] : value instanceof Map ? new Map() : emptyLike(value));
 			return 0;
 		}
 
@@ -104,12 +145,22 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 		let height = 1;
 
 		if (Array.isArray(value)) {
+			// Each item read once: the copy holds what was checked.
+			const items: unknown[] = [];
+
 			for (let index = 0; index < value.length; index++) {
 				if (!Object.hasOwn(value, index)) throw sparseList(at, index);
-				height = Math.max(height, 1 + visit(value[index], depth + 1));
+
+				const item: unknown = value[index];
+
+				items.push(item);
+				height = Math.max(height, 1 + visit(item, depth + 1));
 			}
+			copies?.set(value, items.map(item => copyOf(item, copies)));
 		} else {
-			for (const [key, item] of value instanceof Map ? value.entries() : Object.entries(value)) {
+			const entries: [unknown, unknown][] = value instanceof Map ? [...value.entries()] : Object.entries(value);
+
+			for (const [key, item] of entries) {
 				// An operator's argument is a list to mongod, written as one or not: a level of its own.
 				if (isExpression && typeof key === 'string' && key.startsWith('$') && !Array.isArray(item)) {
 					if (depth + 1 > limit) throw refuse();
@@ -118,10 +169,18 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 					height = Math.max(height, 1 + visit(item, depth + 1));
 				}
 			}
+
+			if (copies && value instanceof Map) {
+				copies.set(value, new Map(entries.map(([key, item]) => [key, copyOf(item, copies)])));
+			} else if (copies) {
+				const copy = emptyLike(value);
+
+				for (const [key, item] of entries) setField(copy, key as string, copyOf(item, copies));
+				copies.set(value, copy);
+			}
 		}
 		open.delete(value);
 		heights.set(value, height);
-		copies?.set(value, copyContainer(value, copies));
 
 		return height;
 	};

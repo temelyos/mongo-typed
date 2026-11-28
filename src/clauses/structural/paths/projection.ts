@@ -1,0 +1,75 @@
+/** `mapPaths` for a projection: its paths, its `$elemMatch`es' fields and the paths its expressions read. */
+import type { FieldPath } from '../../path.js';
+import type { ProjectionEntry, ProjectionTree } from '../../projection/nodes.js';
+import type { Mapping } from './shared.js';
+
+import { ClauseError } from '../../errors.js';
+import { serializeExpression } from '../../expression/serialize.js';
+import { assertNoCollision, assertStageFieldPath, collisionPathOf, ModeLeaf, projectionMode } from '../../projection/parse.js';
+import { PathTrie } from '../../shared/path-trie.js';
+import { mapExpressionPaths } from '../expressions.js';
+import { mapElementMatch } from './filter.js';
+import { elementSpace, gatherReads, referenceTranslate, rootTranslate, texts } from './shared.js';
+
+function mapProjectionEntry(entry: ProjectionEntry, mapping: Mapping, path: FieldPath): ProjectionEntry {
+	switch (entry.kind) {
+		case 'elemMatch': {
+			if (path.segments.length > 1) throw new ClauseError('InvalidClause', path.raw, 'Cannot use $elemMatch projection on a nested field.');
+
+			const match = mapElementMatch(entry.match, elementSpace(mapping, entry.path, path, texts(path)), undefined, undefined, mapping);
+
+			return match === entry.match && path === entry.path ? entry : { ...entry, key: path === entry.path ? entry.key : path.raw, match, path };
+		}
+		case 'expression': {
+			gatherReads(entry.expression, mapping);
+
+			const expression = mapExpressionPaths(entry.expression, referenceTranslate(mapping));
+
+			return expression === entry.expression && path === entry.path ? entry : { ...entry, expression, key: path === entry.path ? entry.key : path.raw, path };
+		}
+		default: return path === entry.path ? entry : { ...entry, key: path.raw, path };
+	}
+}
+
+export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping): ProjectionTree {
+	const isStage = projection.grammar === 'aggregation';
+	// A stage's field paths are checked as the stage checks them, before they are read.
+	const translate = isStage ? rootTranslate(mapping, 'field', 'expression', true, raw => assertStageFieldPath('$project', raw)) : rootTranslate(mapping, 'field', 'projection');
+	const leaves = (entry: ProjectionEntry): ProjectionEntry[] => (entry.kind === 'nested' ? entry.entries.flatMap(leaves) : [entry]);
+	const entries = projection.entries.flatMap((entry) => {
+		const each = leaves(entry);
+		const mapped = each.map(leaf => mapProjectionEntry(leaf, mapping, translate(leaf.path) ?? leaf.path));
+
+		if (mapped.every((leaf, index) => leaf === each[index])) return [entry];
+		// A nested entry whose leaves change is written as dotted keys, one per leaf.
+		if (entry.kind === 'nested') return mapped.map(leaf => (leaf.key === leaf.path.raw ? leaf : { ...leaf, key: leaf.path.raw }));
+
+		return mapped;
+	});
+
+	if (entries.length === projection.entries.length && entries.every((entry, index) => entry === projection.entries[index])) return projection;
+
+	const collisions = new PathTrie();
+	const modeLeaves: ModeLeaf[] = [];
+
+	for (const leaf of entries.flatMap(leaves)) {
+		const field = collisionPathOf(leaf.path);
+
+		if (isStage) assertStageFieldPath('$project', leaf.path.raw);
+		assertNoCollision(isStage ? 'Invalid $project :: caused by :: ' : '', collisions, field);
+		collisions.add(field);
+		modeLeaves.push(modeLeafOf(leaf));
+	}
+
+	// A move of `_id` may change what decides the mode: it is read again, as the parse reads it.
+	return { ...projection, entries, mode: projectionMode(modeLeaves, isStage) };
+}
+
+/** `leaf` as the projection mode rules read it, as the parse reads it. */
+function modeLeafOf(leaf: ProjectionEntry): ModeLeaf {
+	switch (leaf.kind) {
+		case 'expression': return { given: serializeExpression(leaf.expression), path: leaf.path, role: 'computed' };
+		case 'flag': return { given: leaf.value, path: leaf.path, role: leaf.value ? 'included' : 'excluded' };
+		default: return { given: undefined, path: leaf.path, role: 'neutral' };
+	}
+}

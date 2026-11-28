@@ -33,7 +33,12 @@ export const SystemVariables: ReadonlySet<string> = new Set(['CLUSTER_TIME', 'CU
 const NATURAL_PARTS = ['day', 'month', 'year'];
 const ISO_PARTS = ['isoDayOfWeek', 'isoWeek', 'isoWeekYear'];
 /** The most segments mongod takes in an expression's field path. */
-export const MAX_FIELD_PATH = 199;
+const MAX_FIELD_PATH = 199;
+
+/** Refuses `path`, a field reference's, where it is longer than mongod takes. */
+export function assertReferenceLength(path: FieldPath, at: string): void {
+	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+}
 
 function arityText(op: string, [min, max]: readonly [number, null | number], count: number): string {
 	if (min === max) return `Expression ${op} takes exactly ${min} arguments. ${count} were passed in.`;
@@ -336,7 +341,7 @@ function parseString(raw: string, scope: ExpressionScope): ExpressionNode {
 
 	const path = referencePath(raw.slice(1), raw, { ...scope, resolve: scope.resolve });
 
-	if (path.segments.length > MAX_FIELD_PATH) throw new ClauseError('InvalidClause', scope.at, 'FieldPath is too long');
+	assertReferenceLength(path, scope.at);
 
 	return { kind: 'fieldRef', path, raw };
 }

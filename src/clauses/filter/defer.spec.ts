@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { FilterClause } from '../index.js';
 
 import { serializeFilter } from './serialize.js';
-import { and, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
+import { and, or, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
 
 const defer = { match: pathMatcher(['customer'], { relation: 'within' }) };
 // The internal writer: what serialize would write, deferred clauses as given, which it refuses to send.
@@ -103,6 +103,17 @@ describe('deferred clauses', () => {
 		assert.deepEqual(deferredParts(replaced).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'a' }, { name: 'a' }] }]]);
 		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => ({ ...deferred, value: JSON.parse('{"__proto__": 1}') })), { code: 'UnsafeKey' });
 		assert.throws(() => mapPaths(filter, path => (path.raw === 'customer.name' ? `customer.${'x.'.repeat(180)}name` : undefined)), { code: 'InvalidClause' });
+	});
+
+	it('are refused where deferral doesn\'t reach: inside $or, $nor, $not or $elemMatch', () => {
+		const filter = parseFilter({ 'customer.name': 'a', 'status': 'open' }, { defer });
+		const deferred = filter.clauses[0]!;
+		const inOr = { arms: [{ clauses: [deferred], kind: 'filter' }, { clauses: [], kind: 'filter' }], kind: 'logical', op: '$or' } as const;
+		const inElemMatch = { condition: { kind: 'operators', ops: [{ match: { filter: { clauses: [deferred], kind: 'filter' }, kind: 'filter' }, op: '$elemMatch' }] }, kind: 'field', path: filter.clauses[1]!.kind === 'field' ? filter.clauses[1]!.path : undefined } as never;
+
+		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => inOr as never), { code: 'TransformRefused' });
+		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => inElemMatch), { code: 'TransformRefused' });
+		assert.throws(() => serialize(or(filter, parseFilter({ b: 1 }))), { code: 'TransformRefused' }, 'serialize sees one in an $or arm');
 	});
 
 	it('are handed over by deferredParts, relative to their prefix', () => {

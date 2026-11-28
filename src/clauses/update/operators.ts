@@ -23,6 +23,11 @@ const logical = new Set(['$and', '$nor', '$or']);
 
 /** The most segments mongod 8.0.17 takes in an update's path (its probes: 255 taken, 256 refused). */
 const MAX_UPDATE_PATH = 255;
+
+/** Refuses `path` where it is longer than mongod takes in an update. */
+export function assertUpdatePathLength(path: FieldPath, at: string): void {
+	if (path.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', at, "Field paths cannot contain more than 255 '.'");
+}
 const bitOperations = new Set(['and', 'or', 'xor']);
 
 /** The identifiers `filter`, an array filter, names: the first segment of each of its paths, through `$and`, `$or` and `$nor`. */
@@ -37,6 +42,28 @@ export function arrayFilterIdentifiers(filter: unknown): string[] {
 	});
 
 	return [...new Set(identifiers)];
+}
+
+/** Refuses `update` where a path names an identifier no array filter defines, or a filter's identifier no path names. */
+export function assertArrayFilterUse(update: OperatorUpdateTree): void {
+	const used = new Set<string>();
+	const defined = new Set(update.arrayFilters.flatMap(each => ('kind' in each ? [] : [each.identifier])));
+
+	for (const { entries } of update.clauses) {
+		for (const entry of entries) {
+			for (const path of entry.op === '$rename' ? [entry.path, entry.to] : [entry.path]) {
+				for (const segment of path.segments) {
+					if (segment.kind !== 'filtered') continue;
+					used.add(segment.identifier);
+					if (!defined.has(segment.identifier)) throw new ClauseError('MissingArrayFilter', path.raw, `No array filter found for identifier '${segment.identifier}' in path '${path.raw}'`);
+				}
+			}
+		}
+	}
+
+	const unused = [...defined].find(identifier => !used.has(identifier));
+
+	if (unused !== undefined) throw new ClauseError('UnusedArrayFilter', '', `The array filter for identifier '${unused}' was not used in the update`);
 }
 
 /** Refuses two paths one update writes that conflict, as mongod words it: the later path, and where. */
@@ -62,7 +89,7 @@ export function assertRenameTarget(path: FieldPath, to: FieldPath): void {
 
 	if (path.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The source field for $rename may not be dynamic: ${key}`);
 	if (to.segments.some(isPositionalSegment)) throw new ClauseError('RenameTarget', key, `The destination field for $rename may not be dynamic: ${value}`);
-	if (to.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', key, "Field paths cannot contain more than 255 '.'");
+	assertUpdatePathLength(to, key);
 	if (value === key) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must differ: ${key}: ${bsonText(value)}`);
 	if (pathsOverlap(key, value)) throw new ClauseError('RenameTarget', key, `The source and target field for $rename must not be on the same path: ${key}: ${bsonText(value)}`);
 }
@@ -159,7 +186,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 	const at = key;
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 
-	if (path.segments.length > MAX_UPDATE_PATH) throw new ClauseError('InvalidClause', at, "Field paths cannot contain more than 255 '.'");
+	assertUpdatePathLength(path, at);
 
 	switch (op) {
 		case '$addToSet':

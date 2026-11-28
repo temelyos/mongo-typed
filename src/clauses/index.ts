@@ -27,8 +27,15 @@ import { serializeProjection } from './projection/serialize.js';
 import { finished, isBranded, kept } from './shared/brand.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { sourceOf, TreeOptions } from './shared/raw.js';
-import { assertDense, copyChecked } from './shared/walk.js';
-import { withoutFilterOperator } from './structural/filters.js';
+import { isSameWrite } from './same-value.js';
+import { assertDense, copyChecked, copyOut } from './shared/walk.js';
+import { documentValues as documentValuesOf } from './document/queries.js';
+import { equalityPins as equalityPinsOf } from './filter/pins.js';
+import { comparisons as comparisonsOf, conditionLeaves as conditionLeavesOf, fieldConditions as fieldConditionsOf, filterReads as filterReadsOf, opaqueNodes as opaqueNodesOf } from './filter/queries.js';
+import { deferredParts as deferredPartsOf } from './structural/filters.js';
+import { storedValues as storedValuesOf } from './update/queries.js';
+import { valuesAt as valuesAtOf } from './values-at.js';
+import { holdsDeferred as clauseHoldsDeferred, withoutFilterOperator } from './structural/filters.js';
 import { projectionOfPaths } from './structural/projections.js';
 import { withoutUpdateOperator } from './structural/updates.js';
 import { parseOperatorUpdate, readArrayFilters } from './update/operators.js';
@@ -39,7 +46,7 @@ import { assertUpsertDepth } from './update/upsert.js';
 
 export type { Context, LogicalStep } from './context.js';
 export type * from './document/nodes.js';
-export { documentValues } from './document/queries.js';
+
 export { CLAUSE_ERROR_CODES, ClauseError, isClauseError } from './errors.js';
 export type { ClauseErrorCode } from './errors.js';
 export type * from './expression/nodes.js';
@@ -47,9 +54,9 @@ export { reads } from './expression/reads.js';
 export type { ExpressionReads } from './expression/reads.js';
 export type * from './filter/nodes.js';
 export type { FilterDefer } from './filter/parse.js';
-export { equalityPins, pinnedId } from './filter/pins.js';
+export { pinnedId } from './filter/pins.js';
 export type { EqualityMode, EqualityPin } from './filter/pins.js';
-export { comparisons, conditionLeaves, fieldConditions, filterReads, opaqueNodes } from './filter/queries.js';
+
 export type { Comparison, ConditionClass, ConditionLeaf, FieldCondition, FilterReads } from './filter/queries.js';
 export type { FilterValueOptions } from './filter/transforms.js';
 export { assertTransformMatch, pathMatcher } from './matcher.js';
@@ -72,18 +79,18 @@ export type * from './projection/nodes.js';
 export type { BsonEquals } from './same-value.js';
 export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
-export { deferredParts, flatten, replaceClauses, split } from './structural/filters.js';
+export { flatten, replaceClauses, split } from './structural/filters.js';
 export type { ClauseSite, DeferredPart, FieldClause, FilterSplit, SplitOptions } from './structural/filters.js';
-export { mapPaths } from './structural/paths.js';
-export type { PathMap, PathSite } from './structural/paths.js';
+export { mapPaths } from './structural/paths/index.js';
+export type { MapPathsOptions, PathMap, PathSite } from './structural/paths/index.js';
 export { mergeProjections, narrowProjection, removeFromProjection } from './structural/projections.js';
 export { moveEntry, removeEntries, setEntry } from './structural/updates.js';
 export type { EntryTest, NewEntry } from './structural/updates.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
-export { storedValues, writes } from './update/queries.js';
+export { writes } from './update/queries.js';
 export type { StoredValue, UpdateWrite } from './update/queries.js';
-export { valuesAt } from './values-at.js';
+
 export type { ValueAt } from './values-at.js';
 
 /** The tree of every grammar. */
@@ -126,6 +133,63 @@ export interface ProjectionParseOptions extends ParseOptions {
 export interface UpdateParseOptions extends ParseOptions {
 	arrayFilters?: readonly unknown[],
 	upsert?: boolean
+}
+
+/** A query's finding with its value copied out: no edit of it reaches the tree. A primitive is handed out as it is. */
+function owned<TFound extends { value: unknown }>(found: TFound): TFound {
+	return found.value !== null && typeof found.value === 'object' ? { ...found, value: copyOut(found.value) } : found;
+}
+
+/** Each comparison `filter` makes; see `filter/queries`. Each value is a copy. */
+export function comparisons(...args: Parameters<typeof comparisonsOf>): ReturnType<typeof comparisonsOf> {
+	return comparisonsOf(...args).map(owned);
+}
+
+/** Each condition leaf of `filter`; see `filter/queries`. Each value is a copy. */
+export function conditionLeaves(...args: Parameters<typeof conditionLeavesOf>): ReturnType<typeof conditionLeavesOf> {
+	return conditionLeavesOf(...args).map(owned);
+}
+
+/** The deferred clauses of `filter` by prefix; see `structural/filters`. Each `raw` is a copy. */
+export function deferredParts(...args: Parameters<typeof deferredPartsOf>): ReturnType<typeof deferredPartsOf> {
+	return deferredPartsOf(...args).map(part => ({ ...part, raw: copyOut(part.raw) }));
+}
+
+/** Every value a document holds, by path; see `document/queries`. Each value is a copy. */
+export function documentValues(...args: Parameters<typeof documentValuesOf>): ReturnType<typeof documentValuesOf> {
+	return documentValuesOf(...args).map(owned);
+}
+
+/** What a filter pins its paths to; see `filter/pins`. Each value is a copy. */
+export function equalityPins(...args: Parameters<typeof equalityPinsOf>): ReturnType<typeof equalityPinsOf> {
+	return equalityPinsOf(...args).map(owned);
+}
+
+/** Each field's condition; see `filter/queries`. Each condition is a copy, its values with it. */
+export function fieldConditions(...args: Parameters<typeof fieldConditionsOf>): ReturnType<typeof fieldConditionsOf> {
+	return fieldConditionsOf(...args).map(found => ({ ...found, condition: copyOut(found.condition) }));
+}
+
+/** The paths a match reads; see `filter/queries`. Each opaque clause is a copy. */
+export function filterReads(...args: Parameters<typeof filterReadsOf>): ReturnType<typeof filterReadsOf> {
+	const found = filterReadsOf(...args);
+
+	return { ...found, opaque: found.opaque.map(copyOut) };
+}
+
+/** The clauses no path names what they read of; see `filter/queries`. Each is a copy. */
+export function opaqueNodes(...args: Parameters<typeof opaqueNodesOf>): ReturnType<typeof opaqueNodesOf> {
+	return opaqueNodesOf(...args).map(copyOut);
+}
+
+/** Every value an update stores; see `update/queries`. Each value is a copy. */
+export function storedValues(...args: Parameters<typeof storedValuesOf>): ReturnType<typeof storedValuesOf> {
+	return storedValuesOf(...args).map(stored => ('value' in stored ? owned(stored as typeof stored & { value: unknown }) : stored));
+}
+
+/** The values inside a value, by path; see `values-at`. Each value is a copy. */
+export function valuesAt(...args: Parameters<typeof valuesAtOf>): ReturnType<typeof valuesAtOf> {
+	return valuesAtOf(...args).map(owned);
 }
 
 /** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
@@ -209,9 +273,13 @@ export function isUpdateTree(value: unknown): value is UpdateTree {
 export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
 	assertTransformMatch(match);
 
-	// A value `map` gives is copied, as a parse copies its input: the tree's values are its own.
+	// `map` is handed a copy, so an edit in place can't reach the tree, and what it gives is copied, as a parse copies
+	// its input. The copy handed back as it was (edited in place or not) is the tree's value as it was, or the edit.
 	const own = (site: ValueSite) => {
-		const value = map(site);
+		const given = copyOut(site.value);
+		const value = map({ ...site, value: given });
+
+		if (Object.is(value, given)) return isSameWrite(given, site.value) ? site.value : given;
 
 		return Object.is(value, site.value) ? value : copyChecked(value, site.path.raw, 'filter');
 	};
@@ -320,6 +388,11 @@ export function serialize(tree: ArrayFilterNode | ProjectionTree): Record<string
 export function serialize(tree: ExpressionNode): unknown;
 export function serialize(tree: ClauseTree): unknown;
 export function serialize(tree: ClauseTree): unknown {
+	// What is handed out is a copy: no edit of it reaches the tree, or a tree sharing its nodes.
+	return copyOut(written(tree));
+}
+
+function written(tree: ClauseTree): unknown {
 	if ('identifier' in tree) return sourceOf(tree) ?? serializeFilter(tree.filter);
 
 	switch (tree.kind) {
@@ -343,18 +416,9 @@ export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unk
 
 const treeKinds = new Set<unknown>(['filter', 'item', 'projection', 'update']);
 
-/** Whether `filter` holds a deferred clause, at its top or in a logical arm. */
+/** Whether `filter` holds a deferred clause, at any position. */
 function holdsDeferred(filter: FilterTree): boolean {
-	const stack: FilterTree[] = [filter];
-
-	while (stack.length > 0) {
-		for (const clause of stack.pop()!.clauses) {
-			if (clause.kind === 'deferred') return true;
-			if (clause.kind === 'logical') stack.push(...clause.arms);
-		}
-	}
-
-	return false;
+	return filter.clauses.some(clause => clauseHoldsDeferred(clause));
 }
 
 function kindOf(value: object): unknown {
@@ -375,7 +439,8 @@ function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOpti
 		...(options.outerDepth !== undefined && { outerDepth: options.outerDepth }),
 		...(options.resolve && { resolve: options.resolve }),
 		...(options.upsert && { upsert: true }),
-		...(options.variables && { variables: options.variables })
+		// The caller's list is copied: the tree's options are its own.
+		...(options.variables && { variables: [...options.variables] })
 	};
 }
 

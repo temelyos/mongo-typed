@@ -2,13 +2,33 @@ import type { ArgNode, ExpressionNode, ExprOperatorNode } from './nodes.js';
 
 import { EXPR_OPERATORS } from '../operators/expression.js';
 
-/** Each variable in scope: the stored path its value is, or `undefined` for a value computed from reads already counted. */
-type Bindings = ReadonlyMap<string, string | undefined>;
+/**
+ * What a variable in scope stands for: a stored path (`stored`, the row's own for `ROOT` and `CURRENT`), an element of
+ * the list at a stored path (`element`, `base` left out where the list is computed), a value computed from the row
+ * (`computed`), or a constant, which reads nothing (`constant`).
+ */
+type Binding =
+	| { readonly base: string, readonly isSystem?: true, readonly kind: 'stored' }
+	| { readonly base?: string, readonly kind: 'element' }
+	| { readonly kind: 'computed' }
+	| { readonly kind: 'constant' };
+
+type Bindings = ReadonlyMap<string, Binding>;
 
 /** What an aggregation expression reads of its row. */
 export interface ExpressionReads {
+	/** Whether it names a field to read by a string (`$getField`, `$setField`, `$unsetField`) or runs a script. */
+	byName: boolean,
 	/** Each stored path whose whole value it reads, `''` for the row itself. */
 	paths: string[],
+	/** Whether it rebinds a system variable (`ROOT`, `CURRENT`, …), which MongoDB honours. */
+	rebound: boolean,
+	/**
+	 * Each read below a variable of its own (`$$line.qty`, `$$doc.a`): the stored path the variable stands for or holds
+	 * the elements of (`''` the row's), or `undefined` where it stands for a value computed from the row; and the path
+	 * read below it.
+	 */
+	through: { base: string | undefined, below: string }[],
 	/**
 	 * Whether it may read a field it names only when it runs: a computed `$getField` name, a script, a variable bound
 	 * outside it, or a rebound system variable such as `CURRENT`, which MongoDB honours.
@@ -16,7 +36,8 @@ export interface ExpressionReads {
 	uncheckable: boolean
 }
 
-const rowBindings: Bindings = new Map([['CURRENT', ''], ['ROOT', '']]);
+const rowBindings: Bindings = new Map<string, Binding>([['CURRENT', { base: '', isSystem: true, kind: 'stored' }], ['ROOT', { base: '', isSystem: true, kind: 'stored' }]]);
+const byName: ReadonlySet<string> = new Set(['$getField', '$setField', '$unsetField']);
 
 function argNodes(arg: ArgNode<any> | undefined): ExpressionNode[] {
 	if (!arg) return [];
@@ -27,6 +48,18 @@ function argNodes(arg: ArgNode<any> | undefined): ExpressionNode[] {
 		case 'vars': return arg.vars.map(({ value }) => value);
 		default: return [arg];
 	}
+}
+
+/** What `node` binds a variable to: the stored path it is, a value computed from what it reads, or a constant. */
+function bindingOf(node: ExpressionNode, bindings: Bindings, found: ExpressionReads): Binding {
+	const paths = found.paths.length;
+	const through = found.through.length;
+	const wasUncheckable = found.uncheckable;
+	const base = expressionPath(node, bindings, found);
+
+	if (base !== undefined) return { base, kind: 'stored' };
+
+	return found.paths.length === paths && found.through.length === through && found.uncheckable === wasUncheckable ? { kind: 'constant' } : { kind: 'computed' };
 }
 
 /** The stored path `node`'s value is, left for its user to read; what it reads to compute any other value goes to `found`. */
@@ -50,7 +83,8 @@ function fieldPath(field: ExpressionNode | undefined, input: ExpressionNode | un
 	const named = field?.kind === 'value' && typeof field.value === 'string' ? field.value : literal;
 	// A name holding a dot or a leading `$` is a key of its own, which no stored path spells.
 	const name = typeof named === 'string' && !named.includes('.') && !named.startsWith('$') ? named : undefined;
-	const base = input ? expressionPath(input, bindings, found) : bindings.get('CURRENT');
+	const current = bindings.get('CURRENT');
+	const base = input ? expressionPath(input, bindings, found) : current?.kind === 'stored' ? current.base : undefined;
 
 	if (name === undefined) {
 		found.uncheckable = true;
@@ -69,7 +103,11 @@ function isSystemName(name: string): boolean {
 }
 
 function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: ExpressionReads): string | undefined {
-	if ('isOpaque' in EXPR_OPERATORS[node.op]) found.uncheckable = true;
+	if ('isOpaque' in EXPR_OPERATORS[node.op]) {
+		found.uncheckable = true;
+		found.byName = true;
+	}
+	if (byName.has(node.op)) found.byName = true;
 
 	if (node.form === 'literal') return undefined;
 
@@ -90,15 +128,29 @@ function operatorPath(node: ExprOperatorNode, bindings: Bindings, found: Express
 				for (const { name, value } of vars?.kind === 'vars' ? vars.vars : []) {
 					if (isSystemName(name)) {
 						found.uncheckable = true;
+						found.rebound = true;
 						read(value, bindings, found);
 					} else {
-						scope.set(name, expressionPath(value, bindings, found));
+						scope.set(name, bindingOf(value, bindings, found));
 					}
 				}
 
 				const body = args['in'] as ExpressionNode | undefined;
 
 				return body ? expressionPath(body, scope, found) : undefined;
+			}
+			case '$sortArray': {
+				const input = args['input'] as ExpressionNode | undefined;
+				const binding: Binding = input ? bindingOf(input, bindings, found) : { kind: 'constant' };
+				const sortBy = args['sortBy'];
+
+				if (binding.kind === 'stored') found.paths.push(binding.base);
+				// Sorting by the elements' fields names them, below the list.
+				if (binding.kind !== 'constant' && sortBy?.kind === 'literal' && sortBy.value !== null && typeof sortBy.value === 'object') {
+					for (const key of Object.keys(sortBy.value)) found.through.push({ base: binding.kind === 'stored' ? binding.base : undefined, below: key });
+				}
+
+				return undefined;
 			}
 		}
 
@@ -122,23 +174,31 @@ function read(node: ExpressionNode, bindings: Bindings, found: ExpressionReads):
 	if (path !== undefined) found.paths.push(path);
 }
 
-/** Its element variables stand for what `input` reads whole, so they add no read of their own. */
+/** Its element variables stand for elements of what `input` reads whole: they add no read of their own but the ones below them. */
 function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, ArgNode<any> | undefined>, bindings: Bindings, found: ExpressionReads): undefined {
 	const scope = new Map(bindings);
 	const as = args['as'];
-	const names = op === '$reduce' ? ['this', 'value'] : [as?.kind === 'literal' && typeof as.value === 'string' ? as.value : 'this'];
+	const name = op === '$reduce' ? 'this' : as?.kind === 'literal' && typeof as.value === 'string' ? as.value : 'this';
+	const input = args['input'] as ExpressionNode | undefined;
+	const binding: Binding = input ? bindingOf(input, bindings, found) : { kind: 'constant' };
 
-	for (const name of names) {
-		if (isSystemName(name)) found.uncheckable = true;
-		else scope.set(name, undefined);
+	if (binding.kind === 'stored') found.paths.push(binding.base);
+
+	if (isSystemName(name)) {
+		found.uncheckable = true;
+		found.rebound = true;
+	} else {
+		scope.set(name, binding.kind === 'constant' ? binding : binding.kind === 'stored' ? { base: binding.base, kind: 'element' } : { kind: 'element' });
+	}
+	// $reduce's accumulated value is computed from the elements.
+	if (op === '$reduce') scope.set('value', { kind: 'computed' });
+
+	for (const [arg, value] of Object.entries(args)) {
+		if (arg !== 'as' && arg !== 'cond' && arg !== 'in' && arg !== 'input') for (const item of argNodes(value)) read(item, bindings, found);
 	}
 
-	for (const [name, arg] of Object.entries(args)) {
-		if (name !== 'as' && name !== 'cond' && name !== 'in') for (const item of argNodes(arg)) read(item, bindings, found);
-	}
-
-	for (const name of ['cond', 'in']) {
-		for (const item of argNodes(args[name])) read(item, scope, found);
+	for (const arg of ['cond', 'in']) {
+		for (const item of argNodes(args[arg])) read(item, scope, found);
 	}
 
 	return undefined;
@@ -146,7 +206,7 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 
 /** What `expression` reads: `'$path'` operands, and paths through `$$ROOT`, `$$CURRENT`, `$getField` and `$let` variables. */
 export function reads(expression: ExpressionNode): ExpressionReads {
-	const found: ExpressionReads = { paths: [], uncheckable: false };
+	const found: ExpressionReads = { byName: false, paths: [], rebound: false, through: [], uncheckable: false };
 
 	read(expression, rowBindings, found);
 
@@ -159,14 +219,21 @@ function storedPath(...segments: string[]): string {
 }
 
 function variablePath(name: string, rest: readonly string[], bindings: Bindings, found: ExpressionReads): string | undefined {
-	if (!bindings.has(name)) {
+	const binding = bindings.get(name);
+
+	if (!binding) {
 		// $$NOW, $$REMOVE and the other system variables read nothing; a user's variable is bound out of sight.
 		if (!isSystemName(name)) found.uncheckable = true;
 
 		return undefined;
 	}
 
-	const base = bindings.get(name);
+	const below = rest.join('.');
 
-	return base === undefined ? undefined : storedPath(base, ...rest);
+	// A path below a variable of the expression's own: no rewrite of the paths it names reaches it.
+	if (below !== '' && binding.kind !== 'constant' && !(binding.kind === 'stored' && binding.isSystem)) {
+		found.through.push({ base: binding.kind === 'computed' ? undefined : binding.base, below });
+	}
+
+	return binding.kind === 'stored' ? storedPath(binding.base, ...rest) : undefined;
 }

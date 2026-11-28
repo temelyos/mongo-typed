@@ -14,10 +14,9 @@ import { isSameWrite } from '../same-value.js';
 import { kept } from '../shared/brand.js';
 import { optionsOf } from '../shared/raw.js';
 import { assertDepth, copyChecked } from '../shared/walk.js';
-import { assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
+import { assertArrayFilterUse, assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
 import { serializeUpdate } from '../update/serialize.js';
 import { assertUpsertDepth } from '../update/upsert.js';
-import { assertArrayFilterUse } from './paths.js';
 
 /**
  * Which entries a transform acts on: those a matcher (`pathMatcher`, by `exact` or `within`) matches, at either end of a

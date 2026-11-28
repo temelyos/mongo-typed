@@ -42,7 +42,12 @@ export interface FilterScope {
 const logical = new Set(['$and', '$nor', '$or']);
 
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
-export const MAX_FILTER_PATH = 180;
+const MAX_FILTER_PATH = 180;
+
+/** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
+export function assertFilterPathLength(path: FieldPath, prefix: number, at: string): void {
+	if (prefix + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+}
 
 const NEAR_REFUSAL = '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.';
 
@@ -91,7 +96,7 @@ function deferredClause(key: string, value: unknown, at: string, scope: FilterSc
 
 		const path = keyPath(key, at, { ...scope, resolve: undefined });
 
-		if (path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+		assertFilterPathLength(path, 0, at);
 		assertLiteral(value, at, true);
 
 		return { kind: 'deferred', path, prefix, value };
@@ -177,7 +182,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 	const path = keyPath(key, at, scope);
 
-	if (scope.prefix.length + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
+	assertFilterPathLength(path, scope.prefix.length, at);
 
 	return { condition: parseCondition(value, at, scope, path), kind: 'field', path };
 }

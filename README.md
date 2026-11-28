@@ -314,11 +314,19 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   string `map` returns is read by the tree's own schema, the one it was parsed by; for a move into another schema, pass
   its reader as `resolve`, which then reads the new paths and the tree from there on (a deferred key is read by
   neither: it isn't the tree's). The result is held to the rules the parse holds the grammar to (keys, lengths,
-  conflicts, a projection's mode and its `$elemMatch`es). It refuses (`TransformRefused`) a tree that reads a field by
-  name only (`$where`, `$jsonSchema`, `$getField` and its kin, a script), whatever moves; a move while an expression
-  reads the row whole (`$$ROOT` or `$$CURRENT` bare, either rebound, a `$let` variable bound to either), or reads below
-  a path through a variable (`$$line.qty` over `$lines`) where the move shifts what lies below that path; and a
-  pipeline, whose paths sit in expressions.
+  conflicts, a projection's mode and its `$elemMatch`es). It refuses (`TransformRefused`), so no read is silently
+  left behind:
+  - outright, a tree that reads a field by name only (`$where`, `$jsonSchema`, `$getField` and its kin, a script),
+    whatever the map says, an identity map too;
+  - where the map moves anything, an expression that reads the row whole (`$$ROOT` or `$$CURRENT` bare, or an alias of
+    either) or rebinds a system variable, or reads below a variable standing for a computed value (`$$x.sku` with `x`
+    an `$arrayElemAt`, an `$ifNull`, a `$filter`);
+  - a read below a variable bound to a stored path (`$$this.sku` over `$lines`, `$$x.a` with `x` bound to `$doc`, a
+    `$sortArray`'s `sortBy`): no rewrite reaches it, so the map is offered that path (`lines.sku`), and it must move
+    it with its base or not at all (renaming `lines` alone, or a prefix over both, is followed);
+  - a path below one read whole (`'$doc'` in an expression, an object a filter compares `doc` with) moved out of its
+    place below it;
+  - a pipeline, whose paths sit in expressions.
 - `setEntry(update, { op, path, value })` replaces or adds one entry; the same tree comes back where that entry is
   there already. `moveEntry` moves an entry's value to another operator (`$rename`, whose entry is a path, refused).
   `removeEntries` takes a `pathMatcher` (by `exact` or `within`; a `$rename` matched by either end) or a test of
@@ -327,7 +335,9 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   `UpdateTree | undefined`), as `{}` would replace the row: the caller skips the write. A pipeline left empty changes
   nothing, and stays.
 - `withoutOperator(tree, op | ops)` takes operator names only (`replaceClauses` drops clauses by a test). It refuses
-  to empty an `$or` arm, which would widen the filter to every row.
+  to empty an `$or` arm: dropping the arm would narrow the `$or`, keeping it empty would widen it to every row, and
+  which was meant it can't tell. An `$and` arm, or the filter's top, left empty is no such question: `{}` matches what
+  the operator's removal says.
 - `flatten` lifts clauses and adds none: it never refuses a filter a parse took. It changes their order: the clauses
   it lifts follow the filter's own, and the `$and` arms it leaves go last, in one `$and`.
 - The projection algebra reads projections by path, a path covering what lies below it. Merging: both keeping, the
@@ -355,14 +365,20 @@ const edited = { ...filter, clauses: [{ ...filter.clauses[0], condition: { kind:
 serialize(edited); // { status: 'closed' }
 ```
 
-A parse copies its input, in the walk that checks its depth, so the tree's source and every value it holds are its
-own: the caller may reuse or change its object freely, and the tree still writes what was checked. Objects keep their
-prototype (a null one too), a node shared stays shared, and a value that holds itself is refused. A `Date`, a `RegExp`
-and a typed array or `Buffer` are copied; any other class's value (a BSON `ObjectId`, `Decimal128`, `Long`, `Binary`,
-`BSONRegExp`, `DBRef`, …) is kept as it is, read whole and treated as immutable. A clause or entry a transform parses
-is copied the same way, and so is a value `mapValues` is given; what a transform carries over from a tree is the
-tree's own already. A clone of a tree (`structuredClone`, a deep copy) is new objects throughout: it carries neither
-the brand nor the sources, and serialises from its parts.
+A tree owns its data, both ways. A parse copies its input, in the walk that checks its depth, reading each property
+once, so the value checked is the value kept: the caller may reuse or change its object freely, and the tree still
+writes what was checked. What the library hands out is a copy too: `serialize` (and `serializeArrayFilters`) writes a
+fresh object each time, so a driver adding an `_id` to an insert, or any edit of the output, reaches no tree; the
+values the queries find (`comparisons`, `conditionLeaves`, `fieldConditions`, `equalityPins`, `storedValues`,
+`documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) are copies; `mapValues` hands its map a
+copy, and copies what it gets back. A parse's options are copied (`variables`). A clause or entry a transform parses is
+copied the same way; what a transform carries over from a tree is the tree's own already.
+
+Objects keep their prototype (a null one too), a node shared stays shared, and a value that holds itself is refused.
+A `Date`, a `RegExp`, a typed array, a `Buffer`, a `DataView` and an `ArrayBuffer` are copied. A BSON class's value
+(`ObjectId`, `Long`, `Decimal128`, `Binary`, `BSONRegExp`, the `DBRef` class, …) is kept by identity, in and out: the
+caller must treat it as immutable (a `Binary`'s buffer included). A clone of a tree (`structuredClone`, a deep copy) is
+new objects throughout: it carries neither the brand nor the sources, and serialises from its parts.
 
 ### Tree brand
 

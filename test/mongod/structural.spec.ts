@@ -153,10 +153,16 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 	});
 
 	it('defer, spare and deferredParts: rest and each part, read back below its prefix, match the rows the filter matched', async (context) => {
-		const filters = fc.sample(fc.tuple(arbFilter({ values }), fc.integer()), { numRuns: 400, seed: SEED });
+		// Beside arbFilter's, $and nested over a few paths the rows hold, so a key repeats across arms and levels.
+		const nested = (depth: number): fc.Arbitrary<Record<string, unknown>> => fc.uniqueArray(fc.oneof(
+			{ arbitrary: fc.tuple(fc.constantFrom('lines.name', 'lines.qty', 'owner', 'owner.name', 'owner.qty', 'status'), fc.oneof(values, fc.constant({ $exists: true }), fc.constant({ $in: [1, 'a', null] }), fc.constant({ $ne: 2 }))), weight: 4 },
+			...(depth < 3 ? [{ arbitrary: fc.tuple(fc.constantFrom('$and', '$and', '$or'), fc.array(nested(depth + 1), { maxLength: 3, minLength: 1 })), weight: 2 }] : [])
+		), { maxLength: 4, selector: ([key]) => key }).map(entries => Object.fromEntries(entries) as Record<string, unknown>);
+		const filters = fc.sample(fc.tuple(fc.oneof(arbFilter({ values }), nested(0)), fc.integer()), { numRuns: 500, seed: SEED });
 		const ways = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
 		let compared = 0;
 		let withParts = 0;
+		let withRepeats = 0;
 		let withSpared = 0;
 
 		for (const [raw, seed] of filters) {
@@ -187,9 +193,14 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 
 			for (const options of ways) {
 				let parts;
+				let repeats = 0;
 
 				try {
-					parts = deferredParts(tree, options).map(({ prefix, raw: part }) => serialize(mapPaths(parseFilter(part), [{ from: '', to: prefix.raw }])));
+					parts = deferredParts(tree, options).map(({ prefix, raw: part }) => {
+						if ('$and' in part) repeats++;
+
+						return serialize(mapPaths(parseFilter(part), [{ from: '', to: prefix.raw }]));
+					});
 				} catch (error) {
 					if (isClauseError(error)) continue;
 					throw error;
@@ -200,14 +211,16 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 				assert.deepEqual(got, expected, `${JSON.stringify(raw)} read as ${JSON.stringify(serialize(rest))} and ${JSON.stringify(parts)} (${JSON.stringify(options)})`);
 				compared++;
 				if (parts.length > 0) withParts++;
+				if (repeats > 0) withRepeats++;
 				if (spares > 0) withSpared++;
 			}
 		}
 
-		context.diagnostic(`${compared} compared, ${withParts} with a part, ${withSpared} with a clause spared`);
-		assert.ok(compared > 800, `${compared} compared`);
+		context.diagnostic(`${compared} compared, ${withParts} with a part, ${withRepeats} with a key repeated, ${withSpared} with a clause spared`);
+		assert.ok(compared > 1200, `${compared} compared`);
 		assert.ok(withParts > 400, `${withParts} with a part`);
-		assert.ok(withSpared > 200, `${withSpared} with a clause spared`);
+		assert.ok(withRepeats > 100, `${withRepeats} with a key repeated`);
+		assert.ok(withSpared > 300, `${withSpared} with a clause spared`);
 	});
 
 	it('merge and narrow: a field either shows, a field both show', async () => {

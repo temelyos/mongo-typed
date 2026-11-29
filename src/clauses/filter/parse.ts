@@ -5,8 +5,7 @@ import { parseExpression } from '../expression/parse.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
-import { described } from '../shared/brand.js';
-import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
+import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
@@ -20,7 +19,10 @@ import { assertConditionShape, assertFieldOperand, assertTopOperand } from './op
  * `$not` or `$elemMatch`.
  */
 export interface FilterDefer {
-	/** The prefixes: `pathMatcher(prefixes, { relation: 'within' })` fits, or a test of a path. */
+	/**
+	 * The prefixes: `pathMatcher(prefixes, { relation: 'within' })` fits, or a test of a path. The prefix a test is
+	 * handed becomes the deferred clause's own: it is read-only, and editing it is unsupported.
+	 */
 	readonly match: PathMatch,
 	/**
 	 * Leaves `path`, strictly below the deferred `prefix`, to be read as ever, by the filter's schema: a key the parent
@@ -132,7 +134,7 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 function isSpared(spare: NonNullable<FilterDefer['spare']>, path: FieldPath, prefix: FieldPath): boolean {
 	const spared: unknown = spare(copiedPath(path), copiedPath(prefix));
 
-	if (typeof spared !== 'boolean') throw new TypeError(`parseFilter: expected defer.spare to return a boolean, got ${described(spared)}`);
+	if (typeof spared !== 'boolean') throw new TypeError(`parseFilter: expected defer.spare to return a boolean, got ${kindOf(spared)}`);
 
 	return spared;
 }

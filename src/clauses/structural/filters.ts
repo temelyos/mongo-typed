@@ -16,8 +16,8 @@ import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { asCaller, assertTree, described, kept } from '../shared/brand.js';
-import { defineField, Plain } from '../shared/objects.js';
+import { asCaller, assertTree, kept } from '../shared/brand.js';
+import { defineField, kindOf, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertLiteral } from '../shared/values.js';
@@ -364,12 +364,12 @@ function parsedAt(clause: FilterClause, site: ClauseSite, depth: number, options
 
 /** `options` as {@link deferredParts} reads them, refused where they aren't its: a caller's mistake, a `TypeError`. */
 function partsOptions(options: unknown): Required<DeferredPartsOptions> {
-	if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(`deferredParts: expected options as an object, got ${described(options)}`);
+	if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(`deferredParts: expected options as an object, got ${kindOf(options)}`);
 
 	const { merge = 'and', order = 'depth' } = options as Record<string, unknown>;
 
-	if (merge !== 'and' && merge !== 'firstPlain') throw new TypeError(`deferredParts: expected a merge of 'and' or 'firstPlain', got ${described(merge)}`);
-	if (order !== 'breadth' && order !== 'depth') throw new TypeError(`deferredParts: expected an order of 'depth' or 'breadth', got ${described(order)}`);
+	if (merge !== 'and' && merge !== 'firstPlain') throw new TypeError(`deferredParts: expected a merge of 'and' or 'firstPlain', got ${kindOf(merge)}`);
+	if (order !== 'breadth' && order !== 'depth') throw new TypeError(`deferredParts: expected an order of 'depth' or 'breadth', got ${kindOf(order)}`);
 
 	return { merge, order };
 }

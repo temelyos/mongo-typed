@@ -507,8 +507,13 @@ const filter = modelClauses(ticket).parseFilter({ 'ref.id': 'r1', 'ref.name': { 
 - `spare` must be a function returning a boolean. Anything else, either way, is a `TypeError`: a `spare` that isn't a
   function (`null` included) before anything is read, an answer that isn't a boolean when it is given.
 - Every parse handed a `spare` must come from a 2.1 copy or later. The brand is shared by major version, so a tree a
-  2.0 copy parses is a tree here too, and 2.0 ignores `spare`: it defers the clause `spare` would leave. Where two
-  copies may meet, the caller checks which one parses.
+  2.0 copy parses is a tree here too, and 2.0 ignores `spare`: it defers the clause `spare` would leave. No version
+  is exported, and the brand holds the major alone, so where two copies may meet, ask the copy whose parse you call:
+
+  ```ts
+  // true from 2.1 on; a 2.0 copy defers the clause.
+  const readsSpare = parseFilter({ 'p.k': 1 }, { defer: { match: () => true, spare: () => true } }).clauses[0]?.kind === 'field';
+  ```
 
 #### How the parts are written
 
@@ -636,11 +641,15 @@ Two additions. A call that names neither reads, writes and refuses as in 2.0.1; 
 - `deferredParts(filter, options)` takes `order` (`'depth'`, the default, or `'breadth'`) and `merge` (`'and'`, the
   default, or `'firstPlain'`), typed `DeferredPartsOptions` (see How the parts are written).
 - Call shapes 2.0.1 ignored, which 2.1 reads, and refuses where they aren't its options (a `TypeError`):
-  - a `spare` key on `defer`. 2.0.1 ignored it, whatever it held. 2.1 calls a function there, and refuses anything
-    else that isn't `undefined` (`null`, a string, …) and a function's answer that isn't a boolean.
-  - a second argument to `deferredParts`. 2.0.1 ignored it. 2.1 refuses one that isn't an object or `undefined`, so
-    `deferredParts(tree, null)` and `filters.map(deferredParts)` (the index as second argument) now throw, and an
-    `order` or `merge` it doesn't name. An object naming neither reads as 2.0.1 did.
+  - a `spare` key on `defer`. 2.0.1 never read it. 2.1 reads it as the parse starts, and again for each clause the
+    parse might defer, so a getter there runs where 2.0.1 never ran one. It calls a function there, and refuses
+    anything else but `undefined` (`null`, a string, an object, …) and a function's answer that isn't a boolean.
+  - a second argument to `deferredParts`. 2.0.1 ignored it. 2.1 refuses one that is neither `undefined` nor an
+    object other than an array: `null`, a number, a string, an array, a function. So `deferredParts(tree, null)` and
+    `filters.map(deferredParts)` (the index as second argument) now throw. It refuses an `order` or `merge` it
+    doesn't name, too. An object naming neither reads as 2.0.1 did.
+- The types say so too: `filters.map(deferredParts)` no longer type-checks (an index is no `DeferredPartsOptions`),
+  and a `defer` whose `spare` is anything but a test of two paths no longer fits `FilterDefer`.
 - `deferredParts` costs about half what it did: the same parts, built without a closure per call.
 
 ### Changes in 2.0.1

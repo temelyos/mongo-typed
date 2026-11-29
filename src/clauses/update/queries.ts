@@ -5,6 +5,7 @@ import { constantOf } from '../expression/constant.js';
 import { PathMatch } from '../matcher.js';
 import { UPDATE_OPERATORS } from '../operators/update.js';
 import { FieldPath } from '../path.js';
+import { assertTree } from '../shared/brand.js';
 import { valuesAt } from '../values-at.js';
 import { projectionLeaves, RowPath, stageConstants, stageFieldLeaves } from './constants.js';
 
@@ -90,6 +91,13 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
+	assertTree('storedValues', update, 'update');
+
+	return storedValuesOf(update, options);
+}
+
+/** {@link storedValues} of an update still being parsed, before it carries the brand. */
+export function storedValuesOf(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
 	const found = update.form === 'pipeline' ? pipelineValues(update) : operatorValues(update);
 
 	if (!options.expand) return found;
@@ -109,6 +117,8 @@ export function storedValues(update: UpdateTree, options: { expand?: PathMatch }
  * an empty path, which only a `covers` or `overlaps` matcher matches.
  */
 export function writes(update: UpdateTree): UpdateWrite[] {
+	assertTree('writes', update, 'update');
+
 	if (update.form === 'pipeline') {
 		return update.stages.flatMap((stage): UpdateWrite[] => {
 			switch (stage.op) {

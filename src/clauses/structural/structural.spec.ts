@@ -116,7 +116,7 @@ describe('structural transforms of a filter', () => {
 			assert.equal(none.rest, tree);
 			assert.equal(none.matched.clauses.length, 0);
 
-			const parts = accepted(() => split(tree, clause => isPicked(JSON.stringify(serialize({ clauses: [clause], kind: 'filter' })), seed)));
+			const parts = accepted(() => split(tree, clause => isPicked(JSON.stringify(clause), seed)));
 
 			if (!parts) return;
 			assertClosed(parts.matched, tree, raw);

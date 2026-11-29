@@ -7,7 +7,7 @@ import type { ProjectionTree } from '../../projection/nodes.js';
 import type { UpdateTree } from '../../update/nodes.js';
 import type { MapPathsOptions, Mapping, PathRename } from './shared.js';
 
-import { kept } from '../../shared/brand.js';
+import { assertTree, kept } from '../../shared/brand.js';
 import { optionsOf, readWith } from '../../shared/raw.js';
 import { mapFilterTree } from './filter.js';
 import { mapProjectionPaths } from './projection.js';
@@ -33,6 +33,8 @@ export function mapPaths(projection: ProjectionTree, renames: readonly PathRenam
 export function mapPaths<TUpdate extends UpdateTree>(update: TUpdate, renames: readonly PathRename[], options?: MapPathsOptions): TUpdate;
 export function mapPaths(tree: FilterTree | ProjectionTree | UpdateTree, renames: readonly PathRename[], options?: MapPathsOptions): FilterTree | ProjectionTree | UpdateTree;
 export function mapPaths(tree: FilterTree | ProjectionTree | UpdateTree, renames: readonly PathRename[], options: MapPathsOptions = {}): FilterTree | ProjectionTree | UpdateTree {
+	assertTree('mapPaths', tree, 'filter', 'projection', 'update');
+
 	if (renames.length === 0) return tree;
 
 	const stored = optionsOf(tree);

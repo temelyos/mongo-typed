@@ -16,7 +16,7 @@ import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { kept } from '../shared/brand.js';
+import { assertTree, kept } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
@@ -116,6 +116,8 @@ function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: b
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function deferredParts(filter: FilterTree): DeferredPart[] {
+	assertTree('deferredParts', filter, 'filter');
+
 	const groups = new Map<string, { clauses: DeferredNode[], prefix: FieldPath }>();
 	const collect = (tree: FilterTree): void => {
 		for (const clause of tree.clauses) {
@@ -164,6 +166,8 @@ function finish<TFilter extends FilterTree>(next: TFilter, filter: TFilter): TFi
  * lifts clauses and never adds one, so it refuses no filter a parse takes.
  */
 export function flatten<TFilter extends FilterTree>(filter: TFilter): TFilter {
+	assertTree('flatten', filter, 'filter');
+
 	return finish(flattenTree(filter), filter);
 }
 
@@ -311,6 +315,8 @@ function rawOf(clause: FilterClause): Plain {
  * The clause and site `replace` is handed are the tree's own, by identity, read-only: editing them is unsupported.
  */
 export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, match: PathMatch, replace: (clause: FieldClause, site: ClauseSite) => FilterClause | null | readonly FilterClause[] | undefined): TFilter {
+	assertTree('replaceClauses', filter, 'filter');
+
 	const options = optionsOf(filter);
 	const next = walkFilter(filter, {
 		emptiedOr: 'drop',
@@ -374,6 +380,8 @@ function rootDepth(options: TreeOptions): number {
  * The clauses `predicate` is handed, and those in `held`, are the tree's own, by identity, read-only: editing them is unsupported.
  */
 export function split<TSchema>(filter: FilterTree<TSchema>, predicate: (clause: FilterClause, site: ClauseSite) => boolean, options: SplitOptions = {}): FilterSplit<TSchema> {
+	assertTree('split', filter, 'filter');
+
 	const claimed: FilterClause[] = [];
 	const held: FilterClause[] = [];
 	const rest = splitTree(filter, predicate, RootContext, claimed, held, options.through ?? 'and');

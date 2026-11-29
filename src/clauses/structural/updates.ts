@@ -11,7 +11,7 @@ import { serializeFilter } from '../filter/serialize.js';
 import { assertTransformMatch, PathMatcher } from '../matcher.js';
 import { FieldPath } from '../path.js';
 import { isSameWrite } from '../same-value.js';
-import { kept } from '../shared/brand.js';
+import { assertTree, kept } from '../shared/brand.js';
 import { optionsOf } from '../shared/raw.js';
 import { assertDepth, copyChecked } from '../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
@@ -49,6 +49,8 @@ function isSameEntry(a: UpdateEntry, b: UpdateEntry): boolean {
  * whose entry is a path, not a value; where `to` doesn't take the value, as the parse refuses it.
  */
 export function moveEntry<TUpdate extends UpdateTree>(update: TUpdate, from: { readonly op: UpdateClause['op'], readonly path: FieldPath | string }, to: UpdateClause['op']): TUpdate {
+	assertTree('moveEntry', update, 'update');
+
 	const tree = operatorsOf(update, 'moveEntry');
 	const raw = typeof from.path === 'string' ? from.path : from.path.raw;
 	const clause = tree.clauses.find(each => each.op === from.op);
@@ -78,6 +80,8 @@ function operatorsOf(update: UpdateTree, name: string): OperatorUpdateTree {
  * skips the write.
  */
 export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test: EntryTest): TUpdate | undefined {
+	assertTree('removeEntries', update, 'update');
+
 	if (typeof test !== 'function') assertTransformMatch(test);
 
 	const tree = operatorsOf(update, 'removeEntries');
@@ -104,6 +108,8 @@ export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test:
  * another path, an array filter `path` names that `update` lacks, a depth past an update's.
  */
 export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: NewEntry): TUpdate {
+	assertTree('setEntry', update, 'update');
+
 	const tree = operatorsOf(update, 'setEntry');
 	const next = withEntry(tree, tree.clauses, entry);
 

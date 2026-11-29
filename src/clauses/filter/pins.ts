@@ -3,6 +3,7 @@ import type { ConditionNode, FilterOperatorNode, FilterTree } from './nodes.js';
 import { ClauseError } from '../errors.js';
 import { FieldPath } from '../path.js';
 import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
+import { assertTree } from '../shared/brand.js';
 import { isPlainObject } from '../shared/objects.js';
 import { assertRowDepth } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
@@ -63,6 +64,8 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { equals?: BsonEquals } = {}): EqualityPin[] {
+	assertTree('equalityPins', filter, 'filter');
+
 	switch (mode) {
 		case 'everyRow': return everyRowPins(filter, new Map(), new Set());
 		case 'mongoSeed': return mongoSeeds(filter, options.equals);
@@ -240,6 +243,8 @@ function orEquality(arms: readonly FilterTree[], equals?: BsonEquals): EqualityP
 
 /** The `_id` every row `filter` matches holds, when it pins one string. */
 export function pinnedId(filter: FilterTree): string | undefined {
+	assertTree('pinnedId', filter, 'filter');
+
 	const pin = equalityPins(filter, 'everyRow').find(({ path }) => path.raw === '_id');
 
 	return typeof pin?.value === 'string' ? pin.value : undefined;

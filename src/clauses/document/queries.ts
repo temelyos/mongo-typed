@@ -1,5 +1,6 @@
 import type { DocumentNode, DocumentTree, DocumentValue } from './nodes.js';
 
+import { assertTree } from '../shared/brand.js';
 import { serializeDocumentNode } from './serialize.js';
 
 /**
@@ -8,6 +9,8 @@ import { serializeDocumentNode } from './serialize.js';
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
  */
 export function documentValues(document: DocumentTree): DocumentValue[] {
+	assertTree('documentValues', document, 'document');
+
 	const found: DocumentValue[] = [];
 	const visit = (node: DocumentNode): void => {
 		found.push({ path: node.path, value: serializeDocumentNode(node) });

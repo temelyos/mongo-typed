@@ -1,7 +1,7 @@
 import type { OperatorUpdateTree } from './nodes.js';
 
 import { assertRowLevels, valueDepth } from '../shared/walk.js';
-import { storedValues } from './queries.js';
+import { storedValuesOf } from './queries.js';
 
 /**
  * Refuses an operator update whose upserted row would nest past a document's depth, as mongod does: each path it
@@ -9,7 +9,7 @@ import { storedValues } from './queries.js';
  * more for the list `$push` and `$addToSet` make.
  */
 export function assertUpsertDepth(update: OperatorUpdateTree): void {
-	for (const stored of storedValues(update)) {
+	for (const stored of storedValuesOf(update)) {
 		// An upsert inserts no source for $rename to move.
 		if (stored.kind === 'moved') continue;
 

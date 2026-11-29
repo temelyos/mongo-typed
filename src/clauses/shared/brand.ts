@@ -2,7 +2,7 @@
  * The brand a tree's root carries: a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version that
  * made it. `Symbol.for` makes two copies of the library (two builds, two installs) read one another's trees; the
  * version keeps a tree of another major from passing. Only the library's parses and transforms brand: a tree built by
- * hand, or spread from a branded one, carries none.
+ * hand, or spread from a branded one, carries none, and every public function taking a tree refuses it ({@link assertTree}).
  */
 import type { ArrayFilterEntry } from '../update/nodes.js';
 import type { TreeOptions } from './raw.js';
@@ -29,6 +29,55 @@ export function finished<TTree extends object>(tree: TTree, options: TreeOptions
 	for (const entry of arrayFiltersOf(tree)) if (!('kind' in entry)) brand(entry);
 
 	return brand(readWith(tree, options));
+}
+
+/** The grammars a branded root is of, as the refusal of anything else names them. */
+export type TreeGrammar = 'array filter' | 'document' | 'expression' | 'filter' | 'projection' | 'update';
+
+/**
+ * Refuses `value` unless it is a tree of one of `grammars` (of any, where none is named) that this major made: what a
+ * cast or a JS caller hands past the types. A `TypeError`, as a programmer's mistake, never a `ClauseError`.
+ */
+export function assertTree(caller: string, value: unknown, ...grammars: readonly TreeGrammar[]): void {
+	const grammar = grammarOf(value);
+
+	if (grammar !== undefined && (grammars.length === 0 || grammars.includes(grammar))) return;
+
+	const named = grammars.length > 1 ? `${grammars.slice(0, -1).join(', ')} or ${grammars.at(-1)}` : grammars[0];
+
+	throw new TypeError(`${caller}: expected a parsed ${named === undefined ? 'tree' : `${named} tree`}, got ${described(value)}`);
+}
+
+/** `value` as a refusal names what it was handed: a tree by its grammar, anything else by its kind. */
+export function described(value: unknown): string {
+	const grammar = grammarOf(value);
+
+	if (grammar !== undefined) return `a parsed ${grammar} tree`;
+	if (value === null || value === undefined) return String(value);
+	if (Array.isArray(value)) return 'an array';
+	if (typeof value !== 'object') return `a ${typeof value}`;
+
+	const version = (value as Record<symbol, unknown>)[TREE_BRAND];
+
+	if (version !== undefined) return `a tree of mongo-typed ${String(version)}`;
+
+	const prototype: unknown = Object.getPrototypeOf(value);
+
+	return prototype === Object.prototype || prototype === null ? 'a plain object' : 'an object no parse made';
+}
+
+/** The grammar of the tree `value` is, or `undefined` where it carries no brand of this major. */
+export function grammarOf(value: unknown): TreeGrammar | undefined {
+	if (!isBranded(value)) return undefined;
+	if ('identifier' in value) return 'array filter';
+
+	switch ((value as { kind?: unknown }).kind) {
+		case 'filter': return 'filter';
+		case 'item': return 'document';
+		case 'projection': return 'projection';
+		case 'update': return 'update';
+		default: return 'expression';
+	}
 }
 
 export function isBranded(value: unknown): value is object {

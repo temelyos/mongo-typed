@@ -380,12 +380,13 @@ A parsed node keeps what it was parsed from, so `serialize` writes it back exact
 That source lives beside the tree, not on it, in a store two copies of this major share (two builds, two installs
 round-trip one another's trees exactly). Node types are read-only and have no `raw` field (a path's or a field
 reference's `raw` is its spelling, part of the node). A transform rebuilds each node it changes, and its ancestors,
-from their parts. A node spread and edited by hand is a new node, so it serialises its edit; editing a tree's nodes in
-place, through a cast, is unsupported:
+from their parts. A node spread and edited by hand, handed back through a transform, is a new node, so it serialises
+its edit; a root spread or built by hand carries no brand, so it is refused (see Tree brand), and editing a tree's
+nodes in place, through a cast, is unsupported:
 
 ```ts
 const filter = parseFilter({ status: { $in: ['open', 'held'] } });
-const edited = { ...filter, clauses: [{ ...filter.clauses[0], condition: { kind: 'equals', value: 'closed' } }] };
+const edited = replaceClauses(filter, pathMatcher(['status']), clause => ({ ...clause, condition: { kind: 'equals', value: 'closed' } }));
 
 serialize(edited); // { status: 'closed' }
 ```
@@ -405,7 +406,7 @@ Objects keep their prototype (a null one too), a node shared stays shared, and a
 A `Date` and a `RegExp` are copied. Bytes (a `Buffer`, a typed array, an `ArrayBuffer`, a `DataView`) and a BSON class's
 value (`ObjectId`, `Long`, `Decimal128`, `Binary`, `BSONRegExp`, the `DBRef` class, …) are kept by identity, in and
 out: the caller must treat them as immutable (a `Binary`'s buffer included). A clone of a tree (`structuredClone`, a deep copy) is
-new objects throughout: it carries neither the brand nor the sources, and serialises from its parts.
+new objects throughout: it carries neither the brand nor the sources, so it is refused as a tree built by hand is.
 
 ### Tree brand
 
@@ -416,6 +417,12 @@ library", by a parse or by a transform of a tree that carried it. `isClauseTree(
 grammar. A tree built by hand, spread from a parsed one, or cloned, carries none, and nor does a plain object of a
 tree's shape: a raw filter on a `kind` field is not a tree. `Symbol.for` makes two copies of the library read one
 another's trees; the version keeps another major's apart. The brand stays out of `Object.keys`, JSON and spreads.
+
+Every function that takes a tree (`serialize`, `serializeArrayFilters`, the queries, the transforms) refuses anything
+else with a `TypeError`, a programmer's mistake rather than a `ClauseError`: a plain clause, a tree built by hand,
+spread or cloned, a sub-tree (only a root carries the brand), or a tree of the wrong grammar. A plain filter or
+projection cast past the types is never written out as `undefined`, which a driver would read as every row, or the
+whole row.
 
 ### Deferred clauses
 

@@ -16,7 +16,7 @@ import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { assertTree, kept } from '../shared/brand.js';
+import { asCaller, assertTree, kept } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
@@ -333,7 +333,7 @@ export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, matc
 
 			if (list.length === 1 && list[0] === clause) return undefined;
 
-			return list.map(each => (each === clause ? each : parsedAt(each, site, depth, options)));
+			return asCaller('replaceClauses', () => list.map(each => (each === clause ? each : parsedAt(each, site, depth, options))));
 		}
 	}, RootContext, undefined, rootDepth(options));
 

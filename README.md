@@ -398,8 +398,8 @@ serialize(edited); // { status: 'closed' }
 ```
 
 What no transform reaches (an `$expr`, `$text` or `$where` clause, a logical arm as a whole, a projection's entries,
-a pipeline's stages, an expression's root) is edited as a clause: `serialize` the tree, edit the plain clause, and
-parse it again.
+a pipeline's stages, an expression's root) is edited as a clause: `serialize` the tree, edit the plain clause it
+gives, and parse that again. A parse takes plain clauses only, and refuses a tree.
 
 A tree owns its data, both ways. A parse copies its input, in the walk that checks its depth, reading each property
 once, so the value checked is the value kept: the caller may reuse or change its object freely, and the tree still
@@ -567,6 +567,11 @@ Needs `fast-check` (an optional peer).
   `projectionReads(projection)`. `StoredValue` is a union by `kind` (`StoredExpression`, `StoredGiven`, `StoredMove`);
   a field one kind lacks is `undefined` on it, so code reading 2.0.0's `StoredValue` still compiles.
 - An update's array filters from a 2.0.0 copy, the `null`s and `undefined`s it passed over included, are still read.
+- A parse refuses a tree, of any grammar or copy, at its top or anywhere it reads clause data (an `$or` arm, an
+  operand, an array filter, a projection's spec), with a `TypeError`: 2.0.0 read a tree's own fields (`clauses`,
+  `kind`, `entries`) as a clause no one wrote. So do `modelClauses`' parses, `filterCodec`'s decode and encode (a throw,
+  not an issue), and a transform reading what it is handed (`mapValues`' map, `setEntry`, `replaceClauses`). A plain
+  clause on fields named `kind` or `clauses` is data, as ever.
 
 ### Breaking changes from 1.x
 

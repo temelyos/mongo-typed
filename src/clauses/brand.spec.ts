@@ -266,6 +266,63 @@ describe('every tree the library gives serialises', () => {
 	});
 });
 
+/** A tree of each grammar, as `library` parses it. */
+function treesOf(library: typeof import('./index.js')): Record<string, unknown> {
+	return {
+		'array filter': library.parseArrayFilters([{ 'e.k': 1 }])[0],
+		'document': library.parseDocument({ a: 1 }),
+		'expression': library.parseExpression({ $add: ['$a', 1] }),
+		'filter': library.parseFilter({ a: 1 }),
+		'projection': library.parseProjection({ a: 1 }),
+		'update': library.parseUpdate({ $set: { a: 1 } })
+	};
+}
+
+/** Each parse, with where it reads a tree handed to it: at its top, and nested where it reads clause data. */
+const parses: Record<string, { nested: (tree: unknown) => unknown, top: (tree: unknown) => unknown }> = {
+	'parseArrayFilters': { nested: tree => parseArrayFilters([{ 'e.k': { $in: [tree] } }]), top: tree => parseArrayFilters([tree]) },
+	'parseDocument': { nested: tree => parseDocument({ a: { b: [tree] } }), top: tree => parseDocument(tree) },
+	'parseExpression': { nested: tree => parseExpression({ $add: ['$a', tree] }), top: tree => parseExpression(tree) },
+	'parseFilter': { nested: tree => parseFilter({ $or: [{ a: { $elemMatch: tree } }, { b: 1 }] }), top: tree => parseFilter(tree) },
+	'parseProjection': { nested: tree => parseProjection({ a: tree }, { grammar: 'aggregation' }), top: tree => parseProjection(tree) },
+	'parseUpdate': { nested: tree => parseUpdate({ $set: { a: { b: tree } } }), top: tree => parseUpdate(tree) },
+	'parseUpdate arrayFilters': { nested: tree => parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters: [{ 'e.k': tree }] }), top: tree => parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters: [tree] }) }
+};
+
+/** Asserts `run` refuses a tree handed to `caller` as a plain clause, `nested` or at its top. */
+function refusesTree(run: () => unknown, caller: string, grammar: string, nested: boolean): void {
+	assert.throws(run, { message: `${caller}: expected a plain clause, got ${nested ? 'one holding ' : ''}a parsed ${grammar} tree`, name: 'TypeError' }, `${caller} of a ${grammar} tree${nested ? ', nested' : ''}`);
+}
+
+describe('a parse refuses a tree, never reading it as a clause', () => {
+	it('of every grammar, at its top and nested where it reads clause data', () => {
+		for (const [name, { nested, top }] of Object.entries(parses)) {
+			for (const [grammar, tree] of Object.entries(treesOf({ parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } as never))) {
+				const caller = name.split(' ')[0]!;
+
+				refusesTree(() => top(tree), caller, grammar, false);
+				refusesTree(() => nested(tree), caller, grammar, true);
+			}
+		}
+	});
+
+	it('and so does a transform reading what it is handed as a clause or a value', () => {
+		const filter = parseFilter({ a: 1 });
+
+		refusesTree(() => mapValues(filter, pathMatcher(['a']), () => parseFilter({ b: 1 })), 'mapValues', 'filter', false);
+		refusesTree(() => setEntry(parseUpdate(updateRaw), { op: '$set', path: 'b', value: parseFilter({ b: 1 }) }), 'setEntry', 'filter', true);
+		refusesTree(() => replaceClauses(filter, pathMatcher(['a']), clause => ({ ...clause, condition: { kind: 'equals', value: parseProjection({ a: 1 }) } })), 'replaceClauses', 'projection', true);
+	});
+
+	it('by its brand alone: a plain clause on fields a tree has is data', () => {
+		const raw = { clauses: [{ kind: 'field' }], entries: [], kind: 'filter' };
+
+		assert.deepEqual(serialize(parseFilter(raw)), raw);
+		assert.deepEqual(serialize(parseDocument({ kind: 'item', root: { kind: 'value' } })), { kind: 'item', root: { kind: 'value' } });
+		assert.deepEqual(serialize(parseUpdate({ $set: { form: 'operators', kind: 'update' } })), { $set: { form: 'operators', kind: 'update' } });
+	});
+});
+
 describe('what a tree computes reads, told from its root', () => {
 	const none = { isByName: false, isRebound: false, isUncheckable: false, shapeOnlyPaths: [], through: [] };
 
@@ -337,6 +394,11 @@ describe('the tree brand across two copies of the library', () => {
 		assert.ok(other.isUpdateTree(parseUpdate({ $set: { a: 1 } })));
 		assert.ok(!other.isFilterTree({ clauses: [], kind: 'filter' }));
 		assert.ok(isFilterTree(split(theirs, () => true).matched), 'and keeps it through a transform of its own');
+	});
+
+	it('refuses one another\'s trees where a plain clause is read', () => {
+		for (const [grammar, tree] of Object.entries(treesOf(other))) refusesTree(() => parseFilter({ $and: [tree] }), 'parseFilter', grammar, true);
+		refusesTree(() => other.parseFilter(parseFilter({ a: 1 })), 'parseFilter', 'filter', false);
 	});
 
 	it('takes one another\'s trees wherever a tree is taken', () => {

@@ -11,7 +11,7 @@ import { serializeFilter } from '../filter/serialize.js';
 import { assertTransformMatch, PathMatcher } from '../matcher.js';
 import { FieldPath } from '../path.js';
 import { isSameWrite } from '../same-value.js';
-import { assertTree, kept } from '../shared/brand.js';
+import { asCaller, assertTree, kept } from '../shared/brand.js';
 import { optionsOf } from '../shared/raw.js';
 import { assertDepth, copyChecked } from '../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
@@ -111,7 +111,7 @@ export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: New
 	assertTree('setEntry', update, 'update');
 
 	const tree = operatorsOf(update, 'setEntry');
-	const next = withEntry(tree, tree.clauses, entry);
+	const next = asCaller('setEntry', () => withEntry(tree, tree.clauses, entry));
 
 	return next === tree ? update : kept(next, update) as TUpdate;
 }

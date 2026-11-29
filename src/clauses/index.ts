@@ -24,7 +24,7 @@ import { assertTransformMatch, PathMatch } from './matcher.js';
 import { FieldPath, SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
-import { assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
+import { asCaller, assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { sourceOf, TreeOptions } from './shared/raw.js';
 import { assertDense, copyChecked, copyOut } from './shared/walk.js';
@@ -236,7 +236,7 @@ export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(
 	const own = (site: ValueSite) => {
 		const value = map(site);
 
-		return Object.is(value, site.value) ? value : copyChecked(value, site.path.raw, 'filter');
+		return Object.is(value, site.value) ? value : asCaller('mapValues', () => copyChecked(value, site.path.raw, 'filter'));
 	};
 
 	switch (tree.kind) {
@@ -283,17 +283,12 @@ export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterT
  * they are read here as without one.
  */
 export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
-	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
-
-	assertDense(raw, 'arrayFilters');
-
-	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
-
-	return readArrayFilters(copied).map(entry => finished(entry, {}));
+	return asCaller('parseArrayFilters', () => readArrayFilterList(raw));
 }
+
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
 export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
-	return finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, treeOptions(options));
+	return asCaller('parseDocument', () => finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, treeOptions(options)));
 }
 /**
  * `raw` read as an aggregation expression. Alone, a parse can't know what it sits in: it counts it one level down, below
@@ -301,13 +296,13 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
  * deeper (inside a document, a `$lookup` pipeline), so the depth mongod refuses at is the one the parse refuses at.
  */
 export function parseExpression(raw: unknown, options: ExpressionParseOptions = {}): ExpressionNode {
-	const copy = copyChecked(raw, '', 'expression', options.outerDepth);
+	const copy = asCaller('parseExpression', () => copyChecked(raw, '', 'expression', options.outerDepth));
 
 	return finished(parseExpressionNode(copy, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) }), treeOptions(options));
 }
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
-	const copy = copyChecked(raw, '', 'filter', options.outerDepth);
+	const copy = asCaller('parseFilter', () => copyChecked(raw, '', 'filter', options.outerDepth));
 	const tree = parseFilterTree(copy, { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 
 	assertQueryPlan(tree);
@@ -316,15 +311,15 @@ export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema
 }
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ProjectionParseOptions = {}): ProjectionTree {
-	return finished(parseProjectionTree(copyChecked(raw, '', 'projection'), options), treeOptions(options));
+	return finished(parseProjectionTree(asCaller('parseProjection', () => copyChecked(raw, '', 'projection')), options), treeOptions(options));
 }
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
-	const copy = copyChecked(raw, '', 'update');
+	const copy = asCaller('parseUpdate', () => copyChecked(raw, '', 'update'));
 
 	assertDense(options.arrayFilters ?? [], 'arrayFilters');
 
-	const arrayFilters = options.arrayFilters?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
+	const arrayFilters = asCaller('parseUpdate', () => options.arrayFilters?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter')));
 	const read = { ...options, ...(arrayFilters && { arrayFilters }) };
 
 	if (Array.isArray(copy)) return finished(parsePipelineUpdate(copy, read) as UpdateTree<TSchema>, treeOptions(options));
@@ -342,6 +337,16 @@ export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<
  */
 export function projectionOf(paths: readonly (FieldPath | string)[], options: ProjectionParseOptions = {}): ProjectionTree {
 	return projectionOfPaths(paths, options);
+}
+
+function readArrayFilterList(raw: unknown): ArrayFilterEntry[] {
+	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
+
+	assertDense(raw, 'arrayFilters');
+
+	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
+
+	return readArrayFilters(copied).map(entry => finished(entry, {}));
 }
 
 /**

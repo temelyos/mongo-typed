@@ -2,6 +2,7 @@ import type { FieldPath } from '../path.js';
 import type { ValueTake } from '../sites.js';
 
 import { ClauseError } from '../errors.js';
+import { described, holdsBrand, TreeAsClause } from './brand.js';
 import { defineField, isPlainObject, Plain } from './objects.js';
 import { assertLiteral } from './values.js';
 
@@ -193,6 +194,7 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 	const refuse = () => new ClauseError('NestingDepth', at, `The clause nests more than ${limit} levels deep`);
 	const visit = (value: unknown, depth: number): number => {
 		if (!isContainer(value)) return 0;
+		if (holdsBrand(value)) throw new TreeAsClause(`expected a plain clause, got ${value === raw ? '' : 'one holding '}${described(value)}`);
 		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
 		if (grammar === 'document' && isEmpty(value)) {
 			if (copies && !copies.has(value)) copies.set(value, Array.isArray(value) ? [] : value instanceof Map ? new Map() : emptyLike(value));

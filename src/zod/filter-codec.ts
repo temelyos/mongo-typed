@@ -11,6 +11,7 @@ import { RootContext } from '../clauses/context.js';
 import { isClauseError } from '../clauses/errors.js';
 import { walkClauses } from '../clauses/filter/queries.js';
 import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/index.js';
+import { TreeAsClause } from '../clauses/shared/brand.js';
 import { isPlainData, isPlainObject, isPlainPrototype } from '../clauses/shared/objects.js';
 import { isDbRef } from '../clauses/shared/values.js';
 import { assertDepth } from '../clauses/shared/walk.js';
@@ -197,7 +198,8 @@ function decodeGuarded(model: z.ZodType, filter: FilterTree, forbidden: PathMatc
  * `__proto__` at its top), then turns each value that arrived as JSON back into what its field holds, by the field's
  * own codec, or an ISO string into a `Date` for a `z.date()` field; `z.encode` goes the other way. Fields without
  * either, nulls, DBRefs, paths the model doesn't declare and operators that don't take a field value pass through
- * unchanged. Whatever goes wrong reading a filter is an issue, never a throw.
+ * unchanged. Whatever goes wrong reading a filter is an issue, never a throw, but a tree handed as one: that is the
+ * code's mistake, a `TypeError`, as every parse throws it.
  */
 export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, options: FilterCodecOptions<TModel> = {}): FilterCodecSchema<TModel> {
 	// The input as given, not a record's copy of it: a record parse drops a `__proto__` key without a word, and reads a
@@ -210,6 +212,9 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 		try {
 			return read();
 		} catch (error) {
+			// A tree handed as a filter is code's mistake, not the input's: it throws, as every parse does.
+			if (error instanceof TreeAsClause) throw new TreeAsClause(`filterCodec: ${error.message.replace(/^parseFilter: /, '')}`);
+
 			const message = isClauseError(error) ? error.message : `The filter could not be read: ${error instanceof Error ? error.message : String(error)}`;
 			const path = isClauseError(error) && error.path !== '' ? error.path.split('.') : [];
 

@@ -16,6 +16,14 @@ export const TREE_VERSION = 2;
 /** The grammars a branded root is of, as the refusal of anything else names them. */
 export type TreeGrammar = 'array filter' | 'document' | 'expression' | 'filter' | 'projection' | 'update';
 
+/**
+ * A tree handed where a plain clause is read, at the top or inside it: read as data, its fields (`clauses`, `kind`,
+ * `entries`) would make a clause no one wrote, so a parse refuses it. A `TypeError`, a programmer's mistake.
+ */
+export class TreeAsClause extends TypeError {
+	override name = 'TypeError';
+}
+
 /** The kinds an expression's root is of: a later 2.x's new kind is none of them, and no tree this one reads. */
 const expressionKinds: ReadonlySet<unknown> = new Set(['array', 'document', 'fieldRef', 'operator', 'value', 'variable']);
 
@@ -23,6 +31,15 @@ function arrayFiltersOf(tree: object): readonly ArrayFilterEntry[] {
 	const { arrayFilters, kind } = tree as { arrayFilters?: readonly ArrayFilterEntry[], kind?: unknown };
 
 	return kind === 'update' && arrayFilters ? arrayFilters : [];
+}
+
+/** `run`'s result, a tree it meets where it reads a plain clause ({@link TreeAsClause}) refused in the name of `caller`. */
+export function asCaller<TResult>(caller: string, run: () => TResult): TResult {
+	try {
+		return run();
+	} catch (error) {
+		throw error instanceof TreeAsClause ? new TreeAsClause(`${caller}: ${error.message}`) : error;
+	}
 }
 
 /**
@@ -86,6 +103,11 @@ export function grammarOf(value: unknown): TreeGrammar | undefined {
 		case 'update': return form === 'operators' || form === 'pipeline' ? 'update' : undefined;
 		default: return expressionKinds.has(kind) ? 'expression' : undefined;
 	}
+}
+
+/** Whether `value` carries a tree brand, of this major or another: what no plain clause holds. */
+export function holdsBrand(value: object): boolean {
+	return (value as Record<symbol, unknown>)[TREE_BRAND] !== undefined;
 }
 
 export function isBranded(value: unknown): value is object {

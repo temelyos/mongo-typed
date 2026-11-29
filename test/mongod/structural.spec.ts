@@ -7,10 +7,10 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
-import type { ProjectionTree } from '../../src/clauses/index.js';
+import type { FieldPath, ProjectionTree } from '../../src/clauses/index.js';
 import type { Mongod } from './mongod.js';
 
-import { isClauseError, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
+import { deferredParts, isClauseError, mapPaths, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
 import { arbDocument, arbFilter } from '../../src/testing/index.js';
 import { startMongod } from './mongod.js';
 
@@ -150,6 +150,64 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 
 		assert.ok(compared > 200, `${compared} filters compared`);
 		assert.ok(moved > 100, `${moved} with a clause moved`);
+	});
+
+	it('defer, spare and deferredParts: rest and each part, read back below its prefix, match the rows the filter matched', async (context) => {
+		const filters = fc.sample(fc.tuple(arbFilter({ values }), fc.integer()), { numRuns: 400, seed: SEED });
+		const ways = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
+		let compared = 0;
+		let withParts = 0;
+		let withSpared = 0;
+
+		for (const [raw, seed] of filters) {
+			if (JSON.stringify(raw).includes('$sampleRate')) continue;
+
+			let spares = 0;
+			const spare = (path: FieldPath) => {
+				const picked = isPicked(path.raw, seed + 1);
+
+				if (picked) spares++;
+
+				return picked;
+			};
+			let tree;
+			let rest;
+
+			try {
+				tree = parseFilter(raw, { defer: { match: path => isPicked(path.raw, seed), spare } });
+				({ rest } = split(tree, clause => clause.kind === 'deferred'));
+			} catch (error) {
+				if (isClauseError(error)) continue;
+				throw error;
+			}
+
+			const expected = await idsOf(filterRows, raw);
+
+			if (!expected) continue;
+
+			for (const options of ways) {
+				let parts;
+
+				try {
+					parts = deferredParts(tree, options).map(({ prefix, raw: part }) => serialize(mapPaths(parseFilter(part), [{ from: '', to: prefix.raw }])));
+				} catch (error) {
+					if (isClauseError(error)) continue;
+					throw error;
+				}
+
+				const got = await idsOf(filterRows, { $and: [serialize(rest), ...parts] });
+
+				assert.deepEqual(got, expected, `${JSON.stringify(raw)} read as ${JSON.stringify(serialize(rest))} and ${JSON.stringify(parts)} (${JSON.stringify(options)})`);
+				compared++;
+				if (parts.length > 0) withParts++;
+				if (spares > 0) withSpared++;
+			}
+		}
+
+		context.diagnostic(`${compared} compared, ${withParts} with a part, ${withSpared} with a clause spared`);
+		assert.ok(compared > 800, `${compared} compared`);
+		assert.ok(withParts > 400, `${withParts} with a part`);
+		assert.ok(withSpared > 200, `${withSpared} with a clause spared`);
 	});
 
 	it('merge and narrow: a field either shows, a field both show', async () => {

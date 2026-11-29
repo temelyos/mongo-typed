@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { FieldPath, FilterClause, FilterTree } from '../index.js';
+import type { DeferredNode, DeferredPart, DeferredPartsOptions, FieldPath, FilterClause, FilterTree } from '../index.js';
 
 import { arbFilter, arbInvalid, isSameClause } from '../../testing/index.js';
 import { and, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, isClauseError, mapPaths, mapValues, opaqueNodes, or, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
@@ -13,6 +13,16 @@ const defer = { match: pathMatcher(['customer'], { relation: 'within' }) };
 // The internal writer: what serialize would write, deferred clauses as given, which it refuses to send.
 const written = serializeFilter;
 const kinds = (clauses: readonly FilterClause[]) => clauses.map(({ kind }) => kind);
+
+/** `run()`, or `undefined` where it refuses (with a ClauseError, never anything else). */
+function accepted<T>(run: () => T): T | undefined {
+	try {
+		return run();
+	} catch (error) {
+		if (!isClauseError(error)) throw error;
+		return undefined;
+	}
+}
 
 describe('deferred clauses', () => {
 	it('keep a clause below a deferred prefix unread, written back exactly', () => {
@@ -246,5 +256,131 @@ describe('deferred clauses: spare', () => {
 				assert.deepEqual(spared, plain);
 			}
 		}), { numRuns: NUM_RUNS });
+	});
+});
+
+describe('deferredParts: order and merge', () => {
+	const two = { match: pathMatcher(['c', 'd'], { relation: 'within' }) };
+	// From JSON: key order is the point here, which a literal sorted by key can't show.
+	const ordered = (json: string): Record<string, unknown> => JSON.parse(json) as Record<string, unknown>;
+	// Depth first: a1 b2 a3 a4 x5 b6; breadth first: a1 b6, then b2 a4 x5, then a3.
+	const filter = parseFilter(ordered('{ "c.a": 1, "$and": [{ "c.b": 2, "$and": [{ "c.a": 3 }] }, { "c.a": 4, "d.x": 5 }], "c.b": 6 }'), { defer: two });
+	const assertParts = (options: DeferredPartsOptions | undefined, c: string) => {
+		const found = deferredParts(filter, options).map(({ prefix, raw }) => [prefix.raw, raw]);
+
+		assert.ok(isSameClause(found, [['c', ordered(c)], ['d', { x: 5 }]]), `${JSON.stringify(options)}: ${JSON.stringify(found)}`);
+	};
+
+	it('keep 2.0\'s parts by default: depth first, every clause under $and once a key repeats', () => {
+		const expected = '{ "$and": [{ "a": 1 }, { "b": 2 }, { "a": 3 }, { "a": 4 }, { "b": 6 }] }';
+
+		assertParts(undefined, expected);
+		assertParts({}, expected);
+		assertParts({ merge: 'and', order: 'depth' }, expected);
+	});
+
+	it('meet the clauses breadth first through $and, and keep the first on a key plain', () => {
+		assertParts({ order: 'breadth' }, '{ "$and": [{ "a": 1 }, { "b": 6 }, { "b": 2 }, { "a": 4 }, { "a": 3 }] }');
+		assertParts({ merge: 'firstPlain' }, '{ "a": 1, "b": 2, "$and": [{ "a": 3 }, { "a": 4 }, { "b": 6 }] }');
+		assertParts({ merge: 'firstPlain', order: 'breadth' }, '{ "a": 1, "b": 6, "$and": [{ "b": 2 }, { "a": 4 }, { "a": 3 }] }');
+
+		const [part] = deferredParts(filter, { merge: 'firstPlain', order: 'breadth' });
+
+		assert.ok(isSameClause(serialize(parseFilter(part!.raw)), part!.raw), 'a part a parse reads back exactly');
+	});
+
+	it('put the $and of repeats where the first repeat was met, and write distinct keys alike either way', () => {
+		const later = parseFilter({ '$and': [{ 'c.a': 3 }], 'c.a': 1, 'c.b': 2, 'c.z': 4 }, { defer: two });
+
+		assert.ok(isSameClause(deferredParts(later, { merge: 'firstPlain' })[0]!.raw, ordered('{ "a": 3, "$and": [{ "a": 1 }], "b": 2, "z": 4 }')));
+		assert.ok(isSameClause(deferredParts(later, { merge: 'firstPlain', order: 'breadth' })[0]!.raw, ordered('{ "a": 1, "b": 2, "z": 4, "$and": [{ "a": 3 }] }')));
+
+		const distinct = parseFilter({ '$and': [{ 'c.b': 2 }], 'c.a': 1 }, { defer: two });
+
+		for (const order of ['breadth', 'depth'] as const) {
+			assert.ok(isSameClause(deferredParts(distinct, { merge: 'firstPlain', order }), deferredParts(distinct, { order })));
+		}
+		assert.ok(isSameClause(deferredParts(distinct, { order: 'breadth' })[0]!.raw, { a: 1, b: 2 }));
+		assert.ok(isSameClause(deferredParts(distinct)[0]!.raw, ordered('{ "b": 2, "a": 1 }')));
+	});
+
+	it('hand out the tree\'s own values, by identity', () => {
+		const tree = parseFilter({ '$and': [{ 'c.a': { $in: [1] } }], 'c.a': { $in: [2] } }, { defer: two });
+		const [inArm, atTop] = (tree.clauses.flatMap(clause => (clause.kind === 'logical' ? clause.arms[0]!.clauses : [clause])) as DeferredNode[]).map(({ value }) => value);
+		const part = deferredParts(tree, { merge: 'firstPlain', order: 'breadth' })[0]!.raw as { $and: { a: unknown }[], a: unknown };
+
+		assert.equal(part.a, atTop);
+		assert.equal(part.$and[0]!.a, inArm);
+	});
+
+	it('check no depth: with breadth and firstPlain no clause sits deeper in its part than in the filter', () => {
+		const deep = (levels: number): unknown => (levels === 0 ? 1 : { a: deep(levels - 1) });
+		// 199 levels is the deepest a value at a filter's top may go, 197 in an $and arm.
+		const tree = parseFilter({ '$and': [{ 'c.a': 1 }], 'c.a': deep(199) }, { defer: two });
+
+		assert.throws(() => parseFilter(deferredParts(tree)[0]!.raw), { code: 'NestingDepth' }, 'every clause under $and, two levels deeper');
+		assert.throws(() => parseFilter(deferredParts(tree, { merge: 'firstPlain' })[0]!.raw), { code: 'NestingDepth' }, 'depth first meets the arm\'s first');
+		assert.doesNotThrow(() => parseFilter(deferredParts(tree, { merge: 'firstPlain', order: 'breadth' })[0]!.raw));
+	});
+
+	it('are refused where the options aren\'t its: a TypeError', () => {
+		assert.throws(() => deferredParts(filter, null as never), { message: 'deferredParts: expected options as an object, got null', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, 'breadth' as never), { message: 'deferredParts: expected options as an object, got a string', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, [] as never), { message: 'deferredParts: expected options as an object, got an array', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, { order: 'wide' } as never), { message: 'deferredParts: expected an order of \'depth\' or \'breadth\', got \'wide\'', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, { merge: 'or' } as never), { message: 'deferredParts: expected a merge of \'and\' or \'firstPlain\', got \'or\'', name: 'TypeError' });
+		assert.throws(() => deferredParts({ clauses: [], kind: 'filter' } as never, { order: 'breadth' }), { name: 'TypeError' }, 'a tree first');
+	});
+
+	describe('fuzzed, on filters deferring two prefixes', () => {
+		const paths = ['c', 'c.a', 'c.b', 'c.a.x', 'd.x', 'd.y', 'status'].map(path => ({ kind: 'field' as const, path }));
+		// $and nested deep over a few keys, so a key repeats across arms and levels.
+		const nested = (depth: number): fc.Arbitrary<Record<string, unknown>> => fc.uniqueArray(fc.oneof(
+			{ arbitrary: fc.tuple(fc.constantFrom('c', 'c.a', 'c.b', 'd.x', 'status'), fc.oneof(fc.nat(3), fc.constant({ $gt: 1 }), fc.constant({ $in: [1, 2] }))), weight: 4 },
+			...(depth < 3 ? [{ arbitrary: fc.tuple(fc.constantFrom('$and', '$and', '$or'), fc.array(nested(depth + 1), { maxLength: 3, minLength: 1 })), weight: 2 }] : [])
+		), { maxLength: 4, selector: ([key]) => key }).map(entries => Object.fromEntries(entries) as Record<string, unknown>);
+		const filters = fc.oneof(arbFilter({ paths }), nested(0)).map(raw => accepted(() => parseFilter(raw, { defer: two }))).filter((tree): tree is FilterTree => tree !== undefined);
+		const every = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
+		const entriesOf = (raw: Record<string, unknown>) => Object.entries(raw).flatMap(([key, value]) => (key === '$and' ? (value as Record<string, unknown>[]).flatMap(arm => Object.entries(arm)) : [[key, value] as const]));
+
+		it('hold the same clauses each way: the same prefixes, each with the same keys and values', () => {
+			fc.assert(fc.property(filters, (tree) => {
+				const sorted = (parts: DeferredPart[]) => parts.map(({ prefix, raw }) => [prefix.raw, entriesOf(raw).map(entry => JSON.stringify(entry)).sort()] as const).sort(([a], [b]) => (a < b ? -1 : 1));
+				const ways = every.map(options => sorted(deferredParts(tree, options)));
+
+				for (const way of ways.slice(1)) assert.deepEqual(way, ways[0]);
+			}), { numRuns: NUM_RUNS });
+		});
+
+		it('read through split: depth first, matched gives the filter\'s parts; breadth first is the filter\'s to ask', () => {
+			fc.assert(fc.property(filters, (tree) => {
+				const parts = accepted(() => split(tree, clause => clause.kind === 'deferred', { through: 'and' }));
+
+				if (!parts) return;
+				for (const merge of ['and', 'firstPlain'] as const) {
+					assert.ok(isSameClause(deferredParts(parts.matched, { merge }), deferredParts(tree, { merge })), 'matched keeps the depth-first order');
+					// matched holds its clauses at one level: both orders meet them alike.
+					assert.ok(isSameClause(deferredParts(parts.matched, { merge, order: 'breadth' }), deferredParts(parts.matched, { merge })));
+				}
+				assert.deepEqual(deferredParts(parts.rest), [], 'rest holds none');
+			}), { numRuns: NUM_RUNS });
+		});
+
+		it('with breadth and firstPlain, write the first clause met on each key plain, and nest no deeper than the filter', () => {
+			fc.assert(fc.property(filters, (tree) => {
+				for (const { raw } of deferredParts(tree, { merge: 'firstPlain', order: 'breadth' })) {
+					for (const arm of (raw['$and'] ?? []) as Record<string, unknown>[]) {
+						assert.equal(Object.keys(arm).length, 1);
+						assert.ok(Object.hasOwn(raw, Object.keys(arm)[0]!), 'a repeat of a plain key');
+					}
+
+					try {
+						parseFilter(raw);
+					} catch (error) {
+						assert.ok(isClauseError(error) && error.code !== 'NestingDepth', String(error));
+					}
+				}
+			}), { numRuns: NUM_RUNS });
+		});
 	});
 });

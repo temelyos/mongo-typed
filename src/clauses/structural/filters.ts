@@ -16,7 +16,7 @@ import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { asCaller, assertTree, kept } from '../shared/brand.js';
+import { asCaller, assertTree, described, kept } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
@@ -36,6 +36,17 @@ export interface ClauseSite {
 export interface DeferredPart {
 	readonly prefix: FieldPath,
 	readonly raw: Record<string, unknown>
+}
+
+/**
+ * How {@link deferredParts} meets the deferred clauses and writes each part. `order`: `depth`, the default, each `$and`
+ * arm read whole where it sits; `breadth`, level by level, the clauses of each object before the arms of its `$and`s.
+ * `merge`: `and`, the default, each clause plain where no key repeats, otherwise every clause in an arm of one `$and`;
+ * `firstPlain`, the first clause on a key plain and each repeat in an arm of one `$and`.
+ */
+export interface DeferredPartsOptions {
+	readonly merge?: 'and' | 'firstPlain',
+	readonly order?: 'breadth' | 'depth'
 }
 
 /** A clause a filter's field holds: the path and its condition. */
@@ -62,6 +73,25 @@ interface Walk {
 	/** An `$or` arm left empty: drop the `$or`, which then matches every row, or refuse. */
 	readonly emptiedOr: 'drop' | 'refuse',
 	visit(clause: FilterClause, site: ClauseSite, depth: number): readonly FilterClause[] | undefined
+}
+
+/** A part's clauses, plain where no key repeats, otherwise each in an arm of one `$and`. */
+function andPart(entries: readonly (readonly [string, unknown])[]): Plain {
+	const raw: Plain = {};
+
+	if (new Set(entries.map(([key]) => key)).size === entries.length) {
+		for (const [key, value] of entries) defineField(raw, key, value);
+	} else {
+		raw['$and'] = entries.map(([key, value]) => {
+			const arm: Plain = {};
+
+			defineField(arm, key, value);
+
+			return arm;
+		});
+	}
+
+	return raw;
 }
 
 /** Refuses `clause` where, sitting in a filter object `depth` levels down, it would nest past a filter's depth. */
@@ -107,58 +137,93 @@ function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: b
 	}).some(Boolean);
 }
 
+/** The deferred clauses at `filter`'s top and in its `$and` arms, level by level: an object's own before its arms'. */
+function deferredBreadthFirst(filter: FilterTree): DeferredNode[] {
+	const met: DeferredNode[] = [];
+	const trees: FilterTree[] = [filter];
+
+	for (let at = 0; at < trees.length; at++) {
+		for (const clause of trees[at]!.clauses) {
+			if (clause.kind === 'logical' && clause.op === '$and') trees.push(...clause.arms);
+			else if (clause.kind === 'deferred') met.push(clause);
+		}
+	}
+
+	return met;
+}
+
+/** The deferred clauses at `tree`'s top and in its `$and` arms, each arm read whole where it sits, added to `met`. */
+function deferredDepthFirst(tree: FilterTree, met: DeferredNode[]): DeferredNode[] {
+	for (const clause of tree.clauses) {
+		if (clause.kind === 'logical' && clause.op === '$and') {
+			for (const arm of clause.arms) deferredDepthFirst(arm, met);
+		} else if (clause.kind === 'deferred') {
+			met.push(clause);
+		}
+	}
+
+	return met;
+}
+
 /**
  * The deferred clauses of `filter` (`FilterParseOptions.defer`) at its top and in its `$and` arms, grouped by prefix in
- * the order met: each group a filter on what lies below the prefix, each key relative to it and each value as given,
- * ready for the parse by the schema it belongs to. That parse's errors name paths relative to `prefix` too: a caller
- * reporting them prefixes them with `prefix.raw`.
+ * the order met (`options.order`): each group a filter on what lies below the prefix (written as `options.merge` says),
+ * each key relative to it and each value as given, ready for the parse by the schema it belongs to. That parse's errors
+ * name paths relative to `prefix` too: a caller reporting them prefixes them with `prefix.raw`. It checks no depth: the
+ * later parse holds each part to a filter's.
  *
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
  * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
  * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
-export function deferredParts(filter: FilterTree): DeferredPart[] {
+export function deferredParts(filter: FilterTree, options: DeferredPartsOptions = {}): DeferredPart[] {
 	assertTree('deferredParts', filter, 'filter');
 
-	const groups = new Map<string, { clauses: DeferredNode[], prefix: FieldPath }>();
-	const collect = (tree: FilterTree): void => {
-		for (const clause of tree.clauses) {
-			if (clause.kind === 'logical' && clause.op === '$and') {
-				for (const arm of clause.arms) collect(arm);
-			} else if (clause.kind === 'deferred') {
-				const group = groups.get(clause.prefix.raw) ?? { clauses: [], prefix: clause.prefix };
+	const { merge, order } = partsOptions(options);
+	const met = order === 'breadth' ? deferredBreadthFirst(filter) : deferredDepthFirst(filter, []);
+	const groups = new Map<string, DeferredNode[]>();
 
-				group.clauses.push(clause);
-				groups.set(clause.prefix.raw, group);
-			}
-		}
-	};
+	for (const clause of met) {
+		const group = groups.get(clause.prefix.raw);
 
-	collect(filter);
+		if (group) group.push(clause);
+		else groups.set(clause.prefix.raw, [clause]);
+	}
 
-	return [...groups.values()].map(({ clauses, prefix }) => {
+	return [...groups.values()].map((clauses) => {
+		const { prefix } = clauses[0]!;
 		const entries = clauses.map(({ path, value }): [string, unknown] => [path.raw.slice(prefix.raw.length + 1), value]);
-		const raw: Plain = {};
 
-		if (new Set(entries.map(([key]) => key)).size === entries.length) {
-			for (const [key, value] of entries) defineField(raw, key, value);
-		} else {
-			raw['$and'] = entries.map(([key, value]) => {
-				const arm: Plain = {};
-
-				defineField(arm, key, value);
-
-				return arm;
-			});
-		}
-
-		return { prefix, raw };
+		return { prefix, raw: merge === 'firstPlain' ? firstPlainPart(entries) : andPart(entries) };
 	});
 }
 
 /** `filter` as a transform gives it back: the same tree when nothing changed, otherwise read as `filter` was. */
 function finish<TFilter extends FilterTree>(next: TFilter, filter: TFilter): TFilter {
 	return next === filter ? filter : kept(next, filter);
+}
+
+/** A part's clauses, the first on each key plain and each repeat in an arm of one `$and`, which sits where the first repeat was met. */
+function firstPlainPart(entries: readonly (readonly [string, unknown])[]): Plain {
+	const raw: Plain = {};
+	const keys = new Set<string>();
+	let and: Plain[] | undefined;
+
+	for (const [key, value] of entries) {
+		if (!keys.has(key)) {
+			keys.add(key);
+			defineField(raw, key, value);
+			continue;
+		}
+
+		const arm: Plain = {};
+
+		defineField(arm, key, value);
+		if (!and) raw['$and'] = and = [];
+		and.push(arm);
+	}
+
+	return raw;
 }
 
 /**
@@ -295,6 +360,18 @@ function parsedAt(clause: FilterClause, site: ClauseSite, depth: number, options
 	const [parsed] = parseFilterTree(copyChecked(raw, clauseKey(clause), 'filter', depth - 1), { at: site.base?.raw ?? '', grammar: 'filter', prefix, resolve: options.resolve, variables: variablesInScope(options.variables) }).clauses;
 
 	return isDeferring ? restoreDeferred(parsed!, clause) : parsed!;
+}
+
+/** `options` as {@link deferredParts} reads them, refused where they aren't its: a caller's mistake, a `TypeError`. */
+function partsOptions(options: unknown): Required<DeferredPartsOptions> {
+	if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(`deferredParts: expected options as an object, got ${described(options)}`);
+
+	const { merge = 'and', order = 'depth' } = options as Record<string, unknown>;
+
+	if (merge !== 'and' && merge !== 'firstPlain') throw new TypeError(`deferredParts: expected a merge of 'and' or 'firstPlain', got '${String(merge)}'`);
+	if (order !== 'breadth' && order !== 'depth') throw new TypeError(`deferredParts: expected an order of 'depth' or 'breadth', got '${String(order)}'`);
+
+	return { merge, order };
 }
 
 /** `clause` as the one-key filter it writes. */

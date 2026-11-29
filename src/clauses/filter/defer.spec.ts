@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import type { DeferredNode, DeferredPart, DeferredPartsOptions, FieldPath, FilterClause, FilterTree } from '../index.js';
+import type { DeferredNode, DeferredPart, DeferredPartsOptions, FieldPath, FilterClause, FilterTree, Segment } from '../index.js';
 
 import { arbFilter, arbInvalid, isSameClause } from '../../testing/index.js';
 import { and, canonical, comparisons, conditionLeaves, deferredParts, equalityPins, fieldConditions, filterReads, isClauseError, mapPaths, mapValues, opaqueNodes, or, parseFilter, pathMatcher, replaceClauses, serialize, split } from '../index.js';
@@ -209,6 +209,25 @@ describe('deferred clauses: spare', () => {
 		assert.deepEqual(handed, [[undefined, true]]);
 	});
 
+	it('are handed copies of their own: nothing spare does reaches the tree', () => {
+		const handed: FieldPath[] = [];
+		const tamper = (path: FieldPath, prefix: FieldPath) => {
+			handed.push(structuredClone(path), structuredClone(prefix));
+			(path.segments as Segment[]).push({ kind: 'field', text: 'zz' });
+			Object.assign(path.segments[0]!, { text: 'zz' });
+			Object.assign(prefix, { raw: 'other' });
+			(prefix.segments as Segment[]).length = 0;
+
+			return false;
+		};
+		const [clause] = parseFilter({ 'customer.name': 1 }, { defer: { ...defer, spare: tamper } }).clauses as DeferredNode[];
+		const [untouched] = parseFilter({ 'customer.name': 1 }, { defer }).clauses as DeferredNode[];
+
+		assert.deepEqual([clause!.path, clause!.prefix], [untouched!.path, untouched!.prefix]);
+		assert.deepEqual(handed, [clause!.path, clause!.prefix], 'what it was handed, before it changed it');
+		assert.deepEqual(written(parseFilter({ 'customer.name': 1 }, { defer: { ...defer, spare: tamper } })), { 'customer.name': 1 });
+	});
+
 	it('are refused where they aren\'t a test of a path: a TypeError, before or while reading', () => {
 		assert.throws(() => parseFilter({ 'customer.id': 1 }, { defer: { ...defer, spare: 'id' as never } }), { message: 'parseFilter: expected defer.spare to be a function, got a string', name: 'TypeError' });
 		assert.throws(() => parseFilter({}, { defer: { ...defer, spare: null as never } }), { message: 'parseFilter: expected defer.spare to be a function, got null', name: 'TypeError' });
@@ -327,8 +346,12 @@ describe('deferredParts: order and merge', () => {
 		assert.throws(() => deferredParts(filter, null as never), { message: 'deferredParts: expected options as an object, got null', name: 'TypeError' });
 		assert.throws(() => deferredParts(filter, 'breadth' as never), { message: 'deferredParts: expected options as an object, got a string', name: 'TypeError' });
 		assert.throws(() => deferredParts(filter, [] as never), { message: 'deferredParts: expected options as an object, got an array', name: 'TypeError' });
-		assert.throws(() => deferredParts(filter, { order: 'wide' } as never), { message: 'deferredParts: expected an order of \'depth\' or \'breadth\', got \'wide\'', name: 'TypeError' });
-		assert.throws(() => deferredParts(filter, { merge: 'or' } as never), { message: 'deferredParts: expected a merge of \'and\' or \'firstPlain\', got \'or\'', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, { order: 'wide' } as never), { message: 'deferredParts: expected an order of \'depth\' or \'breadth\', got a string', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, { merge: 'or' } as never), { message: 'deferredParts: expected a merge of \'and\' or \'firstPlain\', got a string', name: 'TypeError' });
+		assert.throws(() => deferredParts(filter, { merge: null } as never), { message: 'deferredParts: expected a merge of \'and\' or \'firstPlain\', got null', name: 'TypeError' });
+		// 2.0.1 took no options and ignored a second argument: a map's index is now refused.
+		assert.throws(() => [filter].map(deferredParts as (tree: FilterTree, index: number) => DeferredPart[]), { message: 'deferredParts: expected options as an object, got a number', name: 'TypeError' });
+		assert.deepEqual(deferredParts(filter, { unknown: true } as never), deferredParts(filter), 'an object naming neither reads as the defaults');
 		assert.throws(() => deferredParts({ clauses: [], kind: 'filter' } as never, { order: 'breadth' }), { name: 'TypeError' }, 'a tree first');
 	});
 

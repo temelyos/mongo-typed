@@ -368,8 +368,8 @@ function partsOptions(options: unknown): Required<DeferredPartsOptions> {
 
 	const { merge = 'and', order = 'depth' } = options as Record<string, unknown>;
 
-	if (merge !== 'and' && merge !== 'firstPlain') throw new TypeError(`deferredParts: expected a merge of 'and' or 'firstPlain', got '${String(merge)}'`);
-	if (order !== 'breadth' && order !== 'depth') throw new TypeError(`deferredParts: expected an order of 'depth' or 'breadth', got '${String(order)}'`);
+	if (merge !== 'and' && merge !== 'firstPlain') throw new TypeError(`deferredParts: expected a merge of 'and' or 'firstPlain', got ${described(merge)}`);
+	if (order !== 'breadth' && order !== 'depth') throw new TypeError(`deferredParts: expected an order of 'depth' or 'breadth', got ${described(order)}`);
 
 	return { merge, order };
 }

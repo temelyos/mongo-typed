@@ -25,7 +25,8 @@ export interface FilterDefer {
 	/**
 	 * Leaves `path`, strictly below the deferred `prefix`, to be read as ever, by the filter's schema: a key the parent
 	 * stores under the prefix. Asked once per clause it would defer, with the prefix it would defer below (the shortest
-	 * `match` matches) and `path` as the deferred clause would hold it, read without the schema.
+	 * `match` matches) and `path` as the deferred clause would hold it, read without the schema: copies of its own, so
+	 * nothing it does reaches the tree. Asked once the key's segments are checked, before its length and its value are.
 	 */
 	readonly spare?: (path: FieldPath, prefix: FieldPath) => boolean,
 	readonly through?: 'and' | 'top'
@@ -77,6 +78,10 @@ function assertInScope(op: string, at: string, scope: FilterScope): void {
 	if (op === '$jsonSchema' && scope.pull) throw new ClauseError('InvalidClause', at, '$jsonSchema is not allowed in this context');
 }
 
+function copiedPath(path: FieldPath): FieldPath {
+	return { ...path, segments: path.segments.map(segment => ({ ...segment })) };
+}
+
 /** A DBRef `$elemMatch` takes: a filter on the element's `$ref`, `$id` and `$db`, which name fields of a DBRef. */
 function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 	const clauses: FilterClause[] = ownEntries(value).map(([key, item]) => ({
@@ -123,8 +128,9 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
 }
 
+/** `spare`'s answer, asked of copies: the paths it is about become the deferred clause's own. */
 function isSpared(spare: NonNullable<FilterDefer['spare']>, path: FieldPath, prefix: FieldPath): boolean {
-	const spared: unknown = spare(path, prefix);
+	const spared: unknown = spare(copiedPath(path), copiedPath(prefix));
 
 	if (typeof spared !== 'boolean') throw new TypeError(`parseFilter: expected defer.spare to return a boolean, got ${described(spared)}`);
 

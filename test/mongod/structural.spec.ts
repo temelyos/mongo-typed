@@ -160,10 +160,8 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 		), { maxLength: 4, selector: ([key]) => key }).map(entries => Object.fromEntries(entries) as Record<string, unknown>);
 		const filters = fc.sample(fc.tuple(fc.oneof(arbFilter({ values }), nested(0)), fc.integer()), { numRuns: 500, seed: SEED });
 		const ways = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
-		let compared = 0;
-		let withParts = 0;
-		let withRepeats = 0;
-		let withSpared = 0;
+		// Counted for each way on its own: a way refused across the board can't hide behind the others.
+		const counts = ways.map(() => ({ compared: 0, refused: 0, withParts: 0, withRepeats: 0, withSpared: 0 }));
 
 		for (const [raw, seed] of filters) {
 			if (JSON.stringify(raw).includes('$sampleRate')) continue;
@@ -191,7 +189,8 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 
 			if (!expected) continue;
 
-			for (const options of ways) {
+			for (const [index, options] of ways.entries()) {
+				const count = counts[index]!;
 				let parts;
 				let repeats = 0;
 
@@ -202,25 +201,31 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 						return serialize(mapPaths(parseFilter(part), [{ from: '', to: prefix.raw }]));
 					});
 				} catch (error) {
-					if (isClauseError(error)) continue;
-					throw error;
+					if (!isClauseError(error)) throw error;
+					count.refused++;
+					continue;
 				}
 
 				const got = await idsOf(filterRows, { $and: [serialize(rest), ...parts] });
 
 				assert.deepEqual(got, expected, `${JSON.stringify(raw)} read as ${JSON.stringify(serialize(rest))} and ${JSON.stringify(parts)} (${JSON.stringify(options)})`);
-				compared++;
-				if (parts.length > 0) withParts++;
-				if (repeats > 0) withRepeats++;
-				if (spares > 0) withSpared++;
+				count.compared++;
+				if (parts.length > 0) count.withParts++;
+				if (repeats > 0) count.withRepeats++;
+				if (spares > 0) count.withSpared++;
 			}
 		}
 
-		context.diagnostic(`${compared} compared, ${withParts} with a part, ${withRepeats} with a key repeated, ${withSpared} with a clause spared`);
-		assert.ok(compared > 1200, `${compared} compared`);
-		assert.ok(withParts > 400, `${withParts} with a part`);
-		assert.ok(withRepeats > 100, `${withRepeats} with a key repeated`);
-		assert.ok(withSpared > 300, `${withSpared} with a clause spared`);
+		for (const [index, count] of counts.entries()) {
+			const way = JSON.stringify(ways[index]);
+
+			context.diagnostic(`${way}: ${count.compared} compared, ${count.refused} refused, ${count.withParts} with a part, ${count.withRepeats} with a key repeated, ${count.withSpared} with a clause spared`);
+			assert.ok(count.compared > 400, `${way}: ${count.compared} compared`);
+			assert.ok(count.refused < 20, `${way}: ${count.refused} refused`);
+			assert.ok(count.withParts > 90, `${way}: ${count.withParts} with a part`);
+			assert.ok(count.withRepeats > 20, `${way}: ${count.withRepeats} with a key repeated`);
+			assert.ok(count.withSpared > 100, `${way}: ${count.withSpared} with a clause spared`);
+		}
 	});
 
 	it('merge and narrow: a field either shows, a field both show', async () => {

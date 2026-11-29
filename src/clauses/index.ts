@@ -302,6 +302,10 @@ export function parseExpression(raw: unknown, options: ExpressionParseOptions = 
 }
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
+	const spare = options.defer?.spare;
+
+	if (spare !== undefined && typeof spare !== 'function') throw new TypeError(`parseFilter: expected defer.spare to be a function, got ${described(spare)}`);
+
 	const copy = asCaller('parseFilter', () => copyChecked(raw, '', 'filter', options.outerDepth));
 	const tree = parseFilterTree(copy, { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 

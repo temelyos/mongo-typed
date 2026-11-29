@@ -5,6 +5,7 @@ import { parseExpression } from '../expression/parse.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
 import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
+import { described } from '../shared/brand.js';
 import { bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
@@ -13,13 +14,20 @@ import { assertConditionShape, assertFieldOperand, assertTopOperand } from './op
 
 /**
  * Which field clauses a filter's parse leaves for a later one, by another schema: each whose path lies strictly below
- * a path `match` matches (`customer.name` below `customer`; `customer` itself is read as ever). Only where every row
- * must satisfy the clause: at the filter's top and in the arms of its `$and`s (`through: 'and'`, the default, where
- * `split` reaches), or at its top alone (`through: 'top'`). Never inside `$or`, `$nor`, `$not` or `$elemMatch`.
+ * a path `match` matches (`customer.name` below `customer`; `customer` itself is read as ever), unless `spare` leaves
+ * it. Only where every row must satisfy the clause: at the filter's top and in the arms of its `$and`s (`through:
+ * 'and'`, the default, where `split` reaches), or at its top alone (`through: 'top'`). Never inside `$or`, `$nor`,
+ * `$not` or `$elemMatch`.
  */
 export interface FilterDefer {
 	/** The prefixes: `pathMatcher(prefixes, { relation: 'within' })` fits, or a test of a path. */
 	readonly match: PathMatch,
+	/**
+	 * Leaves `path`, strictly below the deferred `prefix`, to be read as ever, by the filter's schema: a key the parent
+	 * stores under the prefix. Asked once per clause it would defer, with the prefix it would defer below (the shortest
+	 * `match` matches) and `path` as the deferred clause would hold it, read without the schema.
+	 */
+	readonly spare?: (path: FieldPath, prefix: FieldPath) => boolean,
 	readonly through?: 'and' | 'top'
 }
 
@@ -84,17 +92,20 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
  * The clause `key` holds left for a later parse, where a path strictly above it is one `scope` defers below: its key
  * checked as a path alone (unsafe and `$`-prefixed segments, its length), read without the schema, which isn't its;
  * `value` kept as given, checked as plain data of no grammar: no unsafe key, no hole, nothing holding itself
- * (operators allowed). Its depth counts with the filter's.
+ * (operators allowed). Its depth counts with the filter's. None where `spare` leaves it to be read as ever.
  */
 function deferredClause(key: string, value: unknown, at: string, scope: FilterScope): DeferredNode | undefined {
+	const { match, spare } = scope.defer!;
 	const parts = key.split('.');
 
 	for (let length = 1; length < parts.length; length++) {
 		const prefix = keyPath(parts.slice(0, length).join('.'), at, scope);
 
-		if (!matches(scope.defer!.match, prefix)) continue;
+		if (!matches(match, prefix)) continue;
 
 		const path = keyPath(key, at, { ...scope, resolve: undefined });
+
+		if (spare && isSpared(spare, path, prefix)) return undefined;
 
 		assertFilterPathLength(path, 0, at);
 		assertLiteral(value, at, true);
@@ -110,6 +121,14 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
 
 	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
+}
+
+function isSpared(spare: NonNullable<FilterDefer['spare']>, path: FieldPath, prefix: FieldPath): boolean {
+	const spared: unknown = spare(path, prefix);
+
+	if (typeof spared !== 'boolean') throw new TypeError(`parseFilter: expected defer.spare to return a boolean, got ${described(spared)}`);
+
+	return spared;
 }
 
 /**

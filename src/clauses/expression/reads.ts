@@ -303,6 +303,11 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 export function reads(expression: ExpressionNode): ExpressionReads {
 	assertTree('reads', expression, 'expression');
 
+	return readsOf(expression);
+}
+
+/** {@link reads} of an expression a root holds, read where it sits: what the root's queries hand out beside it. */
+export function readsOf(expression: ExpressionNode): ExpressionReads {
 	const { isByName, isRebound, isUncheckable, paths, shapeOnlyPaths, through } = readsWithObjects(expression);
 
 	return { isByName, isRebound, isUncheckable, paths, shapeOnlyPaths, through };

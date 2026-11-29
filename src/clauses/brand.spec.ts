@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type { ClauseTree } from './index.js';
 
-import { and, canonical, comparisons, conditionLeaves, deferredParts, documentValues, equalityPins, fieldConditions, filterReads, flatten, isArrayFilterNode, isClauseTree, isDocumentTree, isExpressionTree, isFilterTree, isProjectionTree, isUpdateTree, mapPaths, mapValues, mapValuesAsync, mergeProjections, moveEntry, narrowProjection, opaqueNodes, or, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, pinnedId, projectionOf, reads, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, storedValues, withoutOperator, writes } from './index.js';
+import { and, canonical, comparisons, conditionLeaves, deferredParts, documentValues, equalityPins, fieldConditions, filterReads, flatten, isArrayFilterNode, isClauseTree, isDocumentTree, isExpressionTree, isFilterTree, isProjectionTree, isUpdateTree, mapPaths, mapValues, mapValuesAsync, mergeProjections, moveEntry, narrowProjection, opaqueNodes, or, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, pinnedId, projectionOf, projectionReads, reads, removeEntries, removeFromProjection, replaceClauses, serialize, serializeArrayFilters, setEntry, split, storedValues, withoutOperator, writes } from './index.js';
 
 const BRAND = Symbol.for('mongo-typed.tree');
 
@@ -110,6 +110,7 @@ describe('every function taking a tree refuses anything else', () => {
 		opaqueNodes: tree => opaqueNodes(tree),
 		or: tree => or(tree),
 		pinnedId: tree => pinnedId(tree),
+		projectionReads: tree => projectionReads(tree),
 		reads: tree => reads(tree),
 		removeEntries: tree => removeEntries(tree, pathMatcher(['a'])),
 		removeFromProjection: tree => removeFromProjection(tree, ['a']),
@@ -258,6 +259,44 @@ describe('every tree the library gives serialises', () => {
 
 		// An entry setEntry adds goes after those there, as the update gave them.
 		assert.deepEqual(Object.keys((serialize(setEntry(update, { op: '$set', path: 'b', value: 2 })) as { $set: object }).$set), ['a', 'xs.$[e].v', 'b']);
+	});
+});
+
+describe('what a tree computes reads, told from its root', () => {
+	const none = { isByName: false, isRebound: false, isUncheckable: false, shapeOnlyPaths: [], through: [] };
+
+	it('storedValues: each expression a pipeline stores, with what it reads', () => {
+		const update = parseUpdate([
+			{ $set: { sum: { $add: ['$a', '$b'] }, tag: 'x' } },
+			{ $set: { near: { $let: { in: { $add: ['$$v.e', 1] }, vars: { v: '$c.d' } } } } },
+			{ $project: { p: '$q' } },
+			{ $replaceWith: '$$ROOT' }
+		]);
+		const stored = storedValues(update).map(({ kind, op, path, reads: read }) => ({ kind, op, path: path.raw, reads: read }));
+
+		assert.deepEqual(stored, [
+			{ kind: 'expression', op: '$set', path: 'sum', reads: { ...none, paths: ['a', 'b'] } },
+			{ kind: 'given', op: '$set', path: 'tag', reads: undefined },
+			{ kind: 'expression', op: '$set', path: 'near', reads: { ...none, paths: ['c.d.e'], through: [{ base: 'c.d', below: 'e', variable: 'v' }] } },
+			{ kind: 'expression', op: '$project', path: 'p', reads: { ...none, paths: ['q'] } },
+			{ kind: 'expression', op: '$replaceWith', path: '', reads: { ...none, paths: [''] } }
+		]);
+	});
+
+	it('storedValues: a variable the statement binds is read as bound outside the expression', () => {
+		const [stored] = storedValues(parseUpdate([{ $set: { a: '$$x' } }], { variables: ['x'] }));
+
+		assert.equal(stored?.reads?.isUncheckable, true);
+	});
+
+	it('projectionReads: each field an aggregation projection computes, at its full path', () => {
+		const projection = parseProjection({ k: 1, n: { a: { $size: '$z' } }, t: '$x.y' }, { grammar: 'aggregation' });
+
+		assert.deepEqual(projectionReads(projection).map(({ path, reads: read }) => ({ path: path.raw, reads: read })), [
+			{ path: 'n.a', reads: { ...none, paths: ['z'], shapeOnlyPaths: ['z'] } },
+			{ path: 't', reads: { ...none, paths: ['x.y'] } }
+		]);
+		assert.deepEqual(projectionReads(parseProjection({ a: 1, b: { $slice: 2 } })), []);
 	});
 });
 

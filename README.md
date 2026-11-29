@@ -244,7 +244,8 @@ fold filters, refusing a fold mongod's planner would refuse.
 - `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
-  pipeline constants included. A whole-row stage writes an empty path.
+  pipeline constants included, each expression with what it `reads`. A whole-row stage writes an empty path.
+- `projectionReads(projection)`: each field an aggregation projection computes, and what it reads.
 - `reads(expression)`: the paths an expression reads (and of those, `shapeOnlyPaths`, asked only their size,
   whether a list, or their type: still read, as a size or a type tells something, but no field below them), the reads
   of variables it binds itself (`through`: the variable, the stored path it stands for or `undefined` for a computed
@@ -436,6 +437,12 @@ array filters, each branded, the ones a parse passed over too. A branded root of
 later 2.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
 plain filter or projection cast past the types is never written out as `undefined`, which a driver would read as
 every row, or the whole row.
+
+A query reads inside a tree from its root, since a node inside it is no tree of its own: `filterReads` tells what a
+filter's `$expr`s read; each `expression` entry `storedValues` gives (a pipeline's computed field, a `$project` stage's,
+what `$replaceWith` or `$replaceRoot` leave) carries `reads`, what that expression reads, as `reads` would tell; and
+`projectionReads(projection)` lists each field an aggregation projection computes, with its `path` and `reads`. A
+variable the statement binds (`variables`) is read as bound outside the expression: `isUncheckable`.
 
 ### Deferred clauses
 

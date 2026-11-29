@@ -71,6 +71,8 @@ export type * from './path-space.js';
 export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
+export { projectionReads } from './projection/queries.js';
+export type { ProjectionRead } from './projection/queries.js';
 export type { BsonEquals } from './same-value.js';
 export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';

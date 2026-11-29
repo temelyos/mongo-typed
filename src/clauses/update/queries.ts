@@ -1,7 +1,9 @@
 import type { ExpressionNode } from '../expression/nodes.js';
+import type { ExpressionReads } from '../expression/reads.js';
 import type { UpdateTree } from './nodes.js';
 
 import { constantOf } from '../expression/constant.js';
+import { readsOf } from '../expression/reads.js';
 import { PathMatch } from '../matcher.js';
 import { UPDATE_OPERATORS } from '../operators/update.js';
 import { FieldPath } from '../path.js';
@@ -22,6 +24,11 @@ export interface StoredValue {
 	op: string,
 	/** Where it is stored; an empty path for the whole row, which only a `covers` or `overlaps` matcher matches. */
 	path: FieldPath,
+	/**
+	 * For `expression`: what it reads of the row, as `reads` would tell of it, read from the root. The expression in
+	 * `value` is a node of the tree, no root, so `reads` refuses it: this is how to judge what each written path reads.
+	 */
+	reads?: ExpressionReads,
 	/** For a value found inside one stored whole (`expand`), the path that whole value is stored at. */
 	storedAt?: FieldPath,
 	/** The value given; the expression for `expression`; the operand for `computed`; nothing for `moved`. */
@@ -64,8 +71,9 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
 		const stored = (path: FieldPath, value: ExpressionNode): StoredValue => {
 			const constant = constantOf(value);
 
-			return constant ? { kind: 'given', op: stage.op, path, value: constant.value } : { kind: 'expression', op: stage.op, path, value };
+			return constant ? { kind: 'given', op: stage.op, path, value: constant.value } : computed(path, value);
 		};
+		const computed = (path: FieldPath, value: ExpressionNode): StoredValue => ({ kind: 'expression', op: stage.op, path, reads: readsOf(value), value });
 		const constants = stageConstants(stage).map(({ path, value }): StoredValue => ({ kind: 'given', op: stage.op, path, value }));
 
 		switch (stage.op) {
@@ -74,8 +82,8 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
 				return stageFieldLeaves(stage.fields).map(field => stored(field.path, field.value));
 			case '$project':
 				return projectionLeaves(stage.projection.entries).flatMap(entry => (entry.kind === 'expression' ? [stored(entry.path, entry.expression)] : []));
-			case '$replaceRoot': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.newRoot }, ...constants];
-			case '$replaceWith': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.value }, ...constants];
+			case '$replaceRoot': return [computed(RowPath, stage.newRoot), ...constants];
+			case '$replaceWith': return [computed(RowPath, stage.value), ...constants];
 			case '$unset': return [];
 		}
 	});

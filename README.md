@@ -245,7 +245,7 @@ fold filters, refusing a fold mongod's planner would refuse.
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
   pipeline constants included, each expression with what it `reads`. A whole-row stage writes an empty path.
-- `projectionReads(projection)`: each field an aggregation projection computes, and what it reads.
+- `projectionReads(projection)`: each field a projection computes (an expression, not a constant), and what it reads.
 - `reads(expression)`: the paths an expression reads (and of those, `shapeOnlyPaths`, asked only their size,
   whether a list, or their type: still read, as a size or a type tells something, but no field below them), the reads
   of variables it binds itself (`through`: the variable, the stored path it stands for or `undefined` for a computed
@@ -441,7 +441,7 @@ every row, or the whole row.
 A query reads inside a tree from its root, since a node inside it is no tree of its own: `filterReads` tells what a
 filter's `$expr`s read; each `expression` entry `storedValues` gives (a pipeline's computed field, a `$project` stage's,
 what `$replaceWith` or `$replaceRoot` leave) carries `reads`, what that expression reads, as `reads` would tell; and
-`projectionReads(projection)` lists each field an aggregation projection computes, with its `path` and `reads`. A
+`projectionReads(projection)` lists each field a projection computes, with its `path` and `reads`. A
 variable the statement binds (`variables`) is read as bound outside the expression: `isUncheckable`.
 
 ### Deferred clauses
@@ -563,6 +563,10 @@ Needs `fast-check` (an optional peer).
   every row, a projection that showed the whole row. It is a patch because what it removes is that fail-open itself:
   a tree built by hand is indistinguishable from a plain object of a tree's shape, so the one can't be kept without
   the other. Edit a tree through the transforms, or serialise, edit the plain clause and parse it again.
+- Added, to read inside a tree from its root: `storedValues`' `expression` entries carry `reads`, and
+  `projectionReads(projection)`. `StoredValue` is a union by `kind` (`StoredExpression`, `StoredGiven`, `StoredMove`);
+  a field one kind lacks is `undefined` on it, so code reading 2.0.0's `StoredValue` still compiles.
+- An update's array filters from a 2.0.0 copy, the `null`s and `undefined`s it passed over included, are still read.
 
 ### Breaking changes from 1.x
 

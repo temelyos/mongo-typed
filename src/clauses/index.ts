@@ -86,7 +86,7 @@ export type { EntryTest, NewEntry } from './structural/updates.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
 export { storedValues, writes } from './update/queries.js';
-export type { StoredValue, UpdateWrite } from './update/queries.js';
+export type { StoredExpression, StoredGiven, StoredMove, StoredValue, UpdateWrite } from './update/queries.js';
 
 export { valuesAt } from './values-at.js';
 export type { ValueAt } from './values-at.js';

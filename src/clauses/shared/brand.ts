@@ -92,9 +92,21 @@ export function isBranded(value: unknown): value is object {
 	return typeof value === 'object' && value !== null && (value as Record<symbol, unknown>)[TREE_BRAND] === TREE_VERSION;
 }
 
-/** Whether `entry` is an array filter a parse passed over (a `null` or `undefined`), as the parse made it. */
+/**
+ * Whether `entry` is an array filter a parse passed over (a `null` or `undefined`): branded, as this copy's parse makes
+ * it, or unbranded of exactly the shape 2.0.0's parse made, `{ kind: 'skipped', value }` and nothing else. Such an
+ * entry writes only `null` or `undefined`, which mongod passes over, so the shape alone is safe to take.
+ */
 export function isSkippedEntry(entry: unknown): entry is SkippedArrayFilterNode {
-	return isBranded(entry) && (entry as { kind?: unknown }).kind === 'skipped';
+	if (typeof entry !== 'object' || entry === null || (entry as { kind?: unknown }).kind !== 'skipped') return false;
+	if (isBranded(entry)) return true;
+
+	const { value } = entry as { value?: unknown };
+	const prototype: unknown = Object.getPrototypeOf(entry);
+	const keys = Reflect.ownKeys(entry);
+
+	return (value === null || value === undefined) && (prototype === Object.prototype || prototype === null)
+		&& keys.length === 2 && keys.includes('kind') && keys.includes('value');
 }
 
 /**

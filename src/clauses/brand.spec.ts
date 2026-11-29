@@ -197,7 +197,11 @@ describe('every function taking a tree refuses anything else', () => {
 		assert.deepEqual(serializeArrayFilters(parseArrayFilters([null, { 'e.k': 1 }, undefined])), [null, { 'e.k': 1 }, undefined]);
 		assert.throws(() => serializeArrayFilters([{ 'e.k': 1 }] as never), { message: 'serializeArrayFilters: expected a parsed array filter tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 		assert.throws(() => serializeArrayFilters([{ kind: 1 }] as never), TypeError, 'a raw array filter on an identifier `kind` is no skipped entry');
-		assert.throws(() => serializeArrayFilters([{ kind: 'skipped', value: null }] as never), TypeError, 'nor is a skipped entry built by hand');
+		// What 2.0.0's parse leaves for a null or undefined it passes over: unbranded, of exactly this shape.
+		assert.deepEqual(serializeArrayFilters([{ kind: 'skipped', value: null }, { kind: 'skipped', value: undefined }] as never), [null, undefined]);
+		for (const entry of [{ kind: 'skipped', value: { 'e.k': 1 } }, { kind: 'skipped', other: 1, value: null }, { kind: 'skipped' }, Object.assign(Object.create({ inherited: 1 }), { kind: 'skipped', value: null })]) {
+			assert.throws(() => serializeArrayFilters([entry] as never), TypeError, JSON.stringify(entry));
+		}
 		assert.throws(() => serializeArrayFilters([parseFilter(filterRaw)] as never), { message: 'serializeArrayFilters: expected a parsed array filter tree, got a parsed filter tree' });
 		assert.throws(() => serializeArrayFilters({ 'e.k': 1 } as never), { message: 'serializeArrayFilters: expected a list of array filters, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 	});
@@ -286,7 +290,9 @@ describe('what a tree computes reads, told from its root', () => {
 	it('storedValues: a variable the statement binds is read as bound outside the expression', () => {
 		const [stored] = storedValues(parseUpdate([{ $set: { a: '$$x' } }], { variables: ['x'] }));
 
-		assert.equal(stored?.reads?.isUncheckable, true);
+		// An expression entry always carries its reads: narrowing on kind is all it takes.
+		assert.ok(stored?.kind === 'expression');
+		assert.equal(stored.reads.isUncheckable, true);
 	});
 
 	it('projectionReads: each field an aggregation projection computes, at its full path', () => {
@@ -297,6 +303,13 @@ describe('what a tree computes reads, told from its root', () => {
 			{ path: 't', reads: { ...none, paths: ['x.y'] } }
 		]);
 		assert.deepEqual(projectionReads(parseProjection({ a: 1, b: { $slice: 2 } })), []);
+	});
+
+	it('projectionReads: a constant computes nothing, as storedValues gives a $project stage\'s as given', () => {
+		const raw = { lit: { $literal: 5 }, name: 'fixed', t: '$x.y' };
+
+		assert.deepEqual(projectionReads(parseProjection(raw, { grammar: 'aggregation' })).map(({ path }) => path.raw), ['t']);
+		assert.deepEqual(storedValues(parseUpdate([{ $project: raw }])).map(({ kind, path }) => [path.raw, kind]), [['lit', 'given'], ['name', 'given'], ['t', 'expression']]);
 	});
 });
 

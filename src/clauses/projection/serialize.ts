@@ -2,6 +2,7 @@ import type { ProjectionEntry, ProjectionTree } from './nodes.js';
 
 import { serializeExpression } from '../expression/serialize.js';
 import { serializeElementMatch } from '../filter/serialize.js';
+import { unknownNode } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
@@ -21,6 +22,7 @@ function serializeEntry(entry: ProjectionEntry): unknown {
 		case 'meta': return sourceOf(entry) ?? { $meta: entry.keyword };
 		case 'nested': return sourceOf(entry) ?? serializeEntries(entry.entries);
 		case 'slice': return sourceOf(entry) ?? { $slice: entry.value };
+		default: return unknownNode(entry);
 	}
 }
 

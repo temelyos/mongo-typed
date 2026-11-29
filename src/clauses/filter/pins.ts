@@ -61,7 +61,9 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
  * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, numbers compare by value
  * whatever their BSON width, as mongod compares them, and `equals` compares two strings as the collection's collation.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { equals?: BsonEquals } = {}): EqualityPin[] {
 	assertTree('equalityPins', filter, 'filter');
@@ -74,6 +76,7 @@ export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { 
 
 			return clause.kind === 'field' && value !== undefined ? [{ path: clause.path, value: value.value }] : [];
 		});
+		default: throw new TypeError(`equalityPins: expected a mode of 'everyRow', 'mongoSeed' or 'topLevel', got '${String(mode)}'`);
 	}
 }
 

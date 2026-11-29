@@ -1,6 +1,7 @@
 import type { ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { serializeExpression } from '../expression/serialize.js';
+import { unknownNode } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
@@ -21,6 +22,7 @@ export function serializeClause(clause: FilterClause): unknown {
 		case 'field': return serializeCondition(clause.condition);
 		case 'logical': return sourceOf(clause) ?? clause.arms.map(serializeFilter);
 		case 'operator': return clause.value;
+		default: return unknownNode(clause);
 	}
 }
 

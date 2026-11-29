@@ -16,7 +16,9 @@ export interface ValueAt {
  * each key of an object and each element of a list, at any depth. A DBRef, a date, a regex and a BSON value are
  * values of their own; an element's path holds its index, which names no field. A sparse list is refused.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function valuesAt(value: unknown, at: FieldPath, match: PathMatch): ValueAt[] {
 	const found: ValueAt[] = [];

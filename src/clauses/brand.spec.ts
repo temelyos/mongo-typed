@@ -71,16 +71,22 @@ describe('the tree brand', () => {
 /** What a cast or a JS caller may hand past the types: a plain clause of each grammar, and other things no parse made. */
 const filterRaw = { a: 1 };
 const updateRaw = { $set: { a: 1 } };
-const BRANDLESS: Record<string, () => unknown> = {
+const brandless: Record<string, () => unknown> = {
 	'a plain clause': () => filterRaw,
 	'a plain update': () => updateRaw,
 	'a spread filter': () => ({ ...parseFilter(filterRaw) }),
 	'a spread update': () => ({ ...parseUpdate(updateRaw) }),
-	'a tree of another major': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 3 }),
 	'a tree\'s shape': () => ({ clauses: [], kind: 'filter' }),
+	'a tree of a kind this copy doesn\'t know': () => branded({ kind: 'stage', op: '$match' }),
+	'a tree of another major': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 3 }),
 	'null': () => null,
 	'undefined': () => undefined
 };
+
+/** `node` branded as this major brands a root: what a later 2.x's parse hands this copy. */
+function branded<T extends object>(node: T): T {
+	return Object.defineProperty(node, BRAND, { value: 2 });
+}
 
 describe('every function taking a tree refuses anything else', () => {
 	const projection = () => parseProjection({ a: 1 });
@@ -118,7 +124,7 @@ describe('every function taking a tree refuses anything else', () => {
 
 	it('with a TypeError naming the function, for whatever carries no brand', () => {
 		for (const [name, take] of Object.entries(takers)) {
-			for (const [given, value] of Object.entries(BRANDLESS)) {
+			for (const [given, value] of Object.entries(brandless)) {
 				assert.throws(() => take(value() as never), (error: unknown) => error instanceof TypeError && error.message.startsWith(`${name}: expected a parsed `), `${name} of ${given}`);
 			}
 		}
@@ -139,11 +145,33 @@ describe('every function taking a tree refuses anything else', () => {
 	});
 
 	it('serialize: a plain object, never undefined, so no plain filter or projection reaches a driver as one matching or showing all', () => {
-		assert.throws(() => serialize(filterRaw as never), { message: 'serialize: expected a parsed tree, got a plain object', name: 'TypeError' });
-		assert.throws(() => serialize({ ...parseProjection({ a: 1 }) }), { message: 'serialize: expected a parsed tree, got a plain object' });
+		assert.throws(() => serialize(filterRaw as never), { message: 'serialize: expected a parsed tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)', name: 'TypeError' });
+		assert.throws(() => serialize({ ...parseProjection({ a: 1 }) }), { message: 'serialize: expected a parsed tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 		assert.throws(() => serialize('$a' as never), { message: 'serialize: expected a parsed tree, got a string' });
 		assert.throws(() => serialize([updateRaw] as never), { message: 'serialize: expected a parsed tree, got an array' });
-		assert.throws(() => serialize(BRANDLESS['a tree of another major']!() as never), { message: 'serialize: expected a parsed tree, got a tree of mongo-typed 3' });
+		assert.throws(() => serialize(brandless['a tree of another major']!() as never), { message: 'serialize: expected a parsed tree, got a tree of mongo-typed 3' });
+	});
+
+	it('a branded root of a kind this copy doesn\'t know: a later 2.x\'s, never read as an expression', () => {
+		const stage = branded({ kind: 'stage', op: '$match' });
+
+		assert.ok(!isClauseTree(stage) && !isExpressionTree(stage));
+		assert.throws(() => serialize(stage as never), { message: 'serialize: expected a parsed tree, got an unknown tree kind \'stage\'' });
+		assert.throws(() => reads(stage as never), { message: 'reads: expected a parsed expression tree, got an unknown tree kind \'stage\'' });
+		assert.throws(() => canonical(stage as never), { message: 'canonical: expected a parsed tree, got an unknown tree kind \'stage\'' });
+		assert.throws(() => writes(branded({ clauses: [], form: 'patch', kind: 'update' }) as never), { message: 'writes: expected a parsed update tree, got an update of unknown form \'patch\'' });
+	});
+
+	it('a node inside a branded root of a kind this copy doesn\'t know: refused, never written as nothing', () => {
+		assert.throws(() => serialize(branded({ clauses: [{ kind: 'future' }], kind: 'filter' }) as never), { message: 'unknown tree kind \'future\'' });
+		assert.throws(() => serialize(branded({ form: 'pipeline', kind: 'update', stages: [{ op: '$match' }] }) as never), { message: 'unknown tree op \'$match\'' });
+		assert.throws(() => serialize(branded({ form: 'later', kind: 'operator', op: '$add' }) as never), { message: 'unknown tree form \'later\'' });
+		assert.throws(() => serialize(branded({ entries: [{ key: 'a', kind: 'future' }], grammar: 'find', kind: 'projection' }) as never), { message: 'unknown tree kind \'future\'' });
+		assert.throws(() => serialize(branded({ kind: 'item', root: { kind: 'future' } }) as never), { message: 'unknown tree kind \'future\'' });
+	});
+
+	it('equalityPins: a mode it doesn\'t know', () => {
+		assert.throws(() => equalityPins(parseFilter(filterRaw), 'everyrow' as never), { message: 'equalityPins: expected a mode of \'everyRow\', \'mongoSeed\' or \'topLevel\', got \'everyrow\'' });
 	});
 
 	it('serialize: a sub-tree, which carries no brand of its own', () => {
@@ -157,7 +185,7 @@ describe('every function taking a tree refuses anything else', () => {
 	});
 
 	it('mapValuesAsync: rejects', async () => {
-		await assert.rejects(mapValuesAsync(filterRaw as never, pathMatcher(['a']), () => 2), { message: 'mapValuesAsync: expected a parsed document, filter or update tree, got a plain object' });
+		await assert.rejects(mapValuesAsync(filterRaw as never, pathMatcher(['a']), () => 2), { message: 'mapValuesAsync: expected a parsed document, filter or update tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 	});
 
 	it('serializeArrayFilters: each entry an array filter a parse made, or one it passed over', () => {
@@ -166,23 +194,24 @@ describe('every function taking a tree refuses anything else', () => {
 		assert.ok(update.form === 'operators');
 		assert.deepEqual(serializeArrayFilters(update.arrayFilters), [{ 'e.k': 1 }]);
 		assert.deepEqual(serializeArrayFilters(parseArrayFilters([null, { 'e.k': 1 }, undefined])), [null, { 'e.k': 1 }, undefined]);
-		assert.throws(() => serializeArrayFilters([{ 'e.k': 1 }] as never), { message: 'serializeArrayFilters: expected a parsed array filter tree, got a plain object' });
+		assert.throws(() => serializeArrayFilters([{ 'e.k': 1 }] as never), { message: 'serializeArrayFilters: expected a parsed array filter tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 		assert.throws(() => serializeArrayFilters([{ kind: 1 }] as never), TypeError, 'a raw array filter on an identifier `kind` is no skipped entry');
+		assert.throws(() => serializeArrayFilters([{ kind: 'skipped', value: null }] as never), TypeError, 'nor is a skipped entry built by hand');
 		assert.throws(() => serializeArrayFilters([parseFilter(filterRaw)] as never), { message: 'serializeArrayFilters: expected a parsed array filter tree, got a parsed filter tree' });
-		assert.throws(() => serializeArrayFilters({ 'e.k': 1 } as never), { message: 'serializeArrayFilters: expected a list of array filters, got a plain object' });
+		assert.throws(() => serializeArrayFilters({ 'e.k': 1 } as never), { message: 'serializeArrayFilters: expected a list of array filters, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 	});
 });
 
 describe('every tree the library gives serialises', () => {
 	it('from each parse, transform and builder, exactly', () => {
 		const filter = parseFilter({ $and: [{ a: 1 }, { b: 1 }], c: 1 });
-		const update = parseUpdate({ $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2 } }, { arrayFilters: [{ 'e.k': 1 }] });
+		const update = parseUpdate({ $inc: { n: 1 }, $set: { 'a': 1, 'xs.$[e].v': 2 } }, { arrayFilters: [{ 'e.k': 1 }] });
 		const pipeline = parseUpdate([{ $set: { total: { $add: ['$a', 1] } } }, { $unset: 'b' }]);
 		const projection = parseProjection({ a: 1, b: 1 });
-		const deferred = parseFilter({ 'account.name': 'x', c: 1 }, { defer: { match: pathMatcher(['account'], { relation: 'within' }) } });
+		const deferred = parseFilter({ 'account.name': 'x', 'c': 1 }, { defer: { match: pathMatcher(['account'], { relation: 'within' }) } });
 		const given: [string, ClauseTree | undefined, unknown][] = [
 			['parseFilter', filter, { $and: [{ a: 1 }, { b: 1 }], c: 1 }],
-			['parseUpdate', update, { $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2 } }],
+			['parseUpdate', update, { $inc: { n: 1 }, $set: { 'a': 1, 'xs.$[e].v': 2 } }],
 			['parseUpdate, a pipeline', pipeline, [{ $set: { total: { $add: ['$a', 1] } } }, { $unset: 'b' }]],
 			['parseProjection', projection, { a: 1, b: 1 }],
 			['parseProjection, a stage\'s', parseProjection({ a: { $add: ['$b', 1] } }, { grammar: 'aggregation' }), { a: { $add: ['$b', 1] } }],
@@ -192,7 +221,7 @@ describe('every tree the library gives serialises', () => {
 			['parseArrayFilters', parseArrayFilters([{ 'e.k': 1 }])[0] as ClauseTree, { 'e.k': 1 }],
 			['an update\'s array filter', update.form === 'operators' ? update.arrayFilters[0] as ClauseTree : undefined, { 'e.k': 1 }],
 			['mapValues, a filter', mapValues(filter, pathMatcher(['a']), () => 2), { $and: [{ a: 2 }, { b: 1 }], c: 1 }],
-			['mapValues, an update', mapValues(update, pathMatcher(['a']), () => 2), { $inc: { n: 1 }, $set: { a: 2, 'xs.$[e].v': 2 } }],
+			['mapValues, an update', mapValues(update, pathMatcher(['a']), () => 2), { $inc: { n: 1 }, $set: { 'a': 2, 'xs.$[e].v': 2 } }],
 			['mapValues, a pipeline', mapValues(parseUpdate([{ $set: { total: 1 } }]), pathMatcher(['total']), () => 3), [{ $set: { total: 3 } }]],
 			['mapValues, a document', mapValues(parseDocument({ a: 1 }), pathMatcher(['a']), () => 2), { a: 2 }],
 			['mapValues, unchanged', mapValues(filter, pathMatcher(['z']), () => 2), { $and: [{ a: 1 }, { b: 1 }], c: 1 }],
@@ -203,9 +232,9 @@ describe('every tree the library gives serialises', () => {
 			['split, a deferred part off', split(deferred, clause => clause.kind === 'deferred').rest, { c: 1 }],
 			['flatten', flatten(filter), { a: 1, b: 1, c: 1 }],
 			['withoutOperator, a filter', withoutOperator(parseFilter({ $comment: 'x', a: 1 }), '$comment'), { a: 1 }],
-			['withoutOperator, an update', withoutOperator(update, '$inc'), { $set: { a: 1, 'xs.$[e].v': 2 } }],
+			['withoutOperator, an update', withoutOperator(update, '$inc'), { $set: { 'a': 1, 'xs.$[e].v': 2 } }],
 			['withoutOperator, a pipeline', withoutOperator(pipeline, '$unset'), [{ $set: { total: { $add: ['$a', 1] } } }]],
-			['setEntry', setEntry(update, { op: '$set', path: 'b', value: 2 }), { $inc: { n: 1 }, $set: { a: 1, 'xs.$[e].v': 2, b: 2 } }],
+			['setEntry', setEntry(update, { op: '$set', path: 'b', value: 2 }), { $inc: { n: 1 }, $set: { 'a': 1, 'b': 2, 'xs.$[e].v': 2 } }],
 			['removeEntries', removeEntries(update, pathMatcher(['xs'], { relation: 'within' })), { $inc: { n: 1 }, $set: { a: 1 } }],
 			['moveEntry', moveEntry(update, { op: '$set', path: 'a' }, '$setOnInsert'), { $inc: { n: 1 }, $set: { 'xs.$[e].v': 2 }, $setOnInsert: { a: 1 } }],
 			['mapPaths, a filter', mapPaths(parseFilter({ a: 1 }), [{ from: 'a', to: 'b' }]), { b: 1 }],
@@ -217,7 +246,7 @@ describe('every tree the library gives serialises', () => {
 			['canonical, a filter', canonical(parseFilter({ a: { $eq: 1 } })), { a: 1 }],
 			['canonical, an array filter', canonical(parseArrayFilters([{ 'e.k': { $eq: 1 } }])[0] as ClauseTree), { 'e.k': 1 }],
 			['mergeProjections', mergeProjections(parseProjection({ a: 1 }), parseProjection({ _id: 0, b: 1 })), { a: 1, b: 1 }],
-			['narrowProjection', narrowProjection(parseProjection({ a: 1, 'b.c': 1 }), parseProjection({ b: 1 })), { 'b.c': 1 }],
+			['narrowProjection', narrowProjection(parseProjection({ 'a': 1, 'b.c': 1 }), parseProjection({ b: 1 })), { 'b.c': 1 }],
 			['removeFromProjection', removeFromProjection(projection, ['b', '_id']), { _id: 0, a: 1 }],
 			['projectionOf', projectionOf(['a', 'a.b', 'c']), { a: 1, c: 1 }]
 		];
@@ -226,6 +255,9 @@ describe('every tree the library gives serialises', () => {
 			assert.ok(isClauseTree(tree), `${producer} brands its tree`);
 			assert.deepEqual(serialize(tree), raw, producer);
 		}
+
+		// An entry setEntry adds goes after those there, as the update gave them.
+		assert.deepEqual(Object.keys((serialize(setEntry(update, { op: '$set', path: 'b', value: 2 })) as { $set: object }).$set), ['a', 'xs.$[e].v', 'b']);
 	});
 });
 
@@ -266,7 +298,7 @@ describe('the tree brand across two copies of the library', () => {
 		assert.deepEqual(writes(other.parseUpdate(updateRaw)).map(({ path }) => path.raw), ['a']);
 		assert.deepEqual(other.serializeArrayFilters(parseArrayFilters([{ 'e.k': 1 }])), [{ 'e.k': 1 }]);
 		assert.deepEqual(serialize(mergeProjections(other.parseProjection({ a: 1 }), parseProjection({ b: 1 }))), { a: 1, b: 1 });
-		assert.throws(() => other.serialize({ ...ours }), { message: 'serialize: expected a parsed tree, got a plain object' }, 'and refuses alike what neither made');
+		assert.throws(() => other.serialize({ ...ours }), { message: 'serialize: expected a parsed tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' }, 'and refuses alike what neither made');
 	});
 
 	it('share what each node was parsed from: a tree one parses serialises exactly through the other', () => {

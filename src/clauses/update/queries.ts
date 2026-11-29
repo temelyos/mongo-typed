@@ -88,7 +88,9 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
  * stored whole also gives the values inside it at the paths `expand` matches, so a `$set` of `token` is reported at
  * `token.ciphertext`. A whole-row stage stores at an empty path, which only a `covers` or `overlaps` matcher matches.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
 	assertTree('storedValues', update, 'update');

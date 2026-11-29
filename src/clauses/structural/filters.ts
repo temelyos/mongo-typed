@@ -113,7 +113,9 @@ function conditionHoldsDeferred(condition: ConditionNode, check?: { isReached: b
  * ready for the parse by the schema it belongs to. That parse's errors name paths relative to `prefix` too: a caller
  * reporting them prefixes them with `prefix.raw`.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function deferredParts(filter: FilterTree): DeferredPart[] {
 	assertTree('deferredParts', filter, 'filter');

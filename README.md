@@ -472,6 +472,83 @@ for (const { prefix, raw: part } of deferredParts(matched)) modelClauses(account
   a filter (`raw`) relative to it. The later parse's `ClauseError` paths are relative to that prefix too: prefix them
   with `prefix.raw` to report them.
 
+#### Sparing a key the row stores
+
+A prefix may hold keys of the row's own beside the other schema's fields: a reference stores the `id` and `namespace`
+of the row it names, and only the rest of what lies below it is that row's. `spare` leaves those to be read as ever:
+
+```ts
+const stored = new Set(['id', 'namespace']);
+const defer = {
+  match: pathMatcher(['ref'], { relation: 'within' }),
+  spare: (path: FieldPath, prefix: FieldPath) => stored.has(path.segments[prefix.segments.length]!.text)
+};
+const filter = modelClauses(ticket).parseFilter({ 'ref.id': 'r1', 'ref.name': { $regex: '^a' } }, { defer });
+// 'ref.id': a field clause, read by ticket's model; 'ref.name': deferred
+```
+
+- `spare(path, prefix)` is asked once for each clause the parse would defer: `prefix` is the one it would defer below
+  (the shortest `match` matches, read by the schema), `path` the clause's path as the `DeferredNode` would hold it
+  (read without the schema). The prefix itself is never deferred, so `spare` is never asked about it.
+- Both are copies of its own: whatever `spare` does with them, it can't change the tree. (`match`, as in 2.0, is
+  handed the prefix itself: it is read-only.)
+- It is asked once the clause's key is checked (unsafe and `$`-prefixed segments), and before the checks a deferred
+  clause gets after that, of its length and its value. So it may be asked about a clause the parse then refuses: a
+  key too long, or a value holding an unsafe key, a hole or itself. Nor does an answer mean the parse took the
+  filter: a later clause may still be refused.
+- A spared clause is a field clause, parsed as though no deferral were given: by the schema's resolver (its record
+  keys, indexes and declared paths, a zero-led index refused), its operators, operands and `$not` checked as any
+  field's, an `$elemMatch` read as an element filter (inside which nothing defers, as ever), and a document compared
+  whole held to a value's rules (no `$`-prefixed key, which a deferred value may hold).
+- A spared clause is never deferred below a longer prefix `match` matches: a `within` matcher matches every path below
+  its own, so `ref.seen.2024` spared below `ref` is read as ever, not deferred below `ref.seen`.
+- It is a field clause in every way after: `split` on `kind === 'deferred'` leaves it in `rest`, the queries read it,
+  and `serialize` writes it.
+- `spare` must be a function returning a boolean. Anything else, either way, is a `TypeError`: a `spare` that isn't a
+  function (`null` included) before anything is read, an answer that isn't a boolean when it is given.
+- Every parse handed a `spare` must come from a 2.1 copy or later. The brand is shared by major version, so a tree a
+  2.0 copy parses is a tree here too, and 2.0 ignores `spare`: it defers the clause `spare` would leave. No version
+  is exported, and the brand holds the major alone, so where two copies may meet, ask the copy whose parse you call:
+
+  ```ts
+  // true from 2.1 on; a 2.0 copy defers the clause.
+  const readsSpare = parseFilter({ 'p.k': 1 }, { defer: { match: () => true, spare: () => true } }).clauses[0]?.kind === 'field';
+  ```
+
+#### How the parts are written
+
+`deferredParts(filter, { order, merge })` says in which order the clauses are met and how a part holds them:
+
+- `order: 'depth'`, the default: each `$and` arm read whole where it sits, as 2.0 met them. `order: 'breadth'`: level
+  by level, an object's own clauses before those in the arms of its `$and`s, each level in order.
+- `merge: 'and'`, the default: each clause plain where no key repeats, otherwise every clause in an arm of one `$and`,
+  as 2.0 wrote them. `merge: 'firstPlain'`: the first clause met on a key plain, and each repeat in an arm of one
+  `$and`, which sits among the part's keys where the first repeat was met.
+
+```ts
+const filter = parseFilter({ 'c.a': 1, $and: [{ 'c.b': 2, $and: [{ 'c.a': 3 }] }, { 'c.a': 4 }], 'c.b': 6 }, { defer });
+
+// The part below `c`, each way:
+deferredParts(filter);                                          // { $and: [{ a: 1 }, { b: 2 }, { a: 3 }, { a: 4 }, { b: 6 }] }
+deferredParts(filter, { order: 'breadth' });                    // { $and: [{ a: 1 }, { b: 6 }, { b: 2 }, { a: 4 }, { a: 3 }] }
+deferredParts(filter, { merge: 'firstPlain' });                 // { a: 1, b: 2, $and: [{ a: 3 }, { a: 4 }, { b: 6 }] }
+deferredParts(filter, { merge: 'firstPlain', order: 'breadth' }); // { a: 1, b: 6, $and: [{ b: 2 }, { a: 4 }, { a: 3 }] }
+```
+
+- **Depth.** `deferredParts` checks no depth: the later parse holds each part to a filter's, as it holds any filter.
+  In a part, a plain clause's value sits one level down and an arm's three (the list and the arm); in the filter it
+  sat one level down at the top and two more for each `$and` it was met through. With `breadth` and `firstPlain`, no
+  clause sits deeper in its part than it did: one object names a key once, so each repeat lies in an `$and` arm, and
+  breadth meets the top first. So a part of a filter within depth is within depth too, counted from its own root.
+  Either default can put a clause two levels deeper: `merge: 'and'` moves every clause under `$and` once a key repeats,
+  and `depth` with `firstPlain` may meet an arm's clause before the top's, leaving the top's to repeat.
+- **Order is the tree's.** It is the order of the tree handed in. `split`'s `matched` holds what it claims at one
+  level (or in arms of one `$and`), in the depth-first order `split` met them: its parts are the filter's in the
+  default order, but ask the filter itself for `breadth`.
+- Options it can't read are a `TypeError`: a second argument that isn't an object (`null`, an array, a number; so
+  `filters.map(deferredParts)`, which hands it the index, is refused), or an `order` or `merge` it doesn't name
+  (`null` included). `undefined` reads as the default, as does a key it doesn't know.
+
 ### Errors
 
 Every refusal is a `ClauseError` (`isClauseError(error)`, true across copies of mongo-typed), with a `code`, the `path` it sits at and a `detail`, in
@@ -554,6 +631,26 @@ Needs `fast-check` (an optional peer).
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
   `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 2.1.0
+
+Two additions. A call that names neither reads, writes and refuses as in 2.0.1; the calls that do are below.
+
+- `FilterDefer.spare(path, prefix)` leaves a clause below a deferred prefix to be read as ever, by the filter's
+  schema: a key the row stores below the prefix (see Sparing a key the row stores).
+- `deferredParts(filter, options)` takes `order` (`'depth'`, the default, or `'breadth'`) and `merge` (`'and'`, the
+  default, or `'firstPlain'`), typed `DeferredPartsOptions` (see How the parts are written).
+- Call shapes 2.0.1 ignored, which 2.1 reads, and refuses where they aren't its options (a `TypeError`):
+  - a `spare` key on `defer`. 2.0.1 never read it. 2.1 reads it as the parse starts, and again for each clause the
+    parse might defer, so a getter there runs where 2.0.1 never ran one. It calls a function there, and refuses
+    anything else but `undefined` (`null`, a string, an object, …) and a function's answer that isn't a boolean.
+  - a second argument to `deferredParts`. 2.0.1 ignored it. 2.1 refuses one that is neither `undefined` nor an
+    object other than an array: `null`, a number, a string, an array, a function. So `deferredParts(tree, null)` and
+    `filters.map(deferredParts)` (the index as second argument) now throw. It refuses an `order` or `merge` it
+    doesn't name, too. An object naming neither reads as 2.0.1 did.
+- The types say so too: `filters.map(deferredParts)` no longer type-checks (an index is no `DeferredPartsOptions`),
+  and a `defer` whose `spare` is anything but a test of two paths no longer fits `FilterDefer`.
+- `deferredParts` costs about half what it did: the same parts, built without a closure per call.
 
 ### Changes in 2.0.1
 

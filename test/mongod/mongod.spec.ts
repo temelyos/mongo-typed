@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../../src/clauses/errors.js';
+import type { FilterParseOptions } from '../../src/clauses/index.js';
 import type { AskedProbe, MongodAnswer } from './ask.js';
 
 import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, writes } from '../../src/clauses/index.js';
@@ -51,7 +52,8 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
 };
 
-function answer(probe: Probe): Answer {
+/** How `probe` is read, a filter by `filterOptions` where given. */
+function answer(probe: Probe, filterOptions?: FilterParseOptions): Answer {
 	try {
 		switch (probe.grammar) {
 			case 'applied': return { ok: rowAfter(probe.input) };
@@ -62,7 +64,7 @@ function answer(probe: Probe): Answer {
 				parseExpression(probe.input);
 				break;
 			case 'filter':
-				parseFilter(probe.input);
+				parseFilter(probe.input, filterOptions);
 				break;
 			case 'projection':
 				parseProjection(probe.input);
@@ -194,5 +196,29 @@ describe('mongod: the probes', { skip: SKIP }, () => {
 		const counts = Object.entries(explained).map(([name, probes]) => `${name} ${probes.length}`).join(', ');
 
 		context.diagnostic(`mongod ${version}: ${cases.length} probes, ${cases.filter(({ outcome }) => 'error' in outcome).length} refused; differences: ${counts}`);
+	});
+
+	it('reads each filter probe as mongod does with every clause below a prefix spared from its deferral, or by a named difference', (context) => {
+		let spares = 0;
+		const spared: FilterParseOptions = { defer: { match: () => true, spare: () => (spares++, true) } };
+		const unexplained: string[] = [];
+		let compared = 0;
+		let asked = 0;
+
+		for (const probe of cases) {
+			if (probe.grammar !== 'filter') continue;
+
+			const before = spares;
+			const next = answer(probe, spared);
+
+			compared++;
+			if (spares > before) asked++;
+			if (isSame(probe, next) || Object.values(differences).some(explains => explains(probe, next))) continue;
+			unexplained.push(`${probe.name}: mongod ${JSON.stringify(probe.outcome)}, parse ${JSON.stringify(next)}`);
+		}
+
+		assert.deepEqual(unexplained, [], unexplained.join('\n'));
+		assert.ok(asked >= 20, `${asked} probes reach a spare`);
+		context.diagnostic(`mongod ${version}: ${compared} filter probes read spared, ${asked} reaching a spare`);
 	});
 });

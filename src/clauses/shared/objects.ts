@@ -78,6 +78,14 @@ export function joinPath(prefix: string, key: string): string {
 	return prefix ? `${prefix}.${key}` : key;
 }
 
+/** `value` as the refusal of an option names it: by its kind alone, any object as one. */
+export function kindOf(value: unknown): string {
+	if (value === null || value === undefined) return String(value);
+	if (Array.isArray(value)) return 'an array';
+
+	return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
+}
+
 /** Own enumerable string keys and values, in order; a `__proto__` own key is data. */
 export function ownEntries(value: object): [string, unknown][] {
 	return Object.keys(value).map(key => [key, (value as Plain)[key]]);

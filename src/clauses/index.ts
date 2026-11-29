@@ -25,7 +25,7 @@ import { FieldPath, SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { asCaller, assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
-import { bsonType, isPlainObject } from './shared/objects.js';
+import { bsonType, isPlainObject, kindOf } from './shared/objects.js';
 import { sourceOf, TreeOptions } from './shared/raw.js';
 import { assertDense, copyChecked, copyOut } from './shared/walk.js';
 import { holdsDeferred as clauseHoldsDeferred, withoutFilterOperator } from './structural/filters.js';
@@ -77,7 +77,7 @@ export type { BsonEquals } from './same-value.js';
 export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
 export { deferredParts, flatten, replaceClauses, split } from './structural/filters.js';
-export type { ClauseSite, DeferredPart, FieldClause, FilterSplit, SplitOptions } from './structural/filters.js';
+export type { ClauseSite, DeferredPart, DeferredPartsOptions, FieldClause, FilterSplit, SplitOptions } from './structural/filters.js';
 export { mapPaths } from './structural/paths/index.js';
 export type { MapPathsOptions, PathRename } from './structural/paths/index.js';
 export { mergeProjections, narrowProjection, removeFromProjection } from './structural/projections.js';
@@ -302,6 +302,10 @@ export function parseExpression(raw: unknown, options: ExpressionParseOptions = 
 }
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
+	const spare = options.defer?.spare;
+
+	if (spare !== undefined && typeof spare !== 'function') throw new TypeError(`parseFilter: expected defer.spare to be a function, got ${kindOf(spare)}`);
+
 	const copy = asCaller('parseFilter', () => copyChecked(raw, '', 'filter', options.outerDepth));
 	const tree = parseFilterTree(copy, { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 

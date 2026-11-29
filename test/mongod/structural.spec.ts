@@ -7,10 +7,10 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
-import type { ProjectionTree } from '../../src/clauses/index.js';
+import type { FieldPath, ProjectionTree } from '../../src/clauses/index.js';
 import type { Mongod } from './mongod.js';
 
-import { isClauseError, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
+import { deferredParts, isClauseError, mapPaths, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
 import { arbDocument, arbFilter } from '../../src/testing/index.js';
 import { startMongod } from './mongod.js';
 
@@ -150,6 +150,82 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 
 		assert.ok(compared > 200, `${compared} filters compared`);
 		assert.ok(moved > 100, `${moved} with a clause moved`);
+	});
+
+	it('defer, spare and deferredParts: rest and each part, read back below its prefix, match the rows the filter matched', async (context) => {
+		// Beside arbFilter's, $and nested over a few paths the rows hold, so a key repeats across arms and levels.
+		const nested = (depth: number): fc.Arbitrary<Record<string, unknown>> => fc.uniqueArray(fc.oneof(
+			{ arbitrary: fc.tuple(fc.constantFrom('lines.name', 'lines.qty', 'owner', 'owner.name', 'owner.qty', 'status'), fc.oneof(values, fc.constant({ $exists: true }), fc.constant({ $in: [1, 'a', null] }), fc.constant({ $ne: 2 }))), weight: 4 },
+			...(depth < 3 ? [{ arbitrary: fc.tuple(fc.constantFrom('$and', '$and', '$or'), fc.array(nested(depth + 1), { maxLength: 3, minLength: 1 })), weight: 2 }] : [])
+		), { maxLength: 4, selector: ([key]) => key }).map(entries => Object.fromEntries(entries) as Record<string, unknown>);
+		const filters = fc.sample(fc.tuple(fc.oneof(arbFilter({ values }), nested(0)), fc.integer()), { numRuns: 500, seed: SEED });
+		const ways = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
+		// Counted for each way on its own: a way refused across the board can't hide behind the others.
+		const counts = ways.map(() => ({ compared: 0, refused: 0, withParts: 0, withRepeats: 0, withSpared: 0 }));
+
+		for (const [raw, seed] of filters) {
+			if (JSON.stringify(raw).includes('$sampleRate')) continue;
+
+			let spares = 0;
+			const spare = (path: FieldPath) => {
+				const picked = isPicked(path.raw, seed + 1);
+
+				if (picked) spares++;
+
+				return picked;
+			};
+			let tree;
+			let rest;
+
+			try {
+				tree = parseFilter(raw, { defer: { match: path => isPicked(path.raw, seed), spare } });
+				({ rest } = split(tree, clause => clause.kind === 'deferred'));
+			} catch (error) {
+				if (isClauseError(error)) continue;
+				throw error;
+			}
+
+			const expected = await idsOf(filterRows, raw);
+
+			if (!expected) continue;
+
+			for (const [index, options] of ways.entries()) {
+				const count = counts[index]!;
+				let parts;
+				let repeats = 0;
+
+				try {
+					parts = deferredParts(tree, options).map(({ prefix, raw: part }) => {
+						if ('$and' in part) repeats++;
+
+						return serialize(mapPaths(parseFilter(part), [{ from: '', to: prefix.raw }]));
+					});
+				} catch (error) {
+					if (!isClauseError(error)) throw error;
+					count.refused++;
+					continue;
+				}
+
+				const got = await idsOf(filterRows, { $and: [serialize(rest), ...parts] });
+
+				assert.deepEqual(got, expected, `${JSON.stringify(raw)} read as ${JSON.stringify(serialize(rest))} and ${JSON.stringify(parts)} (${JSON.stringify(options)})`);
+				count.compared++;
+				if (parts.length > 0) count.withParts++;
+				if (repeats > 0) count.withRepeats++;
+				if (spares > 0) count.withSpared++;
+			}
+		}
+
+		for (const [index, count] of counts.entries()) {
+			const way = JSON.stringify(ways[index]);
+
+			context.diagnostic(`${way}: ${count.compared} compared, ${count.refused} refused, ${count.withParts} with a part, ${count.withRepeats} with a key repeated, ${count.withSpared} with a clause spared`);
+			assert.ok(count.compared > 400, `${way}: ${count.compared} compared`);
+			assert.ok(count.refused < 20, `${way}: ${count.refused} refused`);
+			assert.ok(count.withParts > 90, `${way}: ${count.withParts} with a part`);
+			assert.ok(count.withRepeats > 20, `${way}: ${count.withRepeats} with a key repeated`);
+			assert.ok(count.withSpared > 100, `${way}: ${count.withSpared} with a clause spared`);
+		}
 	});
 
 	it('merge and narrow: a field either shows, a field both show', async () => {

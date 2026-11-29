@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
 
+import type { FieldPath } from '../clauses/index.js';
+
 import { comparisons, deferredParts, documentValues, fieldConditions, mapPaths, mapValues, parseFilter, pathMatcher, serialize, serializeArrayFilters, setEntry, split, writes } from '../clauses/index.js';
-import { arbUpdate } from '../testing/index.js';
+import { arbUpdate, isSameClause } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
 const order = z.object({
@@ -238,6 +240,28 @@ describe('modelClauses(): a filter deferring a part to another model', () => {
 		assert.equal(part!.prefix.raw, 'account');
 		assert.deepEqual(modelClauses(account).parseFilter(part!.raw), modelClauses(account).parseFilter({ 'name': { $regex: '^a' }, 'quotas.0': 1, 'seats.0.level': { $gte: 2 } }));
 		assert.deepEqual(fieldConditions(modelClauses(account).parseFilter(part!.raw)).map(({ path }) => path.segments.map(({ kind }) => kind)), [['field'], ['field', 'key'], ['field', 'index', 'field']]);
+	});
+
+	it('reads a key it stores below the prefix, spared, by its own model', () => {
+		// A reference: the row stores the target's id, its namespace and a record of its own beneath it.
+		const holder = z.object({ ref: z.object({ id: z.string(), namespace: z.string(), seen: z.record(z.string(), z.number()), tags: z.array(z.string()) }), status: z.string() });
+		const owner = modelClauses(holder);
+		const match = owner.pathMatcher(['ref'], { relation: 'within' });
+		const stored = new Set(['id', 'namespace', 'seen', 'tags']);
+		const spare = (path: FieldPath, prefix: FieldPath) => stored.has(path.segments[prefix.segments.length]!.text);
+		const given = { 'ref.id': 'r1', 'ref.name': { $regex: '^a' }, 'ref.seen.2024': 1, 'status': 'open' };
+		const filter = owner.parseFilter(given, { defer: { match, spare } });
+		const { matched, rest } = split(filter, clause => clause.kind === 'deferred');
+
+		assert.deepEqual(filter.clauses.map(({ kind }) => kind), ['field', 'deferred', 'field', 'field']);
+		assert.deepEqual(filter.clauses[2], owner.parseFilter({ 'ref.seen.2024': 1 }).clauses[0]);
+		assert.deepEqual(fieldConditions(rest).map(({ path }) => [path.raw, path.isDeclared, path.segments.map(({ kind }) => kind)]), [['ref.id', true, ['field', 'field']], ['ref.seen.2024', true, ['field', 'field', 'key']], ['status', true, ['field']]]);
+		assert.ok(isSameClause(serialize(rest), { 'ref.id': 'r1', 'ref.seen.2024': 1, 'status': 'open' }));
+		assert.deepEqual(deferredParts(matched).map(({ raw: part }) => part), [{ name: { $regex: '^a' } }]);
+
+		// The model's refusals hold for a spared key: a zero-led index of its list; deferred, the key is unread.
+		assert.throws(() => owner.parseFilter({ 'ref.tags.01': 'x' }, { defer: { match, spare } }), { code: 'MalformedIndex' });
+		assert.deepEqual(owner.parseFilter({ 'ref.tags.01': 'x' }, { defer: { match } }).clauses.map(({ kind }) => kind), ['deferred']);
 	});
 });
 

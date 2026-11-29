@@ -244,7 +244,8 @@ fold filters, refusing a fold mongod's planner would refuse.
 - `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
-  pipeline constants included. A whole-row stage writes an empty path.
+  pipeline constants included, each expression with what it `reads`. A whole-row stage writes an empty path.
+- `projectionReads(projection)`: each field a projection computes (an expression, not a constant), and what it reads.
 - `reads(expression)`: the paths an expression reads (and of those, `shapeOnlyPaths`, asked only their size,
   whether a list, or their type: still read, as a size or a type tells something, but no field below them), the reads
   of variables it binds itself (`through`: the variable, the stored path it stands for or `undefined` for a computed
@@ -380,15 +381,25 @@ A parsed node keeps what it was parsed from, so `serialize` writes it back exact
 That source lives beside the tree, not on it, in a store two copies of this major share (two builds, two installs
 round-trip one another's trees exactly). Node types are read-only and have no `raw` field (a path's or a field
 reference's `raw` is its spelling, part of the node). A transform rebuilds each node it changes, and its ancestors,
-from their parts. A node spread and edited by hand is a new node, so it serialises its edit; editing a tree's nodes in
-place, through a cast, is unsupported:
+from their parts.
+
+A tree can't be edited by hand. A root spread, built or cloned carries no brand, so every function refuses it (see
+Tree brand), and editing a tree's nodes in place, through a cast, is unsupported. A tree changes through the
+transforms: `mapValues` for values; `replaceClauses` and `split` for field clauses; `withoutOperator`, `flatten`,
+`and()` and `or()` for its operators and arms; `setEntry`, `removeEntries` and `moveEntry` for an update's entries;
+`mapPaths` and the projection algebra for paths. A clause handed back to `replaceClauses` may be one spread from the
+tree's own and edited: it is parsed where it lands, a new node, so it serialises its edit:
 
 ```ts
 const filter = parseFilter({ status: { $in: ['open', 'held'] } });
-const edited = { ...filter, clauses: [{ ...filter.clauses[0], condition: { kind: 'equals', value: 'closed' } }] };
+const edited = replaceClauses(filter, pathMatcher(['status']), clause => ({ ...clause, condition: { kind: 'equals', value: 'closed' } }));
 
 serialize(edited); // { status: 'closed' }
 ```
+
+What no transform reaches (an `$expr`, `$text` or `$where` clause, a logical arm as a whole, a projection's entries,
+a pipeline's stages, an expression's root) is edited as a clause: `serialize` the tree, edit the plain clause it
+gives, and parse that again. A parse takes plain clauses only, and refuses a tree.
 
 A tree owns its data, both ways. A parse copies its input, in the walk that checks its depth, reading each property
 once, so the value checked is the value kept: the caller may reuse or change its object freely, and the tree still
@@ -398,14 +409,15 @@ clause or entry a transform parses, and a parse's options (`variables`); what a 
 the tree's own already. Those are the only copies. The queries (`comparisons`, `conditionLeaves`, `fieldConditions`,
 `equalityPins`, `storedValues`, `documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) and the
 callbacks (`mapValues`' map, `replaceClauses`' replace, `split`'s predicate and `held`) hand out the tree's own nodes
-and values, by identity (`clause === found` holds), read-only: editing them is unsupported, and `cloneClause` from
-`mongo-typed/testing` copies one.
+and values, by identity (`clause === found` holds), read-only: editing them is unsupported. `cloneClause` from
+`mongo-typed/testing` copies one, to edit and hand back through a transform (a clause to `replaceClauses`, a value
+from `mapValues`' map); a copy of a root is no tree.
 
 Objects keep their prototype (a null one too), a node shared stays shared, and a value that holds itself is refused.
 A `Date` and a `RegExp` are copied. Bytes (a `Buffer`, a typed array, an `ArrayBuffer`, a `DataView`) and a BSON class's
 value (`ObjectId`, `Long`, `Decimal128`, `Binary`, `BSONRegExp`, the `DBRef` class, …) are kept by identity, in and
 out: the caller must treat them as immutable (a `Binary`'s buffer included). A clone of a tree (`structuredClone`, a deep copy) is
-new objects throughout: it carries neither the brand nor the sources, and serialises from its parts.
+new objects throughout: it carries neither the brand nor the sources, so it is refused as a tree built by hand is.
 
 ### Tree brand
 
@@ -416,6 +428,21 @@ library", by a parse or by a transform of a tree that carried it. `isClauseTree(
 grammar. A tree built by hand, spread from a parsed one, or cloned, carries none, and nor does a plain object of a
 tree's shape: a raw filter on a `kind` field is not a tree. `Symbol.for` makes two copies of the library read one
 another's trees; the version keeps another major's apart. The brand stays out of `Object.keys`, JSON and spreads.
+
+Every function that takes a tree (`serialize`, `serializeArrayFilters`, the queries, the transforms) refuses anything
+else with a `TypeError`, a programmer's mistake rather than a `ClauseError`: a plain clause, a tree built by hand,
+spread or cloned, a tree of the wrong grammar, or a sub-tree. A node inside a tree carries no brand of its own unless
+it is itself a root the library made: `and()` and `or()` keep their input filters as arms, and an update holds its
+array filters, each branded, the ones a parse passed over too. A branded root of a kind this copy doesn't know (a
+later 2.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
+plain filter or projection cast past the types is never written out as `undefined`, which a driver would read as
+every row, or the whole row.
+
+A query reads inside a tree from its root, since a node inside it is no tree of its own: `filterReads` tells what a
+filter's `$expr`s read; each `expression` entry `storedValues` gives (a pipeline's computed field, a `$project` stage's,
+what `$replaceWith` or `$replaceRoot` leave) carries `reads`, what that expression reads, as `reads` would tell; and
+`projectionReads(projection)` lists each field a projection computes, with its `path` and `reads`. A
+variable the statement binds (`variables`) is read as bound outside the expression: `isUncheckable`.
 
 ### Deferred clauses
 
@@ -527,6 +554,24 @@ Needs `fast-check` (an optional peer).
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
   `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 2.0.1
+
+- A function that takes a tree refuses anything but a root the library made: a tree spread, built by hand or cloned,
+  a sub-tree, and a branded root of a kind it doesn't know are refused with a `TypeError`. 2.0.0 serialised a spread
+  or hand-built root from its parts, and `serialize` of a plain clause returned `undefined`: a filter that matched
+  every row, a projection that showed the whole row. It is a patch because what it removes is that fail-open itself:
+  a tree built by hand is indistinguishable from a plain object of a tree's shape, so the one can't be kept without
+  the other. Edit a tree through the transforms, or serialise, edit the plain clause and parse it again.
+- Added, to read inside a tree from its root: `storedValues`' `expression` entries carry `reads`, and
+  `projectionReads(projection)`. `StoredValue` is a union by `kind` (`StoredExpression`, `StoredGiven`, `StoredMove`);
+  a field one kind lacks is `undefined` on it, so code reading 2.0.0's `StoredValue` still compiles.
+- An update's array filters from a 2.0.0 copy, the `null`s and `undefined`s it passed over included, are still read.
+- A parse refuses a tree, of any grammar or copy, at its top or anywhere it reads clause data (an `$or` arm, an
+  operand, an array filter, a projection's spec), with a `TypeError`: 2.0.0 read a tree's own fields (`clauses`,
+  `kind`, `entries`) as a clause no one wrote. So do `modelClauses`' parses, `filterCodec`'s decode and encode (a throw,
+  not an issue), and a transform reading what it is handed (`mapValues`' map, `setEntry`, `replaceClauses`). A plain
+  clause on fields named `kind` or `clauses` is data, as ever.
 
 ### Breaking changes from 1.x
 

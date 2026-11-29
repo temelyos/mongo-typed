@@ -1,5 +1,6 @@
 import type { ArgNode, ExpressionNode, NamedArgsNode } from './nodes.js';
 
+import { unknownNode } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
@@ -41,6 +42,7 @@ export function serializeExpression(node: ExpressionNode): unknown {
 		}
 		case 'value': return node.value;
 		case 'variable': return node.path ? `$$${node.name}.${node.path.raw}` : `$$${node.name}`;
+		default: return unknownNode(node);
 	}
 }
 
@@ -63,5 +65,6 @@ function serializeOperand(node: Extract<ExpressionNode, { kind: 'operator' }>): 
 		case 'literal': return node.value;
 		case 'named': return serializeNamed(node);
 		case 'single': return serializeExpression(node.args[0]!);
+		default: return unknownNode(node, 'form');
 	}
 }

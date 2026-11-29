@@ -24,7 +24,7 @@ import { assertTransformMatch, PathMatch } from './matcher.js';
 import { FieldPath, SegmentResolver } from './path.js';
 import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
-import { finished, isBranded, kept } from './shared/brand.js';
+import { asCaller, assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
 import { bsonType, isPlainObject } from './shared/objects.js';
 import { sourceOf, TreeOptions } from './shared/raw.js';
 import { assertDense, copyChecked, copyOut } from './shared/walk.js';
@@ -71,6 +71,8 @@ export type * from './path-space.js';
 export { parsePath } from './path.js';
 export type { FieldPath, PathGrammar, Segment, SegmentReading, SegmentResolver } from './path.js';
 export type * from './projection/nodes.js';
+export { projectionReads } from './projection/queries.js';
+export type { ProjectionRead } from './projection/queries.js';
 export type { BsonEquals } from './same-value.js';
 export { MAX_DEPTH } from './shared/walk.js';
 export type { ValueSite } from './sites.js';
@@ -84,7 +86,7 @@ export type { EntryTest, NewEntry } from './structural/updates.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
 export { storedValues, writes } from './update/queries.js';
-export type { StoredValue, UpdateWrite } from './update/queries.js';
+export type { StoredExpression, StoredGiven, StoredMove, StoredValue, UpdateWrite } from './update/queries.js';
 
 export { valuesAt } from './values-at.js';
 export type { ValueAt } from './values-at.js';
@@ -133,29 +135,44 @@ export interface UpdateParseOptions extends ParseOptions {
 
 /** `filters` as one that matches what each matches, refusing a fold mongod would refuse; see `andFilters`. */
 export function and<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
+	for (const filter of filters) assertTree('and', filter, 'filter');
+
 	return kept(andFilters(...filters), ...filters);
 }
 
 /** `tree` as the same clause in canonical form: every node rebuilt from its parts, `{ $eq: value }` alone read as `value`. */
 export function canonical<TTree extends ClauseTree>(tree: TTree): TTree {
+	assertTree('canonical', tree);
+
 	return kept(canonicalOf(tree), tree);
 }
 
 function canonicalOf<TTree extends ClauseTree>(tree: TTree): TTree {
-	if ('identifier' in tree) return { filter: canonicalFilter(tree.filter), identifier: tree.identifier } as TTree;
+	const grammar = grammarOf(tree);
 
-	switch (tree.kind) {
-		case 'filter': return canonicalFilter(tree) as TTree;
-		case 'item': return canonicalDocument(tree) as TTree;
-		case 'projection': return canonicalProjection(tree) as TTree;
-		case 'update': return canonicalUpdate(tree) as TTree;
-		default: return canonicalExpression(tree as ExpressionNode) as TTree;
+	switch (grammar) {
+		case 'array filter': {
+			const { filter, identifier } = tree as ArrayFilterNode;
+
+			return { filter: canonicalFilter(filter), identifier } as TTree;
+		}
+		case 'document': return canonicalDocument(tree as DocumentTree) as TTree;
+		case 'expression': return canonicalExpression(tree as ExpressionNode) as TTree;
+		case 'filter': return canonicalFilter(tree as FilterTree) as TTree;
+		case 'projection': return canonicalProjection(tree as ProjectionTree) as TTree;
+		case 'update': return canonicalUpdate(tree as UpdateTree) as TTree;
+		default: return unread('canonical', tree);
 	}
+}
+
+/** Whether `filter` holds a deferred clause, at any position. */
+function holdsDeferred(filter: FilterTree): boolean {
+	return filter.clauses.some(clause => clauseHoldsDeferred(clause));
 }
 
 /** Whether `value` is an array filter a parse made: one of `parseArrayFilters`', or one a parsed update holds. */
 export function isArrayFilterNode(value: unknown): value is ArrayFilterNode {
-	return isBranded(value) && 'identifier' in value;
+	return grammarOf(value) === 'array filter';
 }
 
 /**
@@ -164,32 +181,32 @@ export function isArrayFilterNode(value: unknown): value is ArrayFilterNode {
  * read alike; a tree built by hand, or spread from a parsed one, carries none.
  */
 export function isClauseTree(value: unknown): value is ClauseTree {
-	return isBranded(value);
+	return grammarOf(value) !== undefined;
 }
 
 /** Whether `value` is a document tree a parse made (see {@link isClauseTree}). */
 export function isDocumentTree(value: unknown): value is DocumentTree {
-	return isBranded(value) && kindOf(value) === 'item';
+	return grammarOf(value) === 'document';
 }
 
 /** Whether `value` is an expression a parse made: `parseExpression`'s root (see {@link isClauseTree}). */
 export function isExpressionTree(value: unknown): value is ExpressionNode {
-	return isBranded(value) && !('identifier' in value) && !treeKinds.has(kindOf(value));
+	return grammarOf(value) === 'expression';
 }
 
 /** Whether `value` is a filter tree a parse or transform made (see {@link isClauseTree}). */
 export function isFilterTree(value: unknown): value is FilterTree {
-	return isBranded(value) && !('identifier' in value) && kindOf(value) === 'filter';
+	return grammarOf(value) === 'filter';
 }
 
 /** Whether `value` is a projection tree a parse or transform made (see {@link isClauseTree}). */
 export function isProjectionTree(value: unknown): value is ProjectionTree {
-	return isBranded(value) && kindOf(value) === 'projection';
+	return grammarOf(value) === 'projection';
 }
 
 /** Whether `value` is an update tree a parse or transform made (see {@link isClauseTree}). */
 export function isUpdateTree(value: unknown): value is UpdateTree {
-	return isBranded(value) && kindOf(value) === 'update';
+	return grammarOf(value) === 'update';
 }
 
 /**
@@ -209,27 +226,31 @@ export function isUpdateTree(value: unknown): value is UpdateTree {
  * is visited, and mapped, once per place it sits: the work multiplies with the sharing. Shared values are read, not
  * refused; an in-process caller sharing values widely should deep-copy them first.
  *
- * The value `map` is handed is the tree's own, read-only: editing it in place is unsupported (`cloneClause` from `mongo-typed/testing` copies one); what it returns is copied, as a parse copies its input.
+ * The value `map` is handed is the tree's own, read-only: editing it in place is unsupported: return an edited copy instead (`cloneClause` from `mongo-typed/testing` copies one); what it returns is copied, as a parse copies its input.
  */
 export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => unknown, options: FilterValueOptions = {}): TTree {
+	assertTree('mapValues', tree, 'document', 'filter', 'update');
 	assertTransformMatch(match);
 
 	// What `map` gives is copied, as a parse copies its input; the value it is handed is the tree's own, read-only.
 	const own = (site: ValueSite) => {
 		const value = map(site);
 
-		return Object.is(value, site.value) ? value : copyChecked(value, site.path.raw, 'filter');
+		return Object.is(value, site.value) ? value : asCaller('mapValues', () => copyChecked(value, site.path.raw, 'filter'));
 	};
 
 	switch (tree.kind) {
 		case 'filter': return kept(mapFilterTree(tree, match, own, options), tree) as TTree;
 		case 'item': return kept(mapDocumentTree(tree, match, own), tree) as TTree;
 		case 'update': return kept(mapUpdateTree(tree, match, own), tree) as TTree;
+		default: return unread('mapValues', tree);
 	}
 }
 
 /** {@link mapValues} with a mapper that may be asynchronous; it runs once per site, in order, shared references multiplying the sites as there. */
 export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | UpdateTree>(tree: TTree, match: PathMatch, map: (site: ValueSite) => Promise<unknown> | unknown, options: FilterValueOptions = {}): Promise<TTree> {
+	assertTree('mapValuesAsync', tree, 'document', 'filter', 'update');
+
 	const sites: ValueSite[] = [];
 
 	mapValues(tree, match, (site) => {
@@ -248,6 +269,8 @@ export async function mapValuesAsync<TTree extends DocumentTree | FilterTree | U
 
 /** `filters` as one that matches what any matches, refusing a fold mongod would refuse or might; see `orFilters`. */
 export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterTree<TSchema> {
+	for (const filter of filters) assertTree('or', filter, 'filter');
+
 	return kept(orFilters(...filters), ...filters);
 }
 /**
@@ -260,17 +283,12 @@ export function or<TSchema>(...filters: readonly FilterTree<TSchema>[]): FilterT
  * they are read here as without one.
  */
 export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
-	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
-
-	assertDense(raw, 'arrayFilters');
-
-	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
-
-	return readArrayFilters(copied).map(entry => ('kind' in entry ? entry : finished(entry, {})));
+	return asCaller('parseArrayFilters', () => readArrayFilterList(raw));
 }
+
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
 export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
-	return finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, treeOptions(options));
+	return asCaller('parseDocument', () => finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, treeOptions(options)));
 }
 /**
  * `raw` read as an aggregation expression. Alone, a parse can't know what it sits in: it counts it one level down, below
@@ -278,13 +296,13 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
  * deeper (inside a document, a `$lookup` pipeline), so the depth mongod refuses at is the one the parse refuses at.
  */
 export function parseExpression(raw: unknown, options: ExpressionParseOptions = {}): ExpressionNode {
-	const copy = copyChecked(raw, '', 'expression', options.outerDepth);
+	const copy = asCaller('parseExpression', () => copyChecked(raw, '', 'expression', options.outerDepth));
 
 	return finished(parseExpressionNode(copy, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) }), treeOptions(options));
 }
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
-	const copy = copyChecked(raw, '', 'filter', options.outerDepth);
+	const copy = asCaller('parseFilter', () => copyChecked(raw, '', 'filter', options.outerDepth));
 	const tree = parseFilterTree(copy, { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 
 	assertQueryPlan(tree);
@@ -293,15 +311,15 @@ export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema
 }
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ProjectionParseOptions = {}): ProjectionTree {
-	return finished(parseProjectionTree(copyChecked(raw, '', 'projection'), options), treeOptions(options));
+	return finished(parseProjectionTree(asCaller('parseProjection', () => copyChecked(raw, '', 'projection')), options), treeOptions(options));
 }
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
-	const copy = copyChecked(raw, '', 'update');
+	const copy = asCaller('parseUpdate', () => copyChecked(raw, '', 'update'));
 
 	assertDense(options.arrayFilters ?? [], 'arrayFilters');
 
-	const arrayFilters = options.arrayFilters?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
+	const arrayFilters = asCaller('parseUpdate', () => options.arrayFilters?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter')));
 	const read = { ...options, ...(arrayFilters && { arrayFilters }) };
 
 	if (Array.isArray(copy)) return finished(parsePipelineUpdate(copy, read) as UpdateTree<TSchema>, treeOptions(options));
@@ -314,9 +332,28 @@ export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<
 	return finished(tree as UpdateTree<TSchema>, treeOptions(options));
 }
 /**
+ * A projection keeping each of `paths` (one covering another keeps the outer), `_id` shown: a find's, or with
+ * `grammar: 'aggregation'` a `$project` stage's.
+ */
+export function projectionOf(paths: readonly (FieldPath | string)[], options: ProjectionParseOptions = {}): ProjectionTree {
+	return projectionOfPaths(paths, options);
+}
+
+function readArrayFilterList(raw: unknown): ArrayFilterEntry[] {
+	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
+
+	assertDense(raw, 'arrayFilters');
+
+	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
+
+	return readArrayFilters(copied).map(entry => finished(entry, {}));
+}
+
+/**
  * `tree` as the clause it stands for: exactly as given where untouched, built from its parts where a transform changed
  * it. A filter still holding a deferred clause is refused (`TransformRefused`): its value is unread, so it is no clause
- * to send. Split the deferred part off first (`split`, `deferredParts`).
+ * to send. Split the deferred part off first (`split`, `deferredParts`). Anything but a root a parse or transform made
+ * (a plain clause, a tree built by hand, spread or cloned, a sub-tree) is refused with a `TypeError`.
  */
 export function serialize<TSchema extends object>(tree: FilterTree<TSchema>): ObjFilter<TSchema>;
 export function serialize<TSchema extends object>(tree: UpdateTree<TSchema>): readonly object[] | Update<TSchema>;
@@ -325,49 +362,26 @@ export function serialize(tree: ArrayFilterNode | ProjectionTree): Record<string
 export function serialize(tree: ExpressionNode): unknown;
 export function serialize(tree: ClauseTree): unknown;
 export function serialize(tree: ClauseTree): unknown {
+	assertTree('serialize', tree);
+
 	// What is handed out is a copy: no edit of it reaches the tree, or a tree sharing its nodes.
 	return copyOut(written(tree));
 }
 
 /**
  * An update's `arrayFilters` written back as a list, each entry as given where untouched: a filter by `serialize`, a
- * skipped `null` or `undefined` as it was, in its place.
+ * skipped `null` or `undefined` as it was, in its place. An entry no parse made is refused with a `TypeError`.
  */
 export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unknown[] {
-	return entries.map(entry => ('kind' in entry ? entry.value : serialize(entry)));
-}
+	if (!Array.isArray(entries)) throw new TypeError(`serializeArrayFilters: expected a list of array filters, got ${described(entries)}`);
 
-function written(tree: ClauseTree): unknown {
-	if ('identifier' in tree) return sourceOf(tree) ?? serializeFilter(tree.filter);
+	return entries.map((entry: unknown) => {
+		if (isSkippedEntry(entry)) return entry.value;
 
-	switch (tree.kind) {
-		case 'filter':
-			if (holdsDeferred(tree)) throw new ClauseError('TransformRefused', '', 'The filter holds a deferred clause, unread: split it off before sending the filter');
-			return serializeFilter(tree);
-		case 'item': return serializeDocument(tree);
-		case 'projection': return serializeProjection(tree);
-		case 'update': return serializeUpdate(tree);
-		default: return serializeExpression(tree as ExpressionNode);
-	}
-}
+		assertTree('serializeArrayFilters', entry, 'array filter');
 
-const treeKinds = new Set<unknown>(['filter', 'item', 'projection', 'update']);
-
-/** Whether `filter` holds a deferred clause, at any position. */
-function holdsDeferred(filter: FilterTree): boolean {
-	return filter.clauses.some(clause => clauseHoldsDeferred(clause));
-}
-
-function kindOf(value: object): unknown {
-	return (value as { kind?: unknown }).kind;
-}
-
-/**
- * A projection keeping each of `paths` (one covering another keeps the outer), `_id` shown: a find's, or with
- * `grammar: 'aggregation'` a `$project` stage's.
- */
-export function projectionOf(paths: readonly (FieldPath | string)[], options: ProjectionParseOptions = {}): ProjectionTree {
-	return projectionOfPaths(paths, options);
+		return serialize(entry as ArrayFilterNode);
+	});
 }
 
 /** How a tree was read, as a transform reads what it adds: the options a parse was given that say how. */
@@ -379,6 +393,11 @@ function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOpti
 		// The caller's list is copied: the tree's options are its own.
 		...(options.variables && { variables: [...options.variables] })
 	};
+}
+
+/** Refuses `tree`, of a kind no case reads: past {@link assertTree}, only a later 2.x's tree could be. */
+function unread(caller: string, tree: unknown): never {
+	throw new TypeError(`${caller}: expected a parsed tree, got ${described(tree)}`);
 }
 
 /**
@@ -394,7 +413,26 @@ function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOpti
 export function withoutOperator<TFilter extends FilterTree>(tree: TFilter, op: readonly string[] | string): TFilter;
 export function withoutOperator<TUpdate extends UpdateTree>(tree: TUpdate, op: readonly string[] | string): TUpdate | undefined;
 export function withoutOperator(tree: FilterTree | UpdateTree, op: readonly string[] | string): FilterTree | undefined | UpdateTree {
+	assertTree('withoutOperator', tree, 'filter', 'update');
+
 	const ops: ReadonlySet<string> = new Set(typeof op === 'string' ? [op] : op);
 
 	return tree.kind === 'filter' ? withoutFilterOperator(tree, ops) : withoutUpdateOperator(tree, ops);
+}
+
+function written(tree: ClauseTree): unknown {
+	const grammar = grammarOf(tree);
+
+	switch (grammar) {
+		case 'array filter': return sourceOf(tree) ?? serializeFilter((tree as ArrayFilterNode).filter);
+		case 'document': return serializeDocument(tree as DocumentTree);
+		case 'expression': return serializeExpression(tree as ExpressionNode);
+		case 'filter': {
+			if (holdsDeferred(tree as FilterTree)) throw new ClauseError('TransformRefused', '', 'The filter holds a deferred clause, unread: split it off before sending the filter');
+			return serializeFilter(tree as FilterTree);
+		}
+		case 'projection': return serializeProjection(tree as ProjectionTree);
+		case 'update': return serializeUpdate(tree as UpdateTree);
+		default: return unread('serialize', tree);
+	}
 }

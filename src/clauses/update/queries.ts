@@ -1,31 +1,69 @@
 import type { ExpressionNode } from '../expression/nodes.js';
+import type { ExpressionReads } from '../expression/reads.js';
 import type { UpdateTree } from './nodes.js';
 
 import { constantOf } from '../expression/constant.js';
+import { readsOf } from '../expression/reads.js';
 import { PathMatch } from '../matcher.js';
 import { UPDATE_OPERATORS } from '../operators/update.js';
 import { FieldPath } from '../path.js';
+import { assertTree } from '../shared/brand.js';
 import { valuesAt } from '../values-at.js';
 import { projectionLeaves, RowPath, stageConstants, stageFieldLeaves } from './constants.js';
 
-/** A value a write stores, and where it comes from. */
-export interface StoredValue {
-	/** The path a `$rename` moves the value from. */
-	from?: FieldPath,
-	/**
-	 * `given`: the value as written (`$set`, an element `$push` adds, a pipeline's constant); `computed`: from the
-	 * operand and what was there (`$inc`, `$currentDate`); `moved`: by `$rename`; `expression`: a pipeline's expression.
-	 */
-	kind: 'computed' | 'expression' | 'given' | 'moved',
-	/** The operator, or the pipeline stage, that stores it. */
+/** A value a pipeline stage computes by an expression. */
+export interface StoredExpression {
+	from?: undefined,
+	kind: 'expression',
+	/** The pipeline stage that stores it. */
 	op: string,
 	/** Where it is stored; an empty path for the whole row, which only a `covers` or `overlaps` matcher matches. */
 	path: FieldPath,
+	/**
+	 * What it reads of the row, as `reads` would tell of it, read from the root. `value` is a node of the tree, no root,
+	 * so `reads` refuses it: this is how to judge what each written path reads.
+	 */
+	reads: ExpressionReads,
+	storedAt?: undefined,
+	/** The expression. */
+	value: ExpressionNode
+}
+
+/** A value an operator or a stage stores as written (`given`), or computes from its operand and what was there (`computed`). */
+export interface StoredGiven {
+	from?: undefined,
+	kind: 'computed' | 'given',
+	/** The operator, or the pipeline stage, that stores it. */
+	op: string,
+	/** Where it is stored. */
+	path: FieldPath,
+	reads?: undefined,
 	/** For a value found inside one stored whole (`expand`), the path that whole value is stored at. */
 	storedAt?: FieldPath,
-	/** The value given; the expression for `expression`; the operand for `computed`; nothing for `moved`. */
-	value?: unknown
+	/** The value given; the operand for `computed`. */
+	value: unknown
 }
+
+/** A value `$rename` moves. */
+export interface StoredMove {
+	/** The path it moves the value from. */
+	from: FieldPath,
+	kind: 'moved',
+	op: string,
+	/** The path it moves the value to. */
+	path: FieldPath,
+	reads?: undefined,
+	storedAt?: undefined,
+	value?: undefined
+}
+
+/**
+ * A value a write stores, and where it comes from, by `kind`: `given`, the value as written (`$set`, an element `$push`
+ * adds, a pipeline's constant); `computed`, from the operand and what was there (`$inc`, `$currentDate`); `expression`,
+ * a pipeline's expression, with what it reads; `moved`, by `$rename`. A field one kind lacks is `undefined` on it, so
+ * reading it needs no narrowing, as 2.0.0's single interface allowed.
+ */
+export type StoredValue = StoredExpression | StoredGiven | StoredMove;
 
 /** A path an update writes. */
 export interface UpdateWrite {
@@ -63,8 +101,9 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
 		const stored = (path: FieldPath, value: ExpressionNode): StoredValue => {
 			const constant = constantOf(value);
 
-			return constant ? { kind: 'given', op: stage.op, path, value: constant.value } : { kind: 'expression', op: stage.op, path, value };
+			return constant ? { kind: 'given', op: stage.op, path, value: constant.value } : computed(path, value);
 		};
+		const computed = (path: FieldPath, value: ExpressionNode): StoredValue => ({ kind: 'expression', op: stage.op, path, reads: readsOf(value), value });
 		const constants = stageConstants(stage).map(({ path, value }): StoredValue => ({ kind: 'given', op: stage.op, path, value }));
 
 		switch (stage.op) {
@@ -73,8 +112,8 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
 				return stageFieldLeaves(stage.fields).map(field => stored(field.path, field.value));
 			case '$project':
 				return projectionLeaves(stage.projection.entries).flatMap(entry => (entry.kind === 'expression' ? [stored(entry.path, entry.expression)] : []));
-			case '$replaceRoot': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.newRoot }, ...constants];
-			case '$replaceWith': return [{ kind: 'expression', op: stage.op, path: RowPath, value: stage.value }, ...constants];
+			case '$replaceRoot': return [computed(RowPath, stage.newRoot), ...constants];
+			case '$replaceWith': return [computed(RowPath, stage.value), ...constants];
 			case '$unset': return [];
 		}
 	});
@@ -87,9 +126,18 @@ function pipelineValues(update: Extract<UpdateTree, { form: 'pipeline' }>): Stor
  * stored whole also gives the values inside it at the paths `expand` matches, so a `$set` of `token` is reported at
  * `token.ciphertext`. A whole-row stage stores at an empty path, which only a `covers` or `overlaps` matcher matches.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function storedValues(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
+	assertTree('storedValues', update, 'update');
+
+	return storedValuesOf(update, options);
+}
+
+/** {@link storedValues} of an update still being parsed, before it carries the brand. */
+export function storedValuesOf(update: UpdateTree, options: { expand?: PathMatch } = {}): StoredValue[] {
 	const found = update.form === 'pipeline' ? pipelineValues(update) : operatorValues(update);
 
 	if (!options.expand) return found;
@@ -109,6 +157,8 @@ export function storedValues(update: UpdateTree, options: { expand?: PathMatch }
  * an empty path, which only a `covers` or `overlaps` matcher matches.
  */
 export function writes(update: UpdateTree): UpdateWrite[] {
+	assertTree('writes', update, 'update');
+
 	if (update.form === 'pipeline') {
 		return update.stages.flatMap((stage): UpdateWrite[] => {
 			switch (stage.op) {

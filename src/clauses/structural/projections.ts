@@ -13,7 +13,7 @@ import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { parseProjectionTree } from '../projection/parse.js';
 import { serializeProjection } from '../projection/serialize.js';
 import { isSameSent } from '../same-value.js';
-import { finished, kept } from '../shared/brand.js';
+import { assertTree, finished, kept } from '../shared/brand.js';
 import { isPathUnder } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 
@@ -109,6 +109,9 @@ function leavesOf(projection: ProjectionTree): Leaf[] {
  * one removes and the keeping one doesn't keep. `_id` shows if either shows it.
  */
 export function mergeProjections(a: ProjectionTree, b: ProjectionTree): ProjectionTree {
+	assertTree('mergeProjections', a, 'projection');
+	assertTree('mergeProjections', b, 'projection');
+
 	if (a.grammar !== b.grammar) throw new ClauseError('TransformRefused', '', 'A find\'s projection and a $project stage\'s merge only with their own kind');
 
 	const isIdShown = showsId(a) || showsId(b);
@@ -155,6 +158,9 @@ export function mergeProjections(a: ProjectionTree, b: ProjectionTree): Projecti
  * it. A narrowing that keeps no field is refused.
  */
 export function narrowProjection(requested: ProjectionTree, allowed: ProjectionTree): ProjectionTree {
+	assertTree('narrowProjection', requested, 'projection');
+	assertTree('narrowProjection', allowed, 'projection');
+
 	if (requested.grammar !== allowed.grammar) throw new ClauseError('TransformRefused', '', 'A find\'s projection and a $project stage\'s narrow only with their own kind');
 
 	const isIdShown = showsId(requested) && showsId(allowed);
@@ -238,6 +244,8 @@ function removedOf(leaves: readonly Leaf[]): string[] {
  * `_id` among `paths` hides `_id`.
  */
 export function removeFromProjection(projection: ProjectionTree, paths: readonly (FieldPath | string)[]): ProjectionTree {
+	assertTree('removeFromProjection', projection, 'projection');
+
 	const removed = paths.map(path => (typeof path === 'string' ? path : path.raw));
 	const isIdShown = showsId(projection) && !removed.includes('_id');
 	const fields = removed.filter(path => path !== '_id');

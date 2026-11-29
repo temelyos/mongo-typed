@@ -5,6 +5,7 @@ import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
 import { and, comparisons, equalityPins, fieldConditions, filterReads, mapValues, opaqueNodes, or, parseFilter, pathMatcher, pinnedId, serialize } from '../index.js';
+import { serializeFilter } from './serialize.js';
 
 function refuses(filter: unknown, code: ClauseErrorCode): void {
 	assert.throws(() => parseFilter(filter), { code }, JSON.stringify(filter));
@@ -26,8 +27,8 @@ describe('parseFilter()', () => {
 			const tree = parseFilter(filter);
 
 			assert.ok(isSameClause(serialize(tree), filter));
-			// A spread node is no parsed one: it serialises from its parts.
-			assert.deepEqual(serialize({ ...tree }), filter);
+			// A spread node is no parsed one: it serialises from its parts (by the serialiser itself, as `serialize` takes only a branded root).
+			assert.deepEqual(serializeFilter({ ...tree }), filter);
 		}
 	});
 

@@ -21,6 +21,20 @@ function kinds(raw: object): string[][] {
 	return fieldConditions(clauses.parseFilter(raw)).map(({ path }) => path.segments.map(segment => segment.kind));
 }
 
+describe('modelClauses() and a tree', () => {
+	it('refuses one where it reads a plain clause, as every parse does', () => {
+		const clauses = modelClauses(z.object({ a: z.number(), xs: z.array(z.object({ k: z.number() })) }));
+		const filter = parseFilter({ a: 1 });
+
+		assert.throws(() => clauses.parseFilter(filter), { message: 'parseFilter: expected a plain clause, got a parsed filter tree', name: 'TypeError' });
+		assert.throws(() => clauses.parseUpdate({ $set: { a: filter } }), { message: 'parseUpdate: expected a plain clause, got one holding a parsed filter tree' });
+		assert.throws(() => clauses.parseProjection(filter), TypeError);
+		assert.throws(() => clauses.parseExpression(filter), TypeError);
+		assert.throws(() => clauses.parseDocument({ a: filter }), TypeError);
+		assert.throws(() => clauses.parseArrayFilters([filter]), TypeError);
+	});
+});
+
 describe('modelClauses()', () => {
 	it('tells digits apart by the schema: an index, a record key, an object key', () => {
 		assert.deepEqual(kinds({ 'codes.0': 'x', 'labels.07': 'x', 'lines.0.qty': 1, 'range.1': new Date(0) }), [

@@ -131,7 +131,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 			let parts;
 
 			try {
-				parts = split(parseFilter(raw), clause => isPicked(JSON.stringify(serialize({ clauses: [clause], kind: 'filter' })), seed));
+				parts = split(parseFilter(raw), clause => isPicked(JSON.stringify(clause), seed));
 			} catch (error) {
 				if (isClauseError(error)) continue;
 				throw error;

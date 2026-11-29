@@ -1,5 +1,6 @@
 import type { DocumentNode, DocumentTree } from './nodes.js';
 
+import { unknownNode } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
@@ -20,5 +21,6 @@ export function serializeDocumentNode(node: DocumentNode): unknown {
 			return result;
 		}
 		case 'value': return node.value;
+		default: return unknownNode(node);
 	}
 }

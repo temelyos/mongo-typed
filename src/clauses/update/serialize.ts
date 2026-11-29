@@ -3,6 +3,7 @@ import type { StageField, StageNode, UpdateClause, UpdateEntry, UpdateTree } fro
 import { serializeExpression } from '../expression/serialize.js';
 import { serializeCondition, serializeElementMatch } from '../filter/serialize.js';
 import { serializeProjection } from '../projection/serialize.js';
+import { unknownNode } from '../shared/brand.js';
 import { defineField, Plain } from '../shared/objects.js';
 import { sourceOf } from '../shared/raw.js';
 
@@ -55,6 +56,7 @@ function serializeStage(stage: StageNode): Plain {
 		case '$replaceRoot': return { $replaceRoot: { newRoot: serializeExpression(stage.newRoot) } };
 		case '$replaceWith': return { $replaceWith: serializeExpression(stage.value) };
 		case '$unset': return { $unset: stage.spec };
+		default: return unknownNode(stage, 'op');
 	}
 }
 

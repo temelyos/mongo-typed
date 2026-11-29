@@ -1,6 +1,7 @@
 import type { ArgNode, ExpressionNode, ExprOperatorNode } from './nodes.js';
 
 import { EXPR_OPERATORS } from '../operators/expression.js';
+import { assertTree } from '../shared/brand.js';
 import { defineField, isPlainObject } from '../shared/objects.js';
 
 /**
@@ -300,6 +301,13 @@ function readIteration(op: '$filter' | '$map' | '$reduce', args: Record<string, 
 
 /** What `expression` reads: `'$path'` operands, and paths through `$$ROOT`, `$$CURRENT`, `$getField` and `$let` variables. */
 export function reads(expression: ExpressionNode): ExpressionReads {
+	assertTree('reads', expression, 'expression');
+
+	return readsOf(expression);
+}
+
+/** {@link reads} of an expression a root holds, read where it sits: what the root's queries hand out beside it. */
+export function readsOf(expression: ExpressionNode): ExpressionReads {
 	const { isByName, isRebound, isUncheckable, paths, shapeOnlyPaths, through } = readsWithObjects(expression);
 
 	return { isByName, isRebound, isUncheckable, paths, shapeOnlyPaths, through };

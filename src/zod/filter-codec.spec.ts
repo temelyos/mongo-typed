@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { ObjFilter } from '../filter.js';
 import type { Assert, Equals } from '../types.js';
 
+import { parseFilter } from '../clauses/index.js';
 import { filterCodec } from './filter-codec.js';
 
 const isoDate = z.codec(z.iso.datetime(), z.date(), {
@@ -489,5 +490,16 @@ describe('filterCodec() clause paths', () => {
 		const result = filterCodec(z.object({ items: z.array(z.object({ a: z.string() })) })).safeParse({ items: { $elemMatch: { 'a.constructor': 1 } } });
 
 		assert.deepEqual((result.error?.issues[0] as undefined | { params?: unknown })?.params, { clauseCode: 'UnsafeKey', clausePath: 'items.$elemMatch.a.constructor' });
+	});
+});
+
+describe('filterCodec() and a tree', () => {
+	it('throws, never an issue: a tree handed as a filter is the code\'s mistake', () => {
+		const codec = filterCodec(z.object({ a: z.number() }));
+		const tree = parseFilter({ a: 1 });
+
+		assert.throws(() => z.decode(codec, tree as never), { message: 'filterCodec: expected a plain clause, got a parsed filter tree', name: 'TypeError' });
+		assert.throws(() => z.decode(codec, { $and: [tree] } as never), { message: 'filterCodec: expected a plain clause, got one holding a parsed filter tree' });
+		assert.throws(() => z.encode(codec, tree as never), TypeError);
 	});
 });

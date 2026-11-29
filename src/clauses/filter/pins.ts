@@ -3,6 +3,7 @@ import type { ConditionNode, FilterOperatorNode, FilterTree } from './nodes.js';
 import { ClauseError } from '../errors.js';
 import { FieldPath } from '../path.js';
 import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
+import { assertTree } from '../shared/brand.js';
 import { isPlainObject } from '../shared/objects.js';
 import { assertRowDepth } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
@@ -60,9 +61,13 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
  * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, numbers compare by value
  * whatever their BSON width, as mongod compares them, and `equals` compares two strings as the collection's collation.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { equals?: BsonEquals } = {}): EqualityPin[] {
+	assertTree('equalityPins', filter, 'filter');
+
 	switch (mode) {
 		case 'everyRow': return everyRowPins(filter, new Map(), new Set());
 		case 'mongoSeed': return mongoSeeds(filter, options.equals);
@@ -71,6 +76,7 @@ export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { 
 
 			return clause.kind === 'field' && value !== undefined ? [{ path: clause.path, value: value.value }] : [];
 		});
+		default: throw new TypeError(`equalityPins: expected a mode of 'everyRow', 'mongoSeed' or 'topLevel', got '${String(mode)}'`);
 	}
 }
 
@@ -240,6 +246,8 @@ function orEquality(arms: readonly FilterTree[], equals?: BsonEquals): EqualityP
 
 /** The `_id` every row `filter` matches holds, when it pins one string. */
 export function pinnedId(filter: FilterTree): string | undefined {
+	assertTree('pinnedId', filter, 'filter');
+
 	const pin = equalityPins(filter, 'everyRow').find(({ path }) => path.raw === '_id');
 
 	return typeof pin?.value === 'string' ? pin.value : undefined;

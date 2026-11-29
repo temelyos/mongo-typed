@@ -1,9 +1,10 @@
 import type { ConditionNode, FilterClause, FilterTree } from './nodes.js';
 
 import { Context, RootContext, within } from '../context.js';
-import { reads } from '../expression/reads.js';
+import { readsWithObjects } from '../expression/reads.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
+import { assertTree } from '../shared/brand.js';
 import { valuesAt } from '../values-at.js';
 
 /** A value a filter compares a field with. */
@@ -123,9 +124,13 @@ function collectComparisons(path: FieldPath, condition: ConditionNode, context: 
  * With `expand`, a value compared whole also gives the values inside it at the paths `expand` matches, so an equality
  * on `token` is reported at `token.ciphertext`.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function comparisons(filter: FilterTree, match?: PathMatch, options: { expand?: PathMatch } = {}): Comparison[] {
+	assertTree('comparisons', filter, 'filter');
+
 	const found: Comparison[] = [];
 
 	walkFields(filter, 'all', (path, condition, context) => {
@@ -150,9 +155,13 @@ export function comparisons(filter: FilterTree, match?: PathMatch, options: { ex
 /**
  * Every operator leaf of `filter`'s conditions at a path `match` matches (every path without it), with its class; see {@link ConditionClass}.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function conditionLeaves(filter: FilterTree, match?: PathMatch): ConditionLeaf[] {
+	assertTree('conditionLeaves', filter, 'filter');
+
 	const found: ConditionLeaf[] = [];
 	const visit = (path: FieldPath, condition: ConditionNode, context: Context): void => {
 		if (condition.kind === 'equals') {
@@ -197,9 +206,13 @@ export function conditionLeaves(filter: FilterTree, match?: PathMatch): Conditio
  * (only `$and` when `through` is `'and'`), `$not` and `$elemMatch`, also inside `$all`. The keys of a value compared
  * whole are its value, not paths.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function fieldConditions(filter: FilterTree, options: { through?: 'all' | 'and' } = {}): FieldCondition[] {
+	assertTree('fieldConditions', filter, 'filter');
+
 	const found: FieldCondition[] = [];
 
 	walkFields(filter, options.through ?? 'all', (path, condition, context) => found.push({ condition, context, path }));
@@ -210,9 +223,13 @@ export function fieldConditions(filter: FilterTree, options: { through?: 'all' |
 /**
  * The paths a match of `filter` reads: each path it names, what its `$expr` reads, and the whole row for an opaque clause.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function filterReads(filter: FilterTree): FilterReads {
+	assertTree('filterReads', filter, 'filter');
+
 	const found: FilterReads = { isByName: false, isRebound: false, isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
 	const seen = new Set<string>();
 	const add = (path: FieldPath) => {
@@ -226,7 +243,7 @@ export function filterReads(filter: FilterTree): FilterReads {
 		if (clause.kind === 'field') {
 			add(joinFieldPaths(base, clause.path));
 		} else if (clause.kind === 'expr') {
-			const read = reads(clause.expression);
+			const read = readsWithObjects(clause.expression);
 
 			for (const path of read.paths) add(path === '' ? rowPath : parsePath(path, 'expression'));
 			if (read.isUncheckable) found.isUncheckable = true;
@@ -249,14 +266,18 @@ export function filterReads(filter: FilterTree): FilterReads {
  * The clauses no path names what they read of: `$where`, `$text`, `$jsonSchema`, an `$expr` whose reads can't be
  * known, and a deferred clause, which reads at or below its path what a later parse will tell.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported (`cloneClause` from `mongo-typed/testing` copies one).
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
 export function opaqueNodes(filter: FilterTree): FilterClause[] {
+	assertTree('opaqueNodes', filter, 'filter');
+
 	const found: FilterClause[] = [];
 
 	walkClauses(filter, 'all', RootContext, undefined, (clause) => {
 		if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') found.push(clause);
-		if (clause.kind === 'expr' && reads(clause.expression).isUncheckable) found.push(clause);
+		if (clause.kind === 'expr' && readsWithObjects(clause.expression).isUncheckable) found.push(clause);
 		if (clause.kind === 'deferred') found.push(clause);
 	});
 

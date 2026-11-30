@@ -4,11 +4,11 @@ import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
-import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
+import { childPath, FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
+import { DbRefKeys, holdsDbRefKeys, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -55,6 +55,30 @@ const logical = new Set(['$and', '$nor', '$or']);
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
 const MAX_FILTER_PATH = 180;
 
+/**
+ * The keys mongod 8.0.17 reads an object led by as a condition on a value (its probes of `$all` and `$pull`), its
+ * internal ones among them. Others, `$not` and `$maxDistance` among them, lead a value, or in a `$pull` a filter.
+ */
+const pathKeywords: ReadonlySet<string> = new Set([
+	'$_internalEqHash', '$_internalExprEq', '$_internalExprGt', '$_internalExprGte', '$_internalExprLt',
+	'$_internalExprLte', '$_internalSchemaAllElemMatchFromIndex', '$_internalSchemaBinDataEncryptedType',
+	'$_internalSchemaBinDataSubType', '$_internalSchemaEq', '$_internalSchemaFmod', '$_internalSchemaMatchArrayIndex',
+	'$_internalSchemaMaxItems', '$_internalSchemaMaxLength', '$_internalSchemaMinItems', '$_internalSchemaMinLength',
+	'$_internalSchemaObjectMatch', '$_internalSchemaType', '$_internalSchemaUniqueItems', '$all', '$bitsAllClear',
+	'$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$elemMatch', '$eq', '$exists', '$geoIntersects', '$geoNear',
+	'$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options',
+	'$regex', '$size', '$type', '$within'
+]);
+
+/** Refuses a value of `$all` at `at` that mongod reads by its first key as an operator: "no $ expressions in $all". */
+export function assertAllValue(value: unknown, at: string): void {
+	if (!isPlainObject(value)) return;
+
+	const [first] = Object.keys(value);
+
+	if (first !== undefined && isPathKeyword(first)) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
+}
+
 /** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
 export function assertFilterPathLength(path: FieldPath, prefix: number, at: string): void {
 	if (prefix + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
@@ -84,13 +108,22 @@ function copiedPath(path: FieldPath): FieldPath {
 	return { ...path, segments: path.segments.map(segment => ({ ...segment })) };
 }
 
-/** A DBRef `$elemMatch` takes: a filter on the element's `$ref`, `$id` and `$db`, which name fields of a DBRef. */
-function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
-	const clauses: FilterClause[] = ownEntries(value).map(([key, item]) => ({
-		condition: { kind: 'equals', value: item },
-		kind: 'field',
-		path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] }
-	}));
+/**
+ * An element filter holding `$ref`, `$id` or `$db` at its top, as mongod reads one: each of those a field of the
+ * element (a DBRef's), compared whole, at a `valueKey` segment, which no path names; its other keys clauses of the
+ * element, `$`-prefixed ones refused as top-level operators.
+ */
+function dbRefMatch(value: Record<string, unknown>, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
+	const inner = elementScope(scope, at, path);
+	const clauses: FilterClause[] = ownEntries(value).map(([key, item]): FilterClause => {
+		if (!DbRefKeys.has(key)) return parseClause(key, item, inner);
+
+		const field = childPath({ field: '', raw: '', segments: [] }, { kind: 'valueKey', text: key }, inner.resolve?.(inner.prefix, key).isDeclared);
+
+		assertFilterPathLength(field, inner.prefix.length, joinPath(at, key));
+
+		return { condition: { kind: 'equals', value: item }, kind: 'field', path: field };
+	});
 
 	return { filter: parsedFrom({ clauses, kind: 'filter' }, value), kind: 'filter' };
 }
@@ -98,8 +131,8 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 /**
  * The clause `key` holds left for a later parse, where a path strictly above it is one `scope` defers below: its key
  * checked as a path alone (unsafe and `$`-prefixed segments, its length), read without the schema, which isn't its;
- * `value` kept as given, checked as plain data of no grammar: no unsafe key, no hole, nothing holding itself
- * (operators allowed). Its depth counts with the filter's. None where `spare` leaves it to be read as ever.
+ * `value` kept as given, checked as plain data of no grammar: no hole, nothing holding itself, any key (its operators
+ * and paths are the later parse's). Its depth counts with the filter's. None where `spare` leaves it to be read as ever.
  */
 function deferredClause(key: string, value: unknown, at: string, scope: FilterScope): DeferredNode | undefined {
 	const { match, spare } = scope.defer!;
@@ -115,7 +148,6 @@ function deferredClause(key: string, value: unknown, at: string, scope: FilterSc
 		if (spare && isSpared(spare, path, prefix)) return undefined;
 
 		assertFilterPathLength(path, 0, at);
-		assertLiteral(value, at, true);
 
 		return { kind: 'deferred', path, prefix, value };
 	}
@@ -128,6 +160,14 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
 
 	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
+}
+
+/**
+ * Whether `key` leads an object mongod reads as a condition on a value, by its first key: what `$all` refuses as an
+ * element, what makes a `$pull`'s object a condition on the element rather than a filter on its fields.
+ */
+export function isPathKeyword(key: string): boolean {
+	return pathKeywords.has(key);
 }
 
 /** `spare`'s answer, asked of copies: the paths it is about become the deferred clause's own. */
@@ -153,19 +193,30 @@ function keyPath(key: string, at: string, scope: FilterScope): FieldPath {
 	}
 }
 
+/**
+ * `$all`'s elements, as mongod reads them: matches when the first is led by `$elemMatch`, every one then led by it too;
+ * otherwise values, none led by an operator. An element of matches holding keys beside `$elemMatch`, which mongod
+ * drops, is refused as mixing them.
+ */
 function parseAllItems(operand: readonly unknown[], at: string, scope: FilterScope, path: FieldPath): AllItemNode[] {
-	const isElemMatch = (item: unknown) => isPlainObject(item) && Object.keys(item)[0] === '$elemMatch' && Object.keys(item).length === 1;
-	const first = operand.length > 0 && isElemMatch(operand[0]);
+	const isElemMatch = (item: unknown): item is Record<string, unknown> => isPlainObject(item) && Object.keys(item)[0] === '$elemMatch';
+	const isMatchList = operand.length > 0 && isElemMatch(operand[0]);
 
 	return operand.map((item, index) => {
 		const itemAt = joinPath(at, String(index));
 
-		if (isElemMatch(item) !== first) throw new ClauseError('InvalidOperand', itemAt, first ? '$all/$elemMatch has to be consistent' : 'no $ expressions in $all');
-		if (first) return parsedFrom({ kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
+		if (!isMatchList) {
+			assertAllValue(item, itemAt);
 
-		assertLiteral(item, itemAt);
+			return { kind: 'value', value: item };
+		}
+		if (!isElemMatch(item)) throw new ClauseError('InvalidOperand', itemAt, '$all/$elemMatch has to be consistent');
 
-		return { kind: 'value', value: item };
+		const [, beside] = Object.keys(item);
+
+		if (beside !== undefined) throw new ClauseError('MixedOperators', itemAt, `The $all element at '${itemAt}' holds '${beside}' beside '$elemMatch'`);
+
+		return parsedFrom({ kind: 'elemMatch', match: parseElementMatch(item['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
 	});
 }
 
@@ -191,6 +242,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 		const spec = FILTER_OPERATORS[key];
 
+		if (key === '$where' && scope.pull === 'top') throw new ClauseError('InvalidClause', at, '$where is not allowed in this context');
 		if (scope.prefix.length > 0 && 'isTopLevelOnly' in spec && !(key === '$sampleRate' && scope.pull === 'top')) {
 			throw new ClauseError('InvalidClause', at, `${key} can only be applied to the top-level document`);
 		}
@@ -216,7 +268,8 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 /** A field's condition: operators when every key starts with `$`, a value compared whole when none does. */
 export function parseCondition(value: unknown, at: string, scope: FilterScope, path: FieldPath): ConditionNode {
-	if (isPlainObject(value) && !isDbRef(value)) {
+	// A DBRef, `$ref` and `$id` among any keys, is compared whole.
+	if (isPlainObject(value) && !holdsDbRefKeys(value)) {
 		const keys = Object.keys(value);
 		const operators = keys.filter(key => key.startsWith('$')).length;
 
@@ -230,8 +283,6 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
 		if (operators > 0) return parseOperators(value, at, scope, path);
 	}
 
-	assertLiteral(value, at);
-
 	return { kind: 'equals', value };
 }
 
@@ -241,12 +292,11 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
  */
 export function parseElementMatch(value: unknown, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
 	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonType(value)}`);
-	if (isDbRef(value)) {
-		assertLiteral(value, at);
-		return dbRefMatch(value);
-	}
 
 	const keys = Object.keys(value);
+
+	if (keys.some(key => DbRefKeys.has(key))) return dbRefMatch(value, at, scope, path);
+
 	const fieldOperators = keys.filter(isFieldOperator).length;
 
 	if (fieldOperators > 0 && fieldOperators < keys.length) {
@@ -262,8 +312,8 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
 
 /**
  * `raw` read as a filter, as mongod 8.0 reads one, refusing besides: an object mixing operators with fields, unsafe
- * and `$`-prefixed path segments, positional segments, and values holding unsafe or `$`-prefixed keys. Each operand
- * is checked by its rule in `FILTER_OPERATORS`; where the planner refuses a whole filter, `assertQueryPlan` does.
+ * and `$`-prefixed path segments, and positional segments. A value compared whole is data, whatever its keys. Each
+ * operand is checked by its rule in `FILTER_OPERATORS`; where the planner refuses a whole filter, `assertQueryPlan` does.
  */
 export function parseFilterTree(raw: unknown, scope: FilterScope = { at: '', grammar: 'filter', prefix: [] }): FilterTree {
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', scope.at, `A filter must be an object, got ${bsonType(raw)}`);
@@ -290,7 +340,7 @@ function parseOperator(op: string, operand: unknown, at: string, scope: FilterSc
 			if (isRegex(operand)) return { condition: { kind: 'equals', value: operand }, op };
 			if (isPlainObject(operand) && Object.keys(operand).length === 0) throw new ClauseError('InvalidOperand', at, '$not argument must be a non-empty object');
 			// `$not` takes operators: a DBRef's keys read as unknown ones.
-			if (isPlainObject(operand) && isDbRef(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand)[0]}`);
+			if (isPlainObject(operand) && holdsDbRefKeys(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand)[0]}`);
 			if (isPlainObject(operand) && Object.keys(operand).every(key => key.startsWith('$'))) return { condition: parseCondition(operand, at, scope, path), op };
 			if (isPlainObject(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand).find(key => !key.startsWith('$'))}`);
 

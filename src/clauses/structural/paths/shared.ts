@@ -10,7 +10,7 @@ import type { Translate } from '../expressions.js';
 import { ClauseError, isClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
 import { readsWithObjects } from '../../expression/reads.js';
-import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
+import { childPath, fieldOfSegments, FieldPath, joinFieldPaths, parsePath, PathGrammar, Segment, SegmentResolver } from '../../path.js';
 import { isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
 
@@ -54,6 +54,8 @@ export interface Reads {
 export interface Space {
 	/** `raw`, a path of the space, read below `base`. */
 	read(raw: string, base: FieldPath): FieldPath,
+	/** The schema `read` reads by, its prefix relative to the space as `read`'s is: what a value key is declared as. */
+	readonly resolve: SegmentResolver | undefined,
 	/** A path of the space as the paths of the row it names: one, or for an array filter's field, one per list it filters. */
 	readonly rowsOf: (path: FieldPath) => readonly FieldPath[],
 	readonly translate: Translate
@@ -148,17 +150,20 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 	// The array may sit below a positional segment (`xs.$.items`): its whole paths are read as an update's.
 	const translate = rootTranslate(mapping, 'update');
 
+	const { resolve } = mapping;
+
 	return {
-		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
+		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve }),
+		resolve: resolve && ((at, text) => resolve([...prefix, ...at], text)),
 		rowsOf: path => [joinFieldPaths(from, path)],
-		translate: (path) => {
+		translate: keepingValueKeys((path) => {
 			const moved = translate(joinFieldPaths(from, path));
 
 			if (!moved) return undefined;
 			if (!moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
 
 			return parsePath(moved.raw.slice(to.raw.length + 1), 'filter', { prefix, resolve: mapping.resolve });
-		}
+		})
 	};
 }
 
@@ -213,6 +218,23 @@ function isBelow(path: readonly string[], base: readonly string[]): boolean {
 
 function joined(base: string, below: string): string {
 	return base === '' ? below : `${base}.${below}`;
+}
+
+/**
+ * `translate`, carrying a path's value keys (a DBRef's own fields, below an element), which no path names, after what
+ * holds them: that moves, and they with it. Value keys alone, at an element's own place, move with the element.
+ */
+export function keepingValueKeys(translate: Translate): Translate {
+	return (path) => {
+		const [head, keys] = splitValueKeys(path);
+
+		if (keys.length === 0) return translate(path);
+		if (head.segments.length === 0) return undefined;
+
+		const moved = translate(head);
+
+		return moved && withSegments(moved, keys);
+	};
 }
 
 /** The key paths inside `value`, below it: each key of an object, at any depth, through lists (their indexes left out). */
@@ -338,18 +360,29 @@ function renamedIn(path: FieldPath, reading: Reading, renames: readonly PathRena
 export function rootTranslate(mapping: Mapping, grammar: PathGrammar, isSchemaRead = true, check?: (raw: string) => void): Translate {
 	const resolve = isSchemaRead ? mapping.resolve : undefined;
 
-	return (path) => {
+	return keepingValueKeys((path) => {
 		const next = renamed(path, mapping.renames);
 
 		if (next === undefined || next === path.raw) return undefined;
 		check?.(next);
 
 		return parsePath(next, grammar, { resolve });
-	};
+	});
 }
 
 function split(raw: string): string[] {
 	return raw === '' ? [] : raw.split('.');
+}
+
+/** `path` split at its first value key: the path holding it, and the value keys' segments, none where it holds none. */
+export function splitValueKeys(path: FieldPath): [FieldPath, Segment[]] {
+	const cut = path.segments.findIndex(segment => segment.kind === 'valueKey');
+
+	if (cut < 0) return [path, []];
+
+	const head = path.segments.slice(0, cut);
+
+	return [{ field: fieldOfSegments(head), raw: head.map(segment => segment.text).join('.'), segments: head }, path.segments.slice(cut)];
 }
 
 /** The segments of `path` a schema reads by: its positional ones left out. */
@@ -371,4 +404,9 @@ function unknowableOf(found: ExpressionAnalysis): string | undefined {
 	if (found.isObjectWritten) return 'An expression writes an object, whose keys may name fields below no path it traces';
 
 	return undefined;
+}
+
+/** `path` and `segments` below it. */
+export function withSegments(path: FieldPath, segments: readonly Segment[]): FieldPath {
+	return segments.reduce((at, segment) => childPath(at, segment), path);
 }

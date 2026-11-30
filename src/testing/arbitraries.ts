@@ -6,6 +6,8 @@ import type { PathSpace } from '../clauses/path-space.js';
 
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses/operators/expression.js';
 import { META_KEYWORDS } from '../clauses/operators/projection.js';
+import { defineField, isPlainObject } from '../clauses/shared/objects.js';
+import { isRegex } from '../clauses/shared/values.js';
 import { bsonStandIn } from './bson.js';
 import { INVALID_SEEDS, VALID_SEEDS } from './seeds.js';
 
@@ -68,6 +70,41 @@ export const arbValue: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie
 		{ arbitrary: scalar, weight: 5 },
 		{ arbitrary: fc.array(tie('value'), { maxLength: 3 }), weight: 1 },
 		{ arbitrary: fc.dictionary(valueKey, tie('value'), { maxKeys: 3 }), weight: 1 }
+	)
+})).value;
+
+/**
+ * Keys mongod stores inside a value that a path can't name or that read as something else elsewhere: `$`-prefixed
+ * (operator, modifier, internal and DBRef names among them), `__proto__`, `constructor`, `prototype`, dotted,
+ * positional and empty; and `_id`, which a value may hold below a row's own.
+ */
+const keyedKey = fc.oneof(
+	{ arbitrary: fc.constantFrom('$x', '$gt', '$eq', '$in', '$each', '$elemMatch', '$regex', '$set', '$literal', '$where', '$ref', '$id', '$db', '$', '$[]', '$[e]', '$.a', '$_internalExprEq', '$_internalFoo', '__proto__', 'constructor', 'prototype', 'a.b', 'a.$', ''), weight: 3 },
+	{ arbitrary: fc.constantFrom('k', 'name', '0', '_id'), weight: 1 }
+);
+
+const keyedScalar = fc.oneof(fc.integer({ max: 9, min: -9 }), fc.string({ maxLength: 3 }).filter(text => !text.startsWith('$')), fc.boolean(), fc.constant(null));
+
+/**
+ * A value whose objects hold the keys mongod stores in a value and a path can't name (see `keyedKey`), each an own data
+ * property, `__proto__` included. Opt in through `values`, or place it where a clause holds a value: `arbValue`, the
+ * default, holds none of them.
+ */
+export const arbKeyedValue: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie => ({
+	value: fc.oneof(
+		{ depthSize: 'small', maxDepth: 2 },
+		{ arbitrary: keyedScalar, weight: 3 },
+		{ arbitrary: fc.array(tie('value'), { maxLength: 2 }), weight: 1 },
+		{
+			arbitrary: fc.uniqueArray(fc.tuple(keyedKey, tie('value')), { maxLength: 3, minLength: 1, selector: ([key]) => key }).map((entries) => {
+				const object: Record<string, unknown> = {};
+
+				for (const [key, item] of entries) defineField(object, key, item);
+
+				return object;
+			}),
+			weight: 3
+		}
 	)
 })).value;
 
@@ -286,7 +323,9 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	};
 	const names = fieldPath(options.paths);
 	const entry = fc.constantFrom(...Object.keys(operand), '$rename').chain(op => (op === '$rename' ? fc.constant([op, 'renamed'] as const) : operand[op]!.map(value => [op, value] as const)));
-	const statement = fc.uniqueArray(fc.tuple(names, entry), { maxLength: 4, minLength: 1, selector: ([name]) => name.split('.')[0]! }).map((entries) => {
+	// No row's `_id` is a list or a regex, nor pushed onto: mongod refuses both whatever the row.
+	const statedEntry = fc.tuple(names, entry).filter(([name, [op, value]]) => name !== '_id' || isIdOperand(op, value));
+	const statement = fc.uniqueArray(statedEntry, { maxLength: 4, minLength: 1, selector: ([name]) => name.split('.')[0]! }).map((entries) => {
 		const update: Record<string, Record<string, unknown>> = {};
 
 		for (const [name, [op, value]] of entries) (update[op] ??= {})[name] = op === '$rename' ? `${name.split('.')[0]}Renamed` : value;
@@ -307,7 +346,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	const stagePath = options.paths ? fieldPath(options.paths).filter(path => !path.split('.').some(segment => /^\d+$/.test(segment))) : field;
 	const firstField = (path: string) => path.split('.')[0]!;
 	const pipeline = fc.array(fc.oneof(
-		fc.uniqueArray(fc.tuple(stagePath, expression), { maxLength: 3, minLength: 1, selector: ([name]) => firstField(name) }).chain(fields => fc.constantFrom('$set', '$addFields').map(stage => ({ [stage]: Object.fromEntries(fields) }))),
+		fc.uniqueArray(fc.tuple(stagePath, expression).filter(([name, value]) => name !== '_id' || isIdOperand('$set', value)), { maxLength: 3, minLength: 1, selector: ([name]) => firstField(name) }).chain(fields => fc.constantFrom('$set', '$addFields').map(stage => ({ [stage]: Object.fromEntries(fields) }))),
 		fc.uniqueArray(stagePath, { maxLength: 2, minLength: 1, selector: firstField }).map(paths => ({ $unset: paths })),
 		fc.uniqueArray(stagePath, { maxLength: 3, minLength: 1, selector: firstField }).map(paths => ({ $project: Object.fromEntries(paths.map(path => [path, 1])) })),
 		fc.constant({ $replaceWith: { $mergeObjects: ['$$ROOT', { seen: true }] } })
@@ -348,6 +387,13 @@ function fieldPath(space?: PathSpace): fc.Arbitrary<string> {
 
 	return fc.array(fc.oneof({ arbitrary: field, weight: 4 }, { arbitrary: fc.nat(3).map(String), weight: 1 }), { maxLength: 2 })
 		.chain(rest => field.map(first => [first, ...rest].join('.')));
+}
+
+/** Whether `op` may store `value` at a row's `_id`, by its shape: no push, and no list or regex, in `$literal` or not. */
+function isIdOperand(op: string, value: unknown): boolean {
+	const stored = isPlainObject(value) && Object.keys(value).length === 1 && '$literal' in value ? value['$literal'] : value;
+
+	return op !== '$push' && op !== '$addToSet' && !Array.isArray(stored) && !isRegex(stored);
 }
 
 function nest(depth: number): object {

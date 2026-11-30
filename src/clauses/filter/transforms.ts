@@ -7,8 +7,11 @@ import { ClauseError } from '../errors.js';
 import { constantNode } from '../expression/constant.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
+import { isPlainObject } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
+import { assertInValue, holdsDbRefKeys } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
+import { assertAllValue } from './parse.js';
 
 /** What a transform of filter values reaches: `expr` adds the constants an `$expr` compares a matched field with. */
 export interface FilterValueOptions {
@@ -62,16 +65,23 @@ function mapClause(clause: FilterClause, match: PathMatch, take: ValueTake, opti
 	}
 }
 
-function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): ConditionNode {
+/**
+ * `condition` mapped. A value compared whole goes back under `$eq` where it would read otherwise: a pattern, a document
+ * that reads as operators, and, as an element's condition (`isElement`: a `$pull`'s, an `$elemMatch`'s), any document,
+ * which reads as a filter on the element's fields, a DBRef too. A DBRef's own field (`$ref`, `$id`, `$db`) compares its
+ * value whole, whatever it is.
+ */
+function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context, isElement = false): ConditionNode {
 	if (condition.kind === 'equals') {
 		if (!matches(match, path)) return condition;
 
 		const value = takeValue(take, { context, op: '$eq', path, role: 'operand', value: condition.value });
 
 		if (Object.is(value, condition.value)) return condition;
+		// A clause ends at a value key only where it is a DBRef's own field: it compares its value whole, whatever it is.
+		if (path.segments.at(-1)?.kind === 'valueKey') return { kind: 'equals', value };
 
-		// A regular expression alone is a pattern: `$eq` keeps it an equality.
-		return isPattern(value) && !isPattern(condition.value) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
+		return (isPattern(value) && !isPattern(condition.value)) || (isElement ? isPlainObject(value) : readsAsOperators(value)) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
 	}
 
 	const ops = mapList(condition.ops, node => mapOperator(node, path, match, take, options, context));
@@ -87,7 +97,7 @@ export function mapElementMatch(node: ElementMatchNode, path: FieldPath, match: 
 		return filter === node.filter ? node : { filter, kind: 'filter' };
 	}
 
-	const condition = mapCondition(node.condition, path, match, take, options, within(context, 'elemMatch', path));
+	const condition = mapCondition(node.condition, path, match, take, options, within(context, 'elemMatch', path), true);
 
 	return condition === node.condition ? node : { condition, kind: 'condition' };
 }
@@ -127,12 +137,12 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 
 						// A list `$in` takes as a constant ($literal's, or one a mapping put back): each item is a value.
 						if (node.op === '$in' && side === right && Array.isArray(given)) {
-							const items = mapList(given, item => takeValue(take, { context, op: node.op, path: field, role: 'operand', value: item }, true));
+							const items = mapList(given, item => takeValue(take, { context, op: node.op, path: field, role: 'operand', value: item }));
 
 							return items === given ? side : constantNode(items);
 						}
 
-						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: given }, true);
+						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: given });
 
 						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression.
 						return Object.is(value, given) ? side : constantNode(value);
@@ -205,6 +215,11 @@ function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch
 	}
 }
 
+/** Whether `value`, written as a field's condition, reads as operators rather than as a document compared whole. */
+function readsAsOperators(value: unknown): boolean {
+	return isPlainObject(value) && !holdsDbRefKeys(value) && Object.keys(value).some(key => key.startsWith('$'));
+}
+
 /** `node` as the path of the row it reads, when it is `'$path'` or `'$$ROOT.path'`/`'$$CURRENT.path'`. */
 function rowFieldRef(node: ExpressionNode): FieldPath | undefined {
 	if (node.kind === 'fieldRef') return node.path;
@@ -215,11 +230,13 @@ function rowFieldRef(node: ExpressionNode): FieldPath | undefined {
 
 /**
  * The operand `take` maps `site`'s to. A regular expression where a value was would match as a pattern, or be refused,
- * anywhere but under `$eq`; refused, so the mapped filter keeps its operator's meaning. A bare equality is rewritten
- * to `$eq` by its caller.
+ * anywhere but under `$eq`; refused, so the mapped filter keeps its operator's meaning, as is an element of `$in` or
+ * `$nin` that reads as operators, and one of `$all` that reads as `$elemMatch`. A bare equality is rewritten to `$eq`
+ * by its caller.
  */
 function takeOperand(take: ValueTake, site: Parameters<ValueTake>[0]): unknown {
-	const value = takeValue(take, site);
+	const at = site.path.raw;
+	const value = takeValue(take, site, site.op === '$in' || site.op === '$nin' ? item => assertInValue(item, at) : site.op === '$all' ? item => assertAllValue(item, at) : undefined);
 
 	if (site.op !== '$eq' && isPattern(value) && !isPattern(site.value)) {
 		throw new ClauseError('InvalidOperand', site.path.raw, `A value mapped to a regular expression at '${site.path.raw}' would no longer be a value under ${site.op}`);

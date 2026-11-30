@@ -1,6 +1,6 @@
 {
 	"name": "mongo-typed",
-	"version": "2.1.0",
+	"version": "3.0.0",
 	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
 	"author": "SecureDataSystems",
 	"license": "MIT",
@@ -9,6 +9,7 @@
 		"url": "git+https://github.com/temelyos/mongo-typed.git"
 	},
 	"type": "module",
+	"sideEffects": false,
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
 	"files": [
@@ -23,7 +24,12 @@
 			"import": "./dist/index.js",
 			"default": "./dist/index.js"
 		},
-		"./zod": {
+		"./clauses": {
+			"types": "./dist/clauses/index.d.ts",
+			"import": "./dist/clauses/index.js",
+			"default": "./dist/clauses/index.js"
+		},
+		"./clauses/zod": {
 			"types": "./dist/zod/index.d.ts",
 			"import": "./dist/zod/index.js",
 			"default": "./dist/zod/index.js"

@@ -8,11 +8,13 @@ import { constantNode, constantOf } from '../expression/constant.js';
 import { mapElementMatch, mapFilterTree } from '../filter/transforms.js';
 import { matches, PathMatch } from '../matcher.js';
 import { childPath, fieldOfSegments, FieldPath, joinFieldPaths } from '../path.js';
-import { ownEntries, Plain } from '../shared/objects.js';
+import { defineField, ownEntries, Plain } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { valueKind } from '../shared/values.js';
+import { assertPushedValue, assertRowValue, valueKind } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { keyPath, RowPath } from './constants.js';
+import { readsAsModifiers } from './operators.js';
+import { assertStoredConstants } from './pipeline.js';
 
 /** The path up to and including the first `$[identifier]` of `clauses`. */
 function listBase(clauses: readonly UpdateClause[], identifier: string): FieldPath | undefined {
@@ -63,7 +65,7 @@ function mapConstants(node: ExpressionNode, path: FieldPath, op: string, match: 
 	const constant = constantOf(node);
 
 	if (constant && path.raw !== '') {
-		const value = mapStoredValue(constant.value, path, op, match, take, true);
+		const value = mapStoredValue(constant.value, path, op, match, take);
 
 		return Object.is(value, constant.value) ? node : constantNode(value);
 	}
@@ -94,12 +96,22 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 			if (entry.form === 'one') {
 				const value = mapStoredValue(entry.value, entry.path, entry.op, match, take);
 
-				return Object.is(value, entry.value) ? entry : { ...entry, value };
+				if (Object.is(value, entry.value)) return entry;
+
+				assertPushedValue(entry.path, value);
+
+				// A value that would read as modifiers goes back as the one element of `$each`.
+				return readsAsModifiers(entry.op, value)
+					? { each: [value], form: 'each', modifiers: [{ key: '$each', value: [value] }], op: entry.op, path: entry.path }
+					: { ...entry, value };
 			}
 
 			const each = mapList(entry.each, item => mapStoredValue(item, entry.path, entry.op, match, take));
 
-			return each === entry.each ? entry : { each, form: 'each', modifiers: entry.modifiers, op: entry.op, path: entry.path };
+			if (each === entry.each) return entry;
+			for (const item of each) assertPushedValue(entry.path, item);
+
+			return { each, form: 'each', modifiers: entry.modifiers, op: entry.op, path: entry.path };
 		}
 		case '$max':
 		case '$min':
@@ -107,7 +119,10 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 		case '$setOnInsert': {
 			const value = mapStoredValue(entry.value, entry.path, entry.op, match, take);
 
-			return Object.is(value, entry.value) ? entry : { op: entry.op, path: entry.path, value };
+			if (Object.is(value, entry.value)) return entry;
+			assertRowValue(entry.path, value);
+
+			return { op: entry.op, path: entry.path, value };
 		}
 		case '$pull': {
 			const mapped = mapElementMatch(entry.match, entry.path, match, take, {}, RootContext);
@@ -183,14 +198,15 @@ function mapStage(stage: StageNode, match: PathMatch, take: ValueTake): StageNod
 
 /**
  * `value`, stored at `path`, with each matched value replaced: the value whole where `path` matches, otherwise each
- * key of an object and element of a list below it. A DBRef, a date and a BSON value are values of their own.
+ * key of an object and element of a list below it. A DBRef, a date and a BSON value are values of their own. What it
+ * gives back is its caller's to check where it lands, whole: a DBRef's keys in an `_id` go by their places there.
  */
-export function mapStoredValue(value: unknown, path: FieldPath, op: string, match: PathMatch, take: ValueTake, inExpression = false): unknown {
-	if (matches(match, path)) return takeValue(take, { context: RootContext, op, path, role: 'stored', value }, inExpression);
+export function mapStoredValue(value: unknown, path: FieldPath, op: string, match: PathMatch, take: ValueTake): unknown {
+	if (matches(match, path)) return takeValue(take, { context: RootContext, op, path, role: 'stored', value });
 
 	switch (valueKind(value)) {
 		case 'array': {
-			const items = mapList(value as unknown[], (item, index) => mapStoredValue(item, childPath(path, { index, kind: 'index', text: String(index) }), op, match, take, inExpression));
+			const items = mapList(value as unknown[], (item, index) => mapStoredValue(item, childPath(path, { index, kind: 'index', text: String(index) }), op, match, take));
 
 			return items === value ? value : items;
 		}
@@ -199,11 +215,11 @@ export function mapStoredValue(value: unknown, path: FieldPath, op: string, matc
 			let result: Plain | undefined;
 
 			for (const [key, item] of ownEntries(value as object)) {
-				const mapped = mapStoredValue(item, keyPath(path, key), op, match, take, inExpression);
+				const mapped = mapStoredValue(item, keyPath(path, key), op, match, take);
 
 				if (!Object.is(mapped, item)) {
 					result ??= { ...(value as Plain) };
-					result[key] = mapped;
+					defineField(result, key, mapped);
 				}
 			}
 
@@ -215,7 +231,13 @@ export function mapStoredValue(value: unknown, path: FieldPath, op: string, matc
 /** `update` with each matched value replaced by `take`'s result; the same tree when none changes. */
 export function mapUpdateTree<TSchema>(update: UpdateTree<TSchema>, match: PathMatch, take: ValueTake): UpdateTree<TSchema> {
 	if (update.form === 'pipeline') {
-		const stages = mapList(update.stages, stage => mapStage(stage, match, take));
+		const stages = mapList(update.stages, (stage) => {
+			const mapped = mapStage(stage, match, take);
+
+			if (mapped !== stage) assertStoredConstants(mapped);
+
+			return mapped;
+		});
 
 		return stages === update.stages ? update : { form: 'pipeline', kind: 'update', stages };
 	}

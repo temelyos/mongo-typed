@@ -175,9 +175,8 @@ describe('filterCodec()', () => {
 	it('refuses what the parse refuses, naming the key', () => {
 		for (const [where, path] of [
 			[{ constructor: 'x' }, ['where', 'constructor']],
-			[{ sub: { constructor: 'x', label: 'a' } }, ['where', 'sub', 'constructor']],
-			[{ owner: JSON.parse('{"__proto__": {"name": "x"}}') }, ['where', 'owner', '__proto__']],
 			[{ 'owner.$where': 'x' }, ['where', 'owner', '$where']],
+			[{ sub: { $in: [{ $gt: 'a' }] } }, ['where', 'sub', '$in', '0']],
 			[{ name: { $eq: 'a', label: 'b' } }, ['where', 'name']],
 			[{ name: { $like: 'a' } }, ['where', 'name', '$like']]
 		] as const) {
@@ -186,6 +185,28 @@ describe('filterCodec()', () => {
 			assert.equal(result.success, false, JSON.stringify(where));
 			assert.deepEqual(result.error.issues.map(issue => issue.path), [path], JSON.stringify(where));
 		}
+	});
+
+	it('refuses, untrusted too, an element mongod reads as operators: $in led by a $ key, $all led by an operator', () => {
+		const untrusted = filterCodec(roster, { untrusted: true });
+
+		for (const [where, clauseCode] of [[{ name: { $all: [{ $gt: 'a' }] } }, 'InvalidOperand'], [{ name: { $all: ['a', { $regex: 'a' }] } }, 'InvalidOperand'], [{ name: { $in: [{ $eq: 'a' }] } }, 'InvalidOperand'], [{ name: { $all: [{ $elemMatch: { $gt: 'a' }, x: 1 }] } }, 'MixedOperators']] as const) {
+			const result = untrusted.safeParse(where);
+
+			assert.equal(result.success, false, JSON.stringify(where));
+			assert.equal((result.error.issues[0] as undefined | { params?: { clauseCode?: string } })?.params?.clauseCode, clauseCode, JSON.stringify(where));
+		}
+		assert.ok(untrusted.safeParse({ name: { $all: [{ $not: 'a', $x: 1 }] } }).success);
+	});
+
+	it('takes any key inside a value compared whole as data, its own key, converting the fields it names', () => {
+		const iso = oct1.toISOString();
+		const { where } = request.parse({ where: JSON.parse(`{"sub": {"$eq": {"constructor": "x", "label": "a", "at": "${iso}", "$budget": 1}}, "owner": {"$eq": {"__proto__": {"name": "x"}}}}`) }) as { where: { owner: { $eq: object }, sub: { $eq: object } } };
+
+		assert.deepEqual(where.sub.$eq, { $budget: 1, at: oct1, constructor: 'x', label: 'a' });
+		assert.ok(Object.hasOwn(where.owner.$eq, '__proto__'));
+		assert.equal(Object.getPrototypeOf(where.owner.$eq), Object.prototype);
+		assert.equal(({} as { name?: unknown }).name, undefined);
 	});
 
 	it('decodes a date field reached through an intersection, record, tuple or transformed object', () => {

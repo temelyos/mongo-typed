@@ -2,14 +2,14 @@ import type { ArrayFilterEntry, ArrayFilterNode, OperatorUpdateTree, UpdateClaus
 
 import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
-import { parseElementMatch, parseFilterTree } from '../filter/parse.js';
+import { elementScope, isPathKeyword, parseElementMatch, parseFilterTree } from '../filter/parse.js';
 import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
 import { FieldPath, IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
+import { assertPushedValue, assertRowValue, bsonClass, DbRefKeys, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
 export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
@@ -142,13 +142,16 @@ function listsByIdentifier(clauses: readonly UpdateClause[]): Map<string, readon
 	return lists;
 }
 
-function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterEntry[] {
+/** The array filters `options` hold, read again by the schema below the lists the statement names, where it gives one. */
+function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions, read: ArrayFilterEntry[]): ArrayFilterEntry[] {
 	const lists = listsByIdentifier(clauses);
-	const entries = readArrayFilters(options.arrayFilters ?? [], options.resolve && ((identifier) => {
-		const list = lists.get(identifier);
+	const entries = options.resolve
+		? readArrayFilters(options.arrayFilters ?? [], (identifier) => {
+			const list = lists.get(identifier);
 
-		return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
-	}));
+			return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
+		})
+		: read;
 	const nodes = entries.filter((entry): entry is ArrayFilterNode => !('kind' in entry));
 	const identifiers = new Set(nodes.map(({ identifier }) => identifier));
 
@@ -191,8 +194,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 	switch (op) {
 		case '$addToSet':
 		case '$push': {
-			if (!isPlainObject(value) || isDbRef(value) || !Object.hasOwn(value, '$each')) {
-				assertLiteral(value, at);
+			if (!readsAsModifiers(op, value)) {
+				assertPushedValue(path, value, at);
 
 				return { form: 'one', op, path, value };
 			}
@@ -211,7 +214,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 				if ((name === '$position' || name === '$slice') && integerValue(modifier) === undefined) throw invalid(`The value for ${name} must be an integer value but was given type: ${bsonType(modifier)}`);
 				if (name === '$sort') assertPushSort(modifier, invalid);
 			}
-			assertLiteral(each, joinPath(at, '$each'));
+			for (const [index, item] of each.entries()) assertPushedValue(path, item, joinPath(at, `$each.${index}`));
 
 			return parsedFrom({ each, form: 'each', modifiers, op, path }, value);
 		}
@@ -249,7 +252,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$min':
 		case '$set':
 		case '$setOnInsert':
-			assertLiteral(value, at);
+			assertRowValue(path, value, at);
 
 			return { op, path, value };
 		case '$pop': {
@@ -265,15 +268,22 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$pull': {
 			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve, variables: variablesInScope(options.variables) };
 
-			if (isPlainObject(value) && !isDbRef(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
+			if (isPlainObject(value)) {
+				const keys = Object.keys(value);
 
-			assertLiteral(value, at);
+				// mongod reads the object as a condition on the element only led by one (`$gt`, not `$not`), and never
+				// one holding a DBRef's keys: otherwise a filter on the element's fields, which it pulls each element by.
+				if (keys[0]?.startsWith('$') && !isPathKeyword(keys[0]) && !keys.some(key => DbRefKeys.has(key))) {
+					return { match: { filter: parseFilterTree(value, elementScope(scope, at, path)), kind: 'filter' }, op, path };
+				}
+
+				return { match: parseElementMatch(value, at, scope, path), op, path };
+			}
 
 			return { match: { condition: { kind: 'equals', value }, kind: 'condition' }, op, path };
 		}
 		case '$pullAll':
 			if (!Array.isArray(value)) throw invalid(`$pullAll requires an array argument but was given a ${bsonType(value)}`);
-			assertLiteral(value, at);
 
 			return parsedFrom({ op, path, values: value }, value);
 		case '$rename': {
@@ -287,8 +297,6 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			return { op, path, to };
 		}
 		case '$unset':
-			assertLiteral(value, at);
-
 			return { op, path, value };
 	}
 }
@@ -300,6 +308,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
  * or misnamed. `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
  */
 export function parseOperatorUpdate(raw: Record<string, unknown>, options: OperatorParseOptions): OperatorUpdateTree {
+	// mongod reads the array filters before the statement: their own refusals come first.
+	const arrayFilters = readArrayFilters(options.arrayFilters ?? []);
 	const keys = Object.keys(raw);
 	const operators = keys.filter(key => key.startsWith('$')).length;
 
@@ -315,7 +325,7 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 
 	assertNoConflicts(clauses);
 
-	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options), clauses, form: 'operators', kind: 'update' }, raw);
+	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options, arrayFilters), clauses, form: 'operators', kind: 'update' }, raw);
 }
 
 /**
@@ -351,4 +361,14 @@ export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifi
 	}
 
 	return nodes;
+}
+
+/**
+ * Whether `value` of a `$push` or `$addToSet` reads as modifiers rather than as one element, as mongod reads it: an
+ * object holding `$each` anywhere for `$push`, first for `$addToSet`; a DBRef is an element.
+ */
+export function readsAsModifiers(op: '$addToSet' | '$push', value: unknown): value is Record<string, unknown> {
+	if (!isPlainObject(value) || isDbRef(value)) return false;
+
+	return op === '$push' ? Object.hasOwn(value, '$each') : Object.keys(value)[0] === '$each';
 }

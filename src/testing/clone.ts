@@ -1,3 +1,5 @@
+import { defineField } from '../clauses/shared/objects.js';
+
 /**
  * A deep copy of plain objects and arrays, each object keeping its prototype (`null` included) and key order; anything
  * else shared. A list is copied by the indexes it owns, its holes and length kept.
@@ -7,7 +9,7 @@ export function cloneClause<T>(value: T): T {
 		const copy: unknown[] = [];
 
 		copy.length = value.length;
-		for (const key of Object.keys(value)) (copy as unknown as Record<string, unknown>)[key] = cloneClause((value as unknown as Record<string, unknown>)[key]);
+		for (const key of Object.keys(value)) defineField(copy as unknown as Record<string, unknown>, key, cloneClause((value as unknown as Record<string, unknown>)[key]));
 
 		return copy as T;
 	}
@@ -19,9 +21,7 @@ export function cloneClause<T>(value: T): T {
 
 	const copy = Object.create(prototype as null | object) as Record<string, unknown>;
 
-	for (const key of Object.keys(value)) {
-		Object.defineProperty(copy, key, { configurable: true, enumerable: true, value: cloneClause((value as Record<string, unknown>)[key]), writable: true });
-	}
+	for (const key of Object.keys(value)) defineField(copy, key, cloneClause((value as Record<string, unknown>)[key]));
 
 	return copy as T;
 }

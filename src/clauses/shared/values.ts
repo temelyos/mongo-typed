@@ -1,25 +1,27 @@
+import type { FieldPath } from '../path.js';
+
 import { ClauseError } from '../errors.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
-import { isPlainObject, joinPath, ownEntries } from './objects.js';
+import { isPlainObject, joinPath, ownEntries, Plain } from './objects.js';
 import { sparseList } from './walk.js';
 
 /** How a value is read below its path: an object of keys, a list of elements, or a value of its own. */
 export type ValueKind = 'array' | 'leaf' | 'object';
 
 const numericTypes: ReadonlySet<string> = new Set(['Decimal128', 'Double', 'Int32', 'Long']);
-const dbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
+/** A DBRef's keys: `$ref`, `$id` and `$db`. */
+export const DbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
 
 /** A number exactly, as a fraction, or one of the values no fraction is. */
 type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, numerator: bigint };
 
 /**
- * Refuses a value a clause stores or compares whole where it names a key no field may have: `__proto__`,
- * `constructor` or `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys the
- * value's own top level may hold (a geospatial operand's `$geometry`), or `true` for any at any depth (a value an expression
- * takes in `$literal`). `path` is where the value sits, for the error. A node the value holds more than once, as server
- * code may share one, is checked once.
+ * Refuses a geospatial operand's value where it names a key no field may have: `__proto__`, `constructor` or
+ * `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys its own top level may
+ * hold (`$geometry`); `path` is where it sits, for the error. Every other value a clause stores or compares is data,
+ * whatever its keys: no parse reads inside it.
  */
-export function assertLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> | true = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
+export function assertGeoLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
 	if (valueKind(value) === 'leaf' && !(isPlainObject(value) && isDbRef(value))) return;
 	if (seen.includes(value as object)) throw new ClauseError('NotPlainData', path, `The value at '${path}' holds itself`);
 	if (checked.has(value as object)) return;
@@ -29,7 +31,7 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 	if (Array.isArray(value)) {
 		for (let index = 0; index < value.length; index++) {
 			if (!Object.hasOwn(value, index)) throw sparseList(path, index);
-			assertLiteral(value[index], joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
+			assertGeoLiteral(value[index], joinPath(path, String(index)), undefined, seen, checked);
 		}
 	} else {
 		const isRef = isDbRef(value as object);
@@ -38,16 +40,96 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 			const at = joinPath(path, key);
 
 			if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `The value at '${path}' names '${key}', which no field may be named`);
-			if (key.startsWith('$') && !(isRef && dbRefKeys.has(key)) && operatorKeys !== true && !operatorKeys.has(key)) {
+			if (key.startsWith('$') && !(isRef && DbRefKeys.has(key)) && !operatorKeys.has(key)) {
 				throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid in a value`);
 			}
 
-			assertLiteral(item, at, operatorKeys === true ? true : undefined, seen, checked);
+			assertGeoLiteral(item, at, undefined, seen, checked);
 		}
 	}
 
 	seen.pop();
 	checked.add(value as object);
+}
+
+/** Refuses a row's `_id` at `path` that mongod refuses whole: a list or a regex (a BSON one too). */
+export function assertIdKind(id: unknown, path = '_id'): void {
+	if (Array.isArray(id)) throw new ClauseError('InvalidClause', path, "The '_id' value cannot be of type array");
+	if (isRegex(id)) throw new ClauseError('InvalidClause', path, "The '_id' value cannot be of type regex");
+}
+
+/**
+ * Refuses a `$`-prefixed key in `value`, at any depth, at `path`, which lies at or below a row's `_id`: mongod stores
+ * no such key there, though it does anywhere else in a value. A DBRef's keys alone may sit there, as mongod checks them
+ * (its probes): `$ref` (a string), `$id` straight after it, then `$db` (a string) straight after that, if any; fields
+ * may follow them. `asUpdate`, as an update stores the row (an upsert's seed too), also lets fields come before them
+ * and holds the `$id` to this rule; an insert stores the DBRef keys first only, its `$id` as it is. A node held more
+ * than once is checked once.
+ */
+export function assertIdValue(value: unknown, path: string, asUpdate = true, checked = new WeakSet<object>()): void {
+	if (Array.isArray(value)) {
+		if (checked.has(value)) return;
+		checked.add(value);
+		for (const [index, item] of value.entries()) assertIdValue(item, joinPath(path, String(index)), asUpdate, checked);
+		return;
+	}
+	if (!isPlainObject(value) || isBsonValue(value) || checked.has(value)) return;
+	checked.add(value);
+
+	const keys = Object.keys(value);
+
+	for (const [index, key] of keys.entries()) {
+		const at = joinPath(path, key);
+
+		if (key.startsWith('$') && !isIdDbRefKey(value, keys, index, asUpdate)) throw new ClauseError('OperatorSegment', at, `_id fields may not contain '$'-prefixed fields: ${key} is not valid for storage.`);
+		if (!key.startsWith('$') || (key === '$id' && asUpdate)) assertIdValue(value[key], at, asUpdate, checked);
+	}
+}
+
+/**
+ * Refuses a value at `path` that a parse would read as something other than a value of its own: the elements of `$in`
+ * and `$nin`, which mongod refuses as an operator object (its first key `$`-prefixed, unless it holds `$ref` and `$id`).
+ */
+export function assertInValue(value: unknown, path: string): void {
+	if (isOperatorObject(value)) throw new ClauseError('InvalidOperand', path, 'cannot nest $ under $in');
+}
+
+/**
+ * Refuses an element `$push` or `$addToSet` adds at `path`, where the path lies in the row's `_id`: at the `_id` itself,
+ * which would be a list, as mongod refuses it whatever the row; below it, an element holding a `$` key (see
+ * {@link assertIdValue}).
+ */
+export function assertPushedValue(path: FieldPath, value: unknown, at = path.raw): void {
+	if (path.segments[0]?.text !== '_id') return;
+	if (path.segments.length === 1) throw new ClauseError('InvalidClause', at, "After applying the update to the document, the field '_id' was found to be an array or array descendant.");
+	assertIdValue(value, at);
+}
+
+/**
+ * Refuses a field `row`, a row stored whole at `at`, may not hold at its top: one named `__proto__`, `constructor` or
+ * `prototype`, or `$`-prefixed (which a replacement may not hold); and in its `_id`, see {@link assertIdValue}.
+ */
+export function assertRowFields(row: object, at: string, asUpdate: boolean): void {
+	for (const [key, item] of ownEntries(row)) {
+		const path = joinPath(at, key);
+
+		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', path, `A document may not name a field '${key}'`);
+		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', path, `The dollar ($) prefixed field '${key}' in '${key}' is not valid for storage`);
+		if (key === '_id') {
+			assertIdKind(item, path);
+			assertIdValue(item, path, asUpdate);
+		}
+	}
+}
+
+/**
+ * Refuses `value`, stored at `path` of a row, where the path lies in the row's `_id`: a list or a regex as the `_id`
+ * itself (see {@link assertIdKind}), a `$` key anywhere in it (see {@link assertIdValue}).
+ */
+export function assertRowValue(path: FieldPath, value: unknown, at = path.raw, asUpdate = true): void {
+	if (path.segments[0]?.text !== '_id') return;
+	if (path.segments.length === 1) assertIdKind(value, at);
+	assertIdValue(value, at, asUpdate);
 }
 
 /** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */
@@ -112,6 +194,14 @@ function exactNumber(value: unknown): ExactNumber | undefined {
 	return exactDouble(number);
 }
 
+/**
+ * Whether `value`, a plain object, holds both `$ref` and `$id`, in any order and beside any keys: mongod compares one
+ * as a value where it would otherwise read operators.
+ */
+export function holdsDbRefKeys(value: object): boolean {
+	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id');
+}
+
 /** The whole number `value` is, when it is one: a number, a bigint, or a BSON `Int32`, `Long`, `Double` or `Decimal128`. */
 export function integerValue(value: unknown, options: { doubles?: boolean } = {}): number | undefined {
 	if (options.doubles === false && bsonClass(value) === 'Double') return undefined;
@@ -133,7 +223,32 @@ export function isBsonValue(value: object): boolean {
 export function isDbRef(value: object): boolean {
 	const keys = Object.keys(value);
 
-	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
+	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => DbRefKeys.has(key));
+}
+
+/** Whether `keys[index]` of `value`, in a row's `_id`, is a DBRef's key in its place: see {@link assertIdValue}. */
+function isIdDbRefKey(value: Plain, keys: readonly string[], index: number, asUpdate: boolean): boolean {
+	const ref = keys.indexOf('$ref');
+	const isRef = ref >= 0 && typeof value['$ref'] === 'string' && keys[ref + 1] === '$id' && (asUpdate || ref === 0);
+
+	switch (keys[index]) {
+		case '$db': return isRef && index === ref + 2 && typeof value['$db'] === 'string';
+		case '$id': return isRef && index === ref + 1;
+		case '$ref': return isRef;
+		default: return false;
+	}
+}
+
+/**
+ * Whether `value` reads as operators where a filter takes a value, as mongod's `isExpressionDocument` reads it: a plain
+ * object whose first key starts with `$`, unless it holds both `$ref` and `$id`.
+ */
+function isOperatorObject(value: unknown): boolean {
+	if (!isPlainObject(value) || isBsonValue(value)) return false;
+
+	const [first] = Object.keys(value);
+
+	return first !== undefined && first.startsWith('$') && !holdsDbRefKeys(value);
 }
 
 /** A regular expression: a `RegExp` or a BSON `BSONRegExp`. */

@@ -3,15 +3,25 @@ import type { DocumentNode, DocumentTree } from './nodes.js';
 
 import { RootContext } from '../context.js';
 import { matches, PathMatch } from '../matcher.js';
+import { assertRowValue } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { readNode } from './parse.js';
 import { serializeDocumentNode } from './serialize.js';
 
-/** `document` with each matched value replaced: whole where its path matches, otherwise what lies below it. */
+/**
+ * `document` with each matched value replaced: whole where its path matches, otherwise what lies below it. An `_id` a
+ * value lands in is held whole to what the parse holds it to, as the DBRef keys it may hold go by their places in it.
+ */
 export function mapDocumentTree<TSchema>(document: DocumentTree<TSchema>, match: PathMatch, take: ValueTake): DocumentTree<TSchema> {
 	const root = mapNode(document.root, match, take) as DocumentTree['root'];
 
-	return root === document.root ? document : { kind: 'item', root };
+	if (root === document.root) return document;
+
+	const id = root.entries.find(({ key }) => key === '_id');
+
+	if (id && !document.root.entries.includes(id)) assertRowValue(id.value.path, serializeDocumentNode(id.value), '_id', false);
+
+	return { kind: 'item', root };
 }
 
 function mapNode(node: DocumentNode, match: PathMatch, take: ValueTake): DocumentNode {

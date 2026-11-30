@@ -24,7 +24,7 @@ export interface TreeOptions {
 	readonly variables?: readonly string[]
 }
 
-const STORE = Symbol.for('mongo-typed.2.sources');
+const STORE = Symbol.for('mongo-typed.3.sources');
 
 const store: Store = (() => {
 	const global = globalThis as Record<symbol, Store | undefined>;

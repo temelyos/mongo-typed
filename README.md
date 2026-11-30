@@ -27,6 +27,19 @@ npm install mongo-typed
 yarn add mongo-typed
 ```
 
+## Entries
+
+| Import | Holds | Where |
+|---|---|---|
+| `mongo-typed` | the types (`Filter`, `Update`, pipelines, `Expr`, BSON types, JSON Schema) and their small helpers: the pipeline and find builders | client and server |
+| `mongo-typed/clauses` | the clause library: parsers, trees, queries, transforms, `serialize` (see Clauses) | server only |
+| `mongo-typed/clauses/zod` | `filterCodec`, `modelClauses` and `pathSpace`, the clause library read by a Zod model | server only |
+| `mongo-typed/testing` | fast-check arbitraries and differential helpers for the clause library | specs |
+
+The root entry reaches no clause code at run time, so a browser bundle importing the types and builders stays a few
+KB. The clause library is a full parser of MongoDB's grammars, about 155 KB minified (47 KB gzipped) whole: it belongs
+where clauses are checked, on the server, and importing the root never pulls it in.
+
 ## Usage
 
 ### Filter
@@ -195,9 +208,9 @@ class MyPipeline<T extends object> extends PipelineBuilder<T, MyTerminal> implem
 }
 ```
 
-## Clauses (2.0)
+## Clauses
 
-Beside the types, 2.0 reads Mongo clauses at run time: a filter, an update (operators or a pipeline), a projection, an
+`mongo-typed/clauses`, server only (see Entries). Beside the types, the library reads Mongo clauses at run time: a filter, an update (operators or a pipeline), a projection, an
 aggregation expression or a document is parsed into a typed tree, as mongod 8.0 reads it. Queries ask what a tree
 reads, writes or pins; transforms map its values and give back a tree that serialises exactly as given where
 untouched. The operator tables are MongoDB 8.0's documented ones, checked against mongod 8.0.17 (`MONGODB_VERSION`).
@@ -205,7 +218,7 @@ untouched. The operator tables are MongoDB 8.0's documented ones, checked agains
 ### Parsing
 
 ```ts
-import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from 'mongo-typed';
+import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from 'mongo-typed/clauses';
 
 const filter = parseFilter({ status: 'open', 'lines.qty': { $gt: 1 } });
 const update = parseUpdate({ $set: { 'lines.$[l].qty': 2 } }, { arrayFilters: [{ 'l.sku': 'a' }] });
@@ -233,9 +246,18 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   no filter defines, or a filter no path uses, needs the statement: `parseUpdate` refuses those.
 
 A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,
-`constructor` and `prototype` keys and segments, `$`-prefixed segments and value keys outside a DBRef, positional
-segments outside an update, and unknown operators. `canonical(tree)` rebuilds a tree from its parts; `and()` and `or()`
-fold filters, refusing a fold mongod's planner would refuse.
+`constructor` and `prototype` segments, `$`-prefixed segments, positional segments outside an update, a document's own
+fields of those names (and a row's a pipeline constant replaces it with), keys of those names in a geospatial operand,
+and unknown operators. A value a clause stores or
+compares whole (a `$set`'s, a `$push`'s element, an inserted document's below its fields, an `$eq`'s or `$in`'s
+operand, a document compared whole, a `$literal`'s) is data: it may hold any key, `$`-prefixed or unsafe, as mongod
+stores and compares it, kept as its own data property through every parse, transform, copy and `serialize`. Where
+mongod reads a value's keys, the parse does too: a `$in` or `$nin` element led by a `$` key is an operator object
+(refused), as is an `$all` element led by an operator, a document holding `$ref` and `$id` is compared whole as a
+DBRef, and a row's `_id` holds no `$`-prefixed key but a DBRef's, wherever a document, an update or an upsert's seed
+puts it there.
+`canonical(tree)` rebuilds a tree from its parts; `and()` and `or()` fold filters, refusing a fold mongod's planner
+would refuse.
 
 ### Queries
 
@@ -257,6 +279,8 @@ fold filters, refusing a fold mongod's planner would refuse.
   name, a rebound system variable, a variable bound outside it; a `$getField` of a plain name is checkable).
   `filterReads` carries the three flags for a filter's `$expr`s.
 - `documentValues(document)` and `valuesAt(value, at, match)`: the values a document or a stored value holds, by path.
+  A key no path can name (empty, `$`-prefixed, dotted, `__proto__`, `constructor`, `prototype`) is a `valueKey`
+  segment there, as in `expand`: its `raw` spells the key, and reads back as no path.
 - `pathMatcher(paths, { relation })`: matches paths field by field, positions and indexes left out, by `exact` (the
   default), `within`, `covers` or `overlaps`.
 
@@ -265,8 +289,12 @@ fold filters, refusing a fold mongod's planner would refuse.
 `mapValues(tree, match, map, options?)` and `mapValuesAsync(...)` replace each value at a path `match` matches: a
 filter's operands (its `$expr` constants with `{ expr: true }`), an update's stored values and every constant a pipeline
 stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
-expression; a mapping that would change an operator's meaning (a value turned into a pattern) is refused. A transform
-matches by `exact` or `within` only, and visits a node a value shares once per place it sits.
+expression; a filter's value compared whole that would read as operators (a document with a `$` key) goes back under
+`$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` or `$addToSet` value that would
+read as modifiers as the one element of `$each`; a mapping that would change an operator's meaning (a value turned into
+a pattern, a `$in` element led by a `$` key, an `$all` element led by an operator) or put a `$`-prefixed key in a row's
+`_id` is refused. A transform matches by `exact` or `within` only, and visits a node
+a value shares once per place it sits.
 
 ### Structural transforms
 
@@ -281,7 +309,7 @@ narrowing of projections) is read as they all were where they agree; where they 
 variable any binds, and as deep as the deepest sits.
 
 ```ts
-import { flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed';
+import { flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed/clauses';
 
 const filter = parseFilter({ $and: [{ owner: 'u1' }, { status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] });
 
@@ -422,7 +450,7 @@ new objects throughout: it carries neither the brand nor the sources, so it is r
 ### Tree brand
 
 Every root a parse makes (a filter, an update, a projection, an expression, a document, and each array filter) carries
-a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`: it means "made and checked by this
+a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `3`: it means "made and checked by this
 library", by a parse or by a transform of a tree that carried it. `isClauseTree(value)` checks it, and `isFilterTree`,
 `isUpdateTree`, `isProjectionTree`, `isExpressionTree`, `isDocumentTree` and `isArrayFilterNode` check it with the
 grammar. A tree built by hand, spread from a parsed one, or cloned, carries none, and nor does a plain object of a
@@ -434,7 +462,7 @@ else with a `TypeError`, a programmer's mistake rather than a `ClauseError`: a p
 spread or cloned, a tree of the wrong grammar, or a sub-tree. A node inside a tree carries no brand of its own unless
 it is itself a root the library made: `and()` and `or()` keep their input filters as arms, and an update holds its
 array filters, each branded, the ones a parse passed over too. A branded root of a kind this copy doesn't know (a
-later 2.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
+later 3.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
 plain filter or projection cast past the types is never written out as `undefined`, which a driver would read as
 every row, or the whole row.
 
@@ -461,8 +489,8 @@ for (const { prefix, raw: part } of deferredParts(matched)) modelClauses(account
 - Only where every row must satisfy it: the filter's top and its `$and` arms (`through: 'and'`, the default), or the
   top alone (`through: 'top'`). Never inside `$or`, `$nor`, `$not` or `$elemMatch`: those read as ever.
 - The key itself is checked (unsafe and `$`-prefixed segments, its length), and the value as plain data of no
-  grammar: no unsafe key, no hole, nothing holding itself, within the filter's depth; its operators are the later
-  parse's to check.
+  grammar: no hole, nothing holding itself, within the filter's depth; its operators and the keys it holds are the
+  later parse's to check.
 - A deferred clause is unread, so it is no clause to send: `serialize` refuses a filter still holding one
   (`TransformRefused`). Split the deferred part off (or parse it, and rejoin it through `and()`) before the filter
   reaches a driver. A deferred clause handed to `replaceClauses` inside a clause stays deferred.
@@ -494,21 +522,21 @@ const filter = modelClauses(ticket).parseFilter({ 'ref.id': 'r1', 'ref.name': { 
   handed the prefix itself: it is read-only.)
 - It is asked once the clause's key is checked (unsafe and `$`-prefixed segments), and before the checks a deferred
   clause gets after that, of its length and its value. So it may be asked about a clause the parse then refuses: a
-  key too long, or a value holding an unsafe key, a hole or itself. Nor does an answer mean the parse took the
-  filter: a later clause may still be refused.
+  key too long, or a value holding a hole or itself. Nor does an answer mean the parse took the filter: a later
+  clause may still be refused.
 - A spared clause is a field clause, parsed as though no deferral were given: by the schema's resolver (its record
   keys, indexes and declared paths, a zero-led index refused), its operators, operands and `$not` checked as any
   field's, an `$elemMatch` read as an element filter (inside which nothing defers, as ever), and a document compared
-  whole held to a value's rules (no `$`-prefixed key, which a deferred value may hold).
+  whole read as any value (any key below its own, none of those `$`-prefixed beside a field).
 - A spared clause is never deferred below a longer prefix `match` matches: a `within` matcher matches every path below
   its own, so `ref.seen.2024` spared below `ref` is read as ever, not deferred below `ref.seen`.
 - It is a field clause in every way after: `split` on `kind === 'deferred'` leaves it in `rest`, the queries read it,
   and `serialize` writes it.
 - `spare` must be a function returning a boolean. Anything else, either way, is a `TypeError`: a `spare` that isn't a
   function (`null` included) before anything is read, an answer that isn't a boolean when it is given.
-- Every parse handed a `spare` must come from a 2.1 copy or later. The brand is shared by major version, so a tree a
-  2.0 copy parses is a tree here too, and 2.0 ignores `spare`: it defers the clause `spare` would leave. No version
-  is exported, and the brand holds the major alone, so where two copies may meet, ask the copy whose parse you call:
+- Every 3.x copy reads `spare`. A 2.x copy's tree carries the brand `2`, which a 3.x copy refuses, so a 2.0 copy,
+  which ignores `spare` and defers the clause it would leave, never hands this one a tree. Where 2.x copies alone may
+  meet, ask the copy whose parse you call:
 
   ```ts
   // true from 2.1 on; a 2.0 copy defers the clause.
@@ -567,7 +595,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `MixedOperators` | an object mixing operators with fields |
 | `NestingDepth` | nesting past `MAX_DEPTH` |
 | `NotPlainData` | a value holding itself, or one that isn't plain data |
-| `OperatorSegment` | a `$`-prefixed segment or value key |
+| `OperatorSegment` | a `$`-prefixed segment, a document's `$`-prefixed field, a `$`-prefixed key in a row's `_id` or a geospatial operand |
 | `PathConflict` | two update paths that conflict |
 | `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
 | `PositionalCount` | more than one `$` in an update path |
@@ -578,18 +606,18 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `TransformRefused` | a transform's result the library won't give, though mongod might take it: one wider than asked (an `$or` arm emptied), one no clause can say (a projection's), an update emptied, a path moved where the tree reads fields no path names |
 | `UndefinedVariable` | a variable no scope defines |
 | `UnknownOperator` | an operator MongoDB 8.0 doesn't document |
-| `UnsafeKey` | `__proto__`, `constructor` or `prototype` |
+| `UnsafeKey` | `__proto__`, `constructor` or `prototype` as a segment, a document's field, a field an expression's document computes, or a key of a geospatial operand |
 
 `MAX_DEPTH` holds the depth each grammar may nest to, each object and list a level, as mongod 8.0.17 takes it: a filter
 or projection 200, an update document 198, an array filter 197, a document 180, an expression 200 (each operator two
 levels, its argument list counted).
 
-### `mongo-typed/zod`
+### `mongo-typed/clauses/zod`
 
-Needs `zod` (an optional peer).
+Needs `zod` (an optional peer). Server only, as the clause library it reads by is.
 
 ```ts
-import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/zod';
+import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/clauses/zod';
 
 const clauses = modelClauses(User); // every parser above, reading paths by the model
 clauses.parseFilter({ 'labels.2024': 'x' }); // a record key, not a position
@@ -630,7 +658,167 @@ Needs `fast-check` (an optional peer).
 - `parseRefusals(names?)`: the decided refusals a parse makes (mixed operators, unsafe keys and `$` segments,
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
   `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
+- `arbKeyedValue`: values whose objects hold the keys mongod stores in a value and a path can't name (`$`-prefixed,
+  operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
+  pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.0.0
+
+3.0.0 splits the clause library out of the root entry, and takes keys inside values as mongod does.
+
+#### Entries
+
+The root entry, `mongo-typed`, holds the types and their helpers alone, as before 2.0: the clause library moved to
+`mongo-typed/clauses`, and `mongo-typed/zod` to `mongo-typed/clauses/zod` (see Entries). Importing the root no longer
+loads the clause parser, which a client bundling the types carried whole or in part. Neither library changes otherwise.
+
+Migrating from 2.x:
+
+- Import every clause symbol from `mongo-typed/clauses` in place of `mongo-typed`: the parsers (`parseFilter`,
+  `parseUpdate`, ...), `serialize`, the queries, the transforms, `ClauseError` and `isClauseError`, the operator tables
+  (`FILTER_OPERATORS`, `MAX_DEPTH`, `MONGODB_VERSION`, ...) and the tree types (`FilterTree`, `FieldPath`, ...).
+  `mongo-typed` no longer exports them, values or types.
+- Import `filterCodec`, `modelClauses` and `pathSpace` (and their types) from `mongo-typed/clauses/zod` in place of
+  `mongo-typed/zod`, which no longer resolves.
+- `Filter`, `Update`, `Expr`, the pipeline and find builders, the BSON and JSON Schema types stay in `mongo-typed`.
+  `mongo-typed/testing` is unchanged.
+- The subpath entries resolve through `exports` alone: there is no `typesVersions` fallback. TypeScript needs
+  `moduleResolution` `node16`, `nodenext` or `bundler` to find `mongo-typed/clauses` and its types (`node`, or `node10`,
+  finds neither), and a test runner or bundler must read `exports` (Jest from 28 does, with its default conditions).
+
+#### No side effects
+
+`package.json` says `"sideEffects": false`: no module runs anything at import that a caller relies on (the one store
+it keeps on `globalThis`, of what each node was parsed from, serves only the module that keeps it), so a bundler drops
+every module an import doesn't reach. `import { isClauseError } from 'mongo-typed/clauses'`, bundled for a browser and
+minified by esbuild, is 121 bytes, where it was 10.7 KB.
+
+#### Tree brand 3
+
+The tree brand holds `3`, and the store of what each node was parsed from moved to `Symbol.for('mongo-typed.3.sources')`.
+A tree a 2.x copy parsed (brand `2`) is refused here with a `TypeError`, as any other major's is, and a 3.x tree there:
+the two read keys inside values, DBRef fields and value paths differently, so neither may read the other's trees.
+Parse again, from the clause, where a 2.x copy's tree would cross.
+
+#### Keys in values
+
+A value a clause stores or compares whole may hold `$`-prefixed keys and keys named `__proto__`, `constructor` or
+`prototype`, as mongod 8.0 stores and compares them: `$set: { typeData: { constructor: 'Acme', $budget: '50000' } }`
+parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a documented decided refusal; 3.0.0 narrows that refusal
+to where such a key is a path or a row's field, not data. It reverses a documented refusal, takes more through
+`filterCodec`, `untrusted` too, and changes the code of some refusals (below).
+
+- Taken now, at any depth: the values of `$set`, `$setOnInsert`, `$max`, `$min`, `$unset`; a `$push`'s or
+  `$addToSet`'s element and those of `$each`; `$pullAll`'s elements and a `$pull`'s value; an inserted document's
+  values below its fields; the operands of `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$all`,
+  `$exists` and `$comment`; a document or list compared whole, below its own keys; a DBRef holding keys beside `$ref`,
+  `$id` and `$db`; a deferred clause's value.
+- Taken now, as mongod reads them: a document compared whole holding `$ref` and `$id` beside any keys
+  (`{ $ref, $id, $foo }`, `{ $ref, $id, x }`), compared as a DBRef; an `$addToSet` value holding `$each` after
+  another key (`{ x: 1, $each: [5] }`), one element, as only a first `$each` makes modifiers there (a `$push` still
+  reads `$each` anywhere); an element filter (`$elemMatch`'s, a `$pull`'s) holding `$ref`, `$id` or `$db` at its
+  top, each of them a field of the element compared whole (`{ $ref: 'c' }`, `{ x: 1, $ref: 'c', $id: 1 }`). Deeper,
+  in an `$and` arm of it (`{ $ref: 'c', $and: [{ $id: 1 }] }`), they are refused as unknown operators. Such a field
+  sits at a `valueKey` segment (`a.$id` is `field`, `valueKey`), as no path can name it: `pathMatcher(['a.$id'])`
+  refuses the path, a matcher by `within` or by a test of segments reaches it, and `mapPaths` moves it with its
+  element.
+- Read as mongod reads it, with a tree of another shape: a bare DBRef under `$pull` (`{ $pull: { a: { $ref, $id } } }`)
+  is a filter on the element's `$ref` and `$id`, as mongod pulls every element holding them, not an equality to the
+  DBRef: its `match` is `{ kind: 'filter' }` now, its clauses at `a.$ref` and `a.$id`. So `mapValues` by
+  `pathMatcher(['a'])` no longer reaches the DBRef whole: it reaches nothing there and gives the tree back as it was;
+  match `a.$ref` and `a.$id` by their segments to map them.
+- Read as mongod reads it: a `$pull`'s object is a condition on the element only led by an operator mongod reads one
+  by (`$gt`, `$eq`, `$in`, `$elemMatch`, ...: those `$all` refuses as an element), and holding no DBRef key. Led by
+  another `$` key it is a filter on the element's fields, so `{ $not: {…} }`, `{ $maxDistance: 1 }` and `{ $x: 1 }`
+  are refused as unknown top-level operators, and `{ $where: '…' }` as "not allowed in this context", as mongod
+  refuses them; `{ $gt: 1, $not: {…} }` is a condition, as ever. 2.1.0 read the first two as conditions.
+- Still refused, as before: an unsafe or `$`-prefixed path segment (a filter's, an update's, a projection's, an
+  `$elemMatch` field's, a `$pull` condition's); a field of those names an expression's document computes (a pipeline's
+  `$set`, `$replaceWith`, an object in an expression: write it in `$literal`); a document's own field of those names
+  (mongod inserts one, but refuses a `$`-prefixed one in a replacement); a geospatial operand's keys; a document
+  compared whole whose own keys mix `$` keys with fields (`MixedOperators`).
+- Refused as mongod refuses them:
+  - a `$`-prefixed key in a row's `_id`, at any depth: in a document, in a value an update stores there (a pipeline's
+    constant included), and in the row an upsert seeds from a filter (`OperatorSegment`). A DBRef's keys alone may sit
+    there, as mongod checks them: `$ref` (a string), `$id` straight after it, then `$db` (a string) straight after
+    that, if any, other fields after them (`{ $ref, $id, x }`); an update or a seed also takes fields before them
+    (`{ x, $ref, $id }`) and holds the DBRef's `$id` to the rule, as mongod does, where an insert stores any `$id`.
+  - an `_id` that is a list or a regex, a BSON one too, wherever a row gets it: a document, a value an update or a
+    pipeline's constant stores at `_id`, an upsert's seed (`InvalidClause`). A list or a regex below it is stored.
+    A `$push` or `$addToSet` onto `_id` itself, which would make it a list, is refused as mongod refuses it whatever
+    the row; below it (`_id.k`), an element holding a `$` key is.
+  - a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and `$id` (`InvalidOperand`, "cannot nest $
+    under $in").
+  - an `$all` element led by an operator mongod reads it as (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`,
+    `$nin`, `$all`, `$exists`, `$regex`, `$options`, `$size`, `$type`, `$mod`, the `$bits*`, the geospatial ones, the
+    nineteen internal ones mongod 8.0.17 refuses there (`$_internalExprEq`, `$_internalSchemaType`, ...), and
+    `$elemMatch` beside values; `InvalidOperand`, "no $ expressions in $all"). `$not`, `$maxDistance`, `$where`, other
+    `$_internal` names and other `$` keys lead a value, as mongod takes them.
+- Refused by decision:
+  - an `$all` match (its elements led by `$elemMatch`) whose element holds keys beside `$elemMatch`
+    (`[{ $elemMatch: {…}, x: 1 }]`, `[{ $elemMatch: {…}, $gt: 1 }]`): mongod takes it and drops them, so the parse
+    refuses it (`MixedOperators`) rather than read what a transform would lose.
+  - as a document's own fields are, a `$replaceWith` or `$replaceRoot` constant (`$literal`, or one `$mergeObjects`
+    merges) naming a field of the row `__proto__`, `constructor`, `prototype` or with a leading `$`.
+- A pipeline's rules see its constants only: the `_id` rule and the row's own fields are checked where a stage stores
+  a constant (`$literal`, a document of constants, `$mergeObjects` of them). A value computed when the stage runs
+  (`$ifNull`, `$cond`, `$let`, `$setField`, `$arrayToObject`, a nested `$mergeObjects`) isn't, as the parse can't know
+  it: mongod refuses the `_id` one there.
+- An update's array filters are checked before its statement, as mongod checks them: a fault of their own (an
+  identifier, an operator, two filters of one identifier) is the refusal, though the statement has one too.
+- Such a key is kept as its own data property, never set through an object's prototype: a parse, `serialize`,
+  `canonical`, `mapValues`, the queries and `cloneClause` give back `JSON.parse('{"__proto__": {"x": 1}}')` with
+  `__proto__` an own key, and no object's prototype changes.
+- `mapValues` keeps a mapped value a value: a filter's value compared whole that would read as operators goes back
+  under `$eq`, as does any document mapped into a `$pull`'s condition, a DBRef too; a DBRef's own field (`a.$ref`) takes
+  any value as it is, compared whole; a `$push` value holding `$each`, or
+  an `$addToSet` one led by it, as `{ $each: [value] }`; a pipeline constant holding an unsafe key in `$literal`. It
+  refuses what the parse refuses there: a `$in` element led by a `$` key, an `$all` element led by an operator, and
+  an `_id` the parse refuses, checked whole where a value lands in it (a DBRef's keys go by their places there, so
+  mapping `_id.$ref` to `5` is refused, and on a document mapping `_id.$id` to `{ $y: 1 }` is taken, as an insert
+  stores it).
+- A key inside a value no path can name (empty, `$`-prefixed, dotted, `__proto__`, `constructor` or `prototype`) is a
+  segment of a new kind, `valueKey`, wherever a value's paths are handed out: the queries' `expand` (`storedValues`,
+  `comparisons`), `valuesAt`, `documentValues`, and the paths `mapValues` matches inside a value. Its `raw` spells the
+  key as it is, so it reads back as no path; a parsed path holds none, so a `pathMatcher` of paths matches one only by
+  `within`. A document's top-level key with a dot (`{ 'a.b': 1 }`) is one too. A path's `field` and `raw` join its
+  text as any other's, so `{ a: { 'b.c': 1 } }` gives `a.b.c`, the same as the path `a.b.c`: tell a value's keys from
+  a path by its `segments`, never by `field` or `raw`. This widens the exported `Segment` type: code switching over
+  `Segment['kind']` exhaustively must add the case.
+- `mongo-typed/testing` adds `arbKeyedValue`, values whose objects hold those keys, `__proto__` as an own key among
+  them. It is opt-in (pass it as `values`, or place it yourself); `arbValue` and every arbitrary's default draws are
+  unchanged, but for `arbUpdate`, which no longer draws an update storing a list or a regex at `_id`, or pushing onto
+  it (under one in a hundred of its draws), as those are no valid update now.
+- A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
+
+Refusals that change for a clause 2.1.0 refused too, by what it holds, code and path (an API that maps either to its
+own error keys sees these):
+
+| What the clause holds | 2.1.0 | 3.0.0 |
+|---|---|---|
+| a `$in` or `$nin` element led by a `$` key, not a DBRef (a `$pull`'s too) | `OperatorSegment` at `a.$in.1.$gt` | `InvalidOperand` at `a.$in.1` |
+| an `$all` element led by an operator | `OperatorSegment` at the key | `InvalidOperand` at `a.$all.1` |
+| an `$all` match's element holding keys beside `$elemMatch` | `OperatorSegment` at `a.$all.0.$elemMatch` | `MixedOperators` at `a.$all.0` |
+| a value in a row's `_id` holding an unsafe key and a `$` key (a document's, an update's, a seed's) | `UnsafeKey` at `_id.constructor` | `OperatorSegment` at `_id.constructor.$x` |
+| a value in a row's `_id` holding a DBRef's keys and others (`{ $ref: [], name: {…}, $id }` and the like) | `MixedOperators` or `UnknownOperator` | `OperatorSegment` |
+| a seed's `$eq` value holding a `$` key in `_id` | `OperatorSegment` at `_id.k.$eq.a.$x` | `OperatorSegment` at `_id.k.a.$x`, the row's path |
+| an `$addToSet` value of a key then `$each`, stored in `_id`, which now reads as one element | `InvalidOperand` at `_id.k` | `OperatorSegment` at `_id.k.$each` |
+| a value holding an unsafe key, and refused for something else too | `UnsafeKey` | that refusal's code (`UnknownOperator`, `InvalidOperand`, ...) |
+| a value holding a `$` key, and refused for something else too | `OperatorSegment` | that refusal's code |
+| an update whose array filters and statement are both at fault | the statement's code and path | the array filters' (`arrayFilters.0`) |
+| `mapValues` mapping a value to one the site can't take (an `$all` element to `{ $gt: 1 }`) | `OperatorSegment` at `a.$gt` | `InvalidOperand` at `a` |
+| an element filter holding a DBRef's keys beside a `$`-prefixed one (`{ $ref: 'c', $gt: 1 }`), refused as mongod refuses it in `$elemMatch`; in a `$pull`, mongod takes `{ $gt, $ref, $id }` as an equality to the whole document, which the parse still refuses | `MixedOperators` | `UnknownOperator` |
+| a `$pull` of `{ $where: '…' }` | `InvalidClause`, "can only be applied to the top-level document" | `InvalidClause`, "not allowed in this context" |
+
+Newly refused, which 2.1.0 took, each at a path naming its stage (`0.$replaceWith.constructor`,
+`1.$set._id.k.$x`, `0.$replaceRoot.newRoot.$x`): a pipeline constant holding a `$` key in `_id`, or replacing the row
+with a field named `__proto__`, `constructor` or `prototype` or led by `$`. Newly refused too: an `_id` DBRef whose keys
+sit out of mongod's places (`{ $id, $ref }`, `{ $ref, x, $id }`, `{ $db, $ref, $id }`), or whose `$ref` or `$db` isn't a
+string; an update's or a seed's `_id` DBRef whose `$id` holds a `$` key; an `_id` of a list or a regex that an update,
+a pipeline's constant or a seed stores (`$setOnInsert: { _id: [1] }`), a `$push` or `$addToSet` onto `_id`, and a
+BSON regex as a document's `_id`; a
+`$pull` of `{ $not: {…} }` or `{ $maxDistance: 1 }`, as above.
 
 ### Changes in 2.1.0
 
@@ -672,7 +860,7 @@ Two additions. A call that names neither reads, writes and refuses as in 2.0.1; 
 
 ### Breaking changes from 1.x
 
-- `objFilter` (`mongo-typed/zod`) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
+- `objFilter` (`mongo-typed/zod`, `mongo-typed/clauses/zod` from 3.0) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
   `$expr` is refused, as before, and `$text` taken, as before; a filter mixing operators with fields, an unknown
   operator, an unsafe or `$`-prefixed segment, or a top-level `__proto__` is now refused, as are the operands mongod
   8.0 refuses.
@@ -686,7 +874,7 @@ Two additions. A call that names neither reads, writes and refuses as in 2.0.1; 
 - Update types — stable
 - Aggregation pipeline — stable
 - Find / FindById builders — stable
-- Clause parsing, queries and transforms, `mongo-typed/zod`, `mongo-typed/testing` — new in 2.0
+- Clause parsing, queries and transforms (`mongo-typed/clauses`, `mongo-typed/clauses/zod`), `mongo-typed/testing` — new in 2.0, their own entries from 3.0
 - Actively maintained
 
 ## Contributing

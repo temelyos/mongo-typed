@@ -94,7 +94,7 @@ export type { ValueAt } from './values-at.js';
 /** The tree of every grammar. */
 export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | FilterTree | ProjectionTree | UpdateTree;
 
-/** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/zod` passes), or without one. */
+/** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/clauses/zod` passes), or without one. */
 /** How an expression is read: `outerDepth`, how many levels sit above it (see `parseExpression`). */
 export interface ExpressionParseOptions extends ParseOptions {
 	outerDepth?: number
@@ -177,7 +177,7 @@ export function isArrayFilterNode(value: unknown): value is ArrayFilterNode {
 
 /**
  * Whether `value` is a tree this major of mongo-typed made: a parse's, or a transform's of one. Its root carries a
- * non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`, which two copies of the library
+ * non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `3`, which two copies of the library
  * read alike; a tree built by hand, or spread from a parsed one, carries none.
  */
 export function isClauseTree(value: unknown): value is ClauseTree {
@@ -399,7 +399,7 @@ function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOpti
 	};
 }
 
-/** Refuses `tree`, of a kind no case reads: past {@link assertTree}, only a later 2.x's tree could be. */
+/** Refuses `tree`, of a kind no case reads: past {@link assertTree}, only a later 3.x's tree could be. */
 function unread(caller: string, tree: unknown): never {
 	throw new TypeError(`${caller}: expected a parsed tree, got ${described(tree)}`);
 }

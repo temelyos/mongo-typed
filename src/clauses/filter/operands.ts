@@ -9,7 +9,7 @@ import { ClauseError } from '../errors.js';
 import { FILTER_OPERATORS, GEO_WITHIN_SHAPES, REGEX_FLAGS } from '../operators/filter.js';
 import { isSameBson } from '../same-value.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
-import { assertLiteral, bsonClass, integerValue, isRegex, numericValue } from '../shared/values.js';
+import { assertGeoLiteral, assertInValue, bsonClass, integerValue, isRegex, numericValue } from '../shared/values.js';
 
 /** A JSON Schema keyword's value, as mongod checks it. */
 type KeywordValue = 'boolean' | 'boolOrSchema' | 'bsonType' | 'dependencies' | 'enum' | 'items' | 'nonNegative' | 'number' | 'object' | 'patternProperties' | 'properties' | 'required' | 'schema' | 'schemas' | 'string' | 'type';
@@ -158,10 +158,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			if (numericValue(operand) === undefined) throw invalid(`${op} must be a number`);
 			return;
 		case 'equality':
-			assertLiteral(operand, at);
-			return;
 		case 'exists':
-			assertLiteral(operand, at);
 			return;
 		case 'geoIntersects':
 			assertGeometry(op, operand, at, ['$geometry']);
@@ -191,7 +188,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 
 			if (legacy) {
 				if (legacy.length < 2 || numericValue(legacy[0]) === undefined || numericValue(legacy[1]) === undefined) throw invalid('$geometry is required for geo near query');
-				assertLiteral(operand, at);
+				assertGeoLiteral(operand, at);
 				return;
 			}
 			if (!isPlainObject(operand)) throw invalid(`${op} needs a legacy point or a $geometry`);
@@ -206,7 +203,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 
 			if (type !== 'Point') throw invalid(`invalid point in geo near query $geometry argument: ${bsonText(geometry)}  Expected geojson geometry with type Point, but got type ${String(type)}`);
 			assertCoordinates(geometry, at, `invalid point in geo near query $geometry argument: ${bsonText(geometry)}  `);
-			assertLiteral(geometry, joinPath(at, '$geometry'));
+			assertGeoLiteral(geometry, joinPath(at, '$geometry'));
 			return;
 		}
 		case 'options':
@@ -218,7 +215,6 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 			return;
 		case 'range':
 			if (isRegex(operand)) throw invalid(op === '$ne' ? 'Can\'t have regex as arg to $ne.' : `Can't have RegEx as arg to non-equality predicate over field '${path}'.`);
-			assertLiteral(operand, at);
 			return;
 		case 'regex':
 			// The pattern is mongod's (PCRE2's) to judge: JavaScript reads some of its patterns otherwise.
@@ -252,7 +248,7 @@ export function assertFieldOperand(rule: FilterOperandKind, op: string, operand:
 		}
 		case 'values':
 			if (!Array.isArray(operand)) throw invalid(`${op} needs an array`);
-			assertLiteral(operand, at);
+			for (const [index, item] of operand.entries()) assertInValue(item, joinPath(at, String(index)));
 			return;
 		default:
 			return;
@@ -279,7 +275,7 @@ function assertGeometry(op: string, operand: unknown, at: string, shapes: readon
 	if (shape === '$polygon' && (value as unknown[]).length < points!) throw new ClauseError('InvalidOperand', at, `Polygon must have at least 3 points, instead got ${(value as unknown[]).length} vertices`);
 
 	if (shape === '$geometry') assertCoordinates(value, at);
-	assertLiteral(value, joinPath(at, shape));
+	assertGeoLiteral(value, joinPath(at, shape));
 }
 
 /** A `$jsonSchema` and every schema below it hold only the keywords mongod takes, each with a value it takes. */
@@ -433,7 +429,6 @@ export function assertTopOperand(rule: FilterOperandKind, op: string, operand: u
 
 	switch (rule) {
 		case 'comment':
-			assertLiteral(operand, at);
 			return;
 		case 'jsonSchema':
 			if (!isPlainObject(operand)) throw invalid('$jsonSchema must be an object');

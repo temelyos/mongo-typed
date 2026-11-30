@@ -11,7 +11,7 @@ import { mapList } from '../../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, assertPushSort, assertRenameTarget, assertUpdatePathLength } from '../../update/operators.js';
 import { assertUpsertDepth } from '../../update/upsert.js';
 import { comparedValues, mapElementMatch, mapFilter } from './filter.js';
-import { elementSpace, refused, relativeKeys, rootTranslate, texts, touch } from './shared.js';
+import { elementSpace, keepingValueKeys, refused, relativeKeys, rootTranslate, splitValueKeys, texts, touch, withSegments } from './shared.js';
 
 /** The operators storing the value they are given. */
 const storing: ReadonlySet<string> = new Set(['$addToSet', '$max', '$min', '$push', '$set', '$setOnInsert']);
@@ -54,7 +54,7 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 	const { identifier } = entry;
 	const resolve = read.get(identifier);
 	const listTranslate = rootTranslate(mapping, 'update');
-	const translate: Translate = (path) => {
+	const translate: Translate = keepingValueKeys((path) => {
 		const rest = path.raw.slice(identifier.length + 1);
 		let found: string | undefined;
 
@@ -74,14 +74,18 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 		if (found === undefined || found === path.raw) return undefined;
 
 		return parsePath(found, 'arrayFilter', { resolve });
-	};
-	// An array filter's field names a path of each list the update filters by its identifier.
-	const rowsOf = (path: FieldPath) => (lists.get(identifier) ?? []).map((list) => {
-		const rest = path.raw.slice(identifier.length + 1);
-
-		return parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.options.resolve });
 	});
-	const space: Space = { read: (raw, base) => parsePath(raw, 'arrayFilter', { prefix: texts(base), resolve }), rowsOf, translate };
+	// An array filter's field names a path of each list the update filters by its identifier, value keys after it.
+	const rowsOf = (path: FieldPath) => {
+		const [head, keys] = splitValueKeys(path);
+
+		return (lists.get(identifier) ?? []).map((list) => {
+			const rest = head.raw.slice(identifier.length + 1);
+
+			return withSegments(parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.options.resolve }), keys);
+		});
+	};
+	const space: Space = { read: (raw, base) => parsePath(raw, 'arrayFilter', { prefix: texts(base), resolve }), resolve, rowsOf, translate };
 	const filter = mapFilter(entry.filter, space, undefined, undefined, mapping);
 
 	return filter === entry.filter ? entry : { ...entry, filter };
@@ -92,7 +96,7 @@ function mapPushSort(entry: Extract<UpdateEntry, { form: 'each' }>, path: FieldP
 	const modifiers = mapList(entry.modifiers, (modifier) => {
 		if (modifier.key !== '$sort' || !isPlainObject(modifier.value)) return modifier;
 
-		const space = elementSpace(mapping, entry.path, path, []);
+		const space = elementSpace(mapping, entry.path, path, texts(path));
 		let isChanged = false;
 		const sort: Plain = {};
 
@@ -131,7 +135,8 @@ export function mapUpdatePaths(update: OperatorUpdateTree, mapping: Mapping): Op
 					// A condition on the elements themselves compares them whole, as an `$in` of objects does.
 					if (entry.match.kind === 'condition') for (const value of comparedValues(entry.match.condition)) relativeKeys(mapping, entry.path, value);
 
-					const match = mapElementMatch(entry.match, elementSpace(mapping, entry.path, path, []), undefined, undefined, mapping);
+					// Its fields are read below the list where it lands, as the parse reads them below the list it names.
+					const match = mapElementMatch(entry.match, elementSpace(mapping, entry.path, path, texts(path)), undefined, undefined, mapping);
 
 					return match === entry.match && path === entry.path ? entry : { match, op: '$pull', path };
 				}

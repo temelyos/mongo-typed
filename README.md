@@ -684,6 +684,13 @@ Migrating from 2.x:
 - `Filter`, `Update`, `Expr`, the pipeline and find builders, the BSON and JSON Schema types stay in `mongo-typed`.
   `mongo-typed/testing` is unchanged.
 
+#### No side effects
+
+`package.json` says `"sideEffects": false`: no module runs anything at import that a caller relies on (the one store
+it keeps on `globalThis`, of what each node was parsed from, serves only the module that keeps it), so a bundler drops
+every module an import doesn't reach. `import { isClauseError } from 'mongo-typed/clauses'`, bundled for a browser and
+minified by esbuild, is 121 bytes, where it was 10.7 KB.
+
 #### Tree brand 3
 
 The tree brand holds `3`, and the store of what each node was parsed from moved to `Symbol.for('mongo-typed.3.sources')`.

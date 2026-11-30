@@ -249,6 +249,24 @@ export function valueKeyProbes(): ProbeCase[] {
 		updates.push([`$pull of ${name}`, { $pull: { xs: condition } }]);
 	}
 
+	// A $pull's object is a condition only led by an operator mongod reads one by; a row's _id no list or regex.
+	updates.push(
+		['$pull of $not', { $pull: { a: { $not: { $gt: 1 } } } }],
+		['$pull of $maxDistance', { $pull: { a: { $maxDistance: 1 } } }],
+		['$pull of $minDistance', { $pull: { a: { $minDistance: 1 } } }],
+		['$pull of $where', { $pull: { a: { $where: 'true' } } }],
+		['$pull of $x', { $pull: { a: { $x: 1 } } }],
+		['$pull of $gt then $not', { $pull: { a: { $gt: 1, $not: { $gt: 5 } } } }]
+	);
+	upserts.push(
+		['$setOnInsert _id a list', { $setOnInsert: { _id: [1] } }],
+		['$set _id a regex', { $set: { _id: /x/ } }],
+		['$set _id holding a list and a regex', { $set: { _id: { a: [1], r: /x/ } } }],
+		['pipeline $set _id $literal a list', [{ $set: { _id: { $literal: [1] } } }]]
+	);
+	seeds.push(['_id $eq a list', { _id: { $eq: [[1]] } }], ['_id $eq a regex', { _id: { $eq: /x/ } }]);
+	documents.push(['_id holding a list and a regex', { _id: { a: [1], r: /x/ } }]);
+
 	// mongod's internal keywords an $all element may not lead with, and the $_internal names it takes there.
 	for (const op of ['$_internalEqHash', '$_internalExprGt', '$_internalExprGte', '$_internalExprLt', '$_internalExprLte', '$_internalSchemaAllElemMatchFromIndex', '$_internalSchemaBinDataEncryptedType', '$_internalSchemaBinDataSubType', '$_internalSchemaEq', '$_internalSchemaFmod', '$_internalSchemaMatchArrayIndex', '$_internalSchemaMaxItems', '$_internalSchemaMaxLength', '$_internalSchemaMinItems', '$_internalSchemaMinLength', '$_internalSchemaObjectMatch', '$_internalSchemaType', '$_internalSchemaUniqueItems', '$_internal', '$_internalFoo', '$_internalSchemaCond', '$_internalSchemaBinDataFLE2EncryptedType']) {
 		filters.push([`$all of an element led by ${op}`, { a: { $all: [{ [op]: 1 }] } }]);

@@ -30,7 +30,7 @@ if (SKIP && process.env['npm_lifecycle_event'] === 'test:mongod') throw new Erro
 /** The refusals decided for the parse, beyond mongod's, of unsafe, `$`-prefixed and positional segments and keys. */
 const DECIDED: readonly ClauseErrorCode[] = ['OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
 
-/** The words of a decided refusal of a key a value holds: a geospatial operand's, or a document's own field. */
+/** The words of a decided refusal of a key a value holds: a geospatial operand's, or a row's own field. */
 const geoKey = /^The value at '[^']*' names '|is not valid in a value$/;
 const documentField = /^A document may not name a field '|^The dollar \(\$\) prefixed field '[^.']+' in '[^.']+' is not valid for storage$/;
 
@@ -53,7 +53,7 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 	// Refused at parse though mongod takes them. A key inside any other value is data, as mongod reads it: no
 	// difference explains its refusal.
 	'decided refusals: a geospatial operand naming an unsafe or $-prefixed key': ({ outcome }, next) => 'ok' in outcome && 'code' in next && geoKey.test(next.error),
-	'decided refusals: an unsafe or $-prefixed field of a document': ({ grammar, outcome }, next) => grammar === 'document' && 'ok' in outcome && 'code' in next && documentField.test(next.error),
+	'decided refusals: an unsafe or $-prefixed field of a document, or of a row a pipeline constant replaces': ({ grammar, outcome }, next) => grammar !== 'filter' && 'ok' in outcome && 'code' in next && documentField.test(next.error),
 	'decided refusals: mixed operator objects': ({ outcome }, next) => 'ok' in outcome && 'code' in next && next.code === 'MixedOperators',
 	'decided refusals: unsafe, $-prefixed and positional segments and field names': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code) && !geoKey.test(next.error) && !/not valid (in a value|for storage)|^A document may not name/.test(next.error),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.

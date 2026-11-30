@@ -8,7 +8,7 @@ import type { Mongod } from './mongod.js';
 import { probeCases } from './cases.js';
 import { laterProbes } from './later-cases.js';
 import { moreProbes } from './more-cases.js';
-import { valueKeyProbes } from './value-key-cases.js';
+import { sampledValueKeyProbes, valueKeyProbes } from './value-key-cases.js';
 
 /** A probe as sent, with mongod's answer and whether sending it left its input as built. */
 export interface AskedProbe {
@@ -83,7 +83,7 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 	const info = await db.command({ buildInfo: 1 });
 	const probes: AskedProbe[] = [];
 
-	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson), ...valueKeyProbes()]) {
+	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson), ...valueKeyProbes(), ...sampledValueKeyProbes()]) {
 		const before = spelled(probe.raw);
 		let outcome: MongodAnswer;
 

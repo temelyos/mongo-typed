@@ -1,12 +1,63 @@
 /**
- * The 2.1.1 probes: `$`-prefixed and unsafe keys (`__proto__`, `constructor`, `prototype`) inside values, at every
+ * The 2.2.0 probes: `$`-prefixed and unsafe keys (`__proto__`, `constructor`, `prototype`) inside values, at every
  * position a clause holds a value, and the positions where such a key is a field, a path or an operand's shape.
  */
+import fc from 'fast-check';
+
 import type { ProbeCase } from './cases.js';
 
+import { arbKeyedValue } from '../../src/testing/index.js';
 import { ordered } from './cases.js';
 
 const proto = () => JSON.parse('{"__proto__": {"x": 1}}') as object;
+
+/** Values drawn from `arbKeyedValue` at each place a clause holds one, a fixed sample each, sent as mongod reads them. */
+export function sampledValueKeyProbes(): ProbeCase[] {
+	const stored: Record<string, (value: unknown) => unknown> = {
+		'$addToSet': value => ({ $addToSet: { a: value } }),
+		'$addToSet $each': value => ({ $addToSet: { a: { $each: [value] } } }),
+		'$max': value => ({ $max: { a: value } }),
+		'$push': value => ({ $push: { a: value } }),
+		'$push $each': value => ({ $push: { a: { $each: [value] } } }),
+		'$set': value => ({ $set: { a: value } }),
+		'$setOnInsert': value => ({ $setOnInsert: { a: value } }),
+		'pipeline $literal': value => [{ $set: { a: { $literal: value } } }]
+	};
+	const read: Record<string, (value: unknown) => unknown> = {
+		'$pull $eq': value => ({ $pull: { a: { $eq: value } } }),
+		'$pullAll': value => ({ $pullAll: { a: [value] } }),
+		'$unset': value => ({ $unset: { a: value } })
+	};
+	const filters: Record<string, (value: unknown) => unknown> = {
+		'$all': value => ({ a: { $all: [value] } }),
+		'$comment': value => ({ $comment: value }),
+		'$elemMatch field': value => ({ a: { $elemMatch: { b: value } } }),
+		'$eq': value => ({ a: { $eq: value } }),
+		'$exists': value => ({ a: { $exists: value } }),
+		'$gt': value => ({ a: { $gt: value } }),
+		'$in': value => ({ a: { $in: [value] } }),
+		'$ne': value => ({ a: { $ne: value } }),
+		'$nin': value => ({ a: { $nin: [value] } }),
+		'a value compared whole': value => ({ a: value })
+	};
+	const seeds: Record<string, (value: unknown) => unknown> = { '$eq': value => ({ a: { $eq: value } }), 'a value compared whole': value => ({ a: value }) };
+	const probes: ProbeCase[] = [];
+	const sample = (grammar: ProbeCase['grammar'], builders: Record<string, (value: unknown) => unknown>, seed: number) => {
+		for (const [index, [name, build]] of Object.entries(builders).entries()) {
+			for (const [run, value] of fc.sample(arbKeyedValue, { numRuns: 12, seed: seed + index }).entries()) {
+				probes.push({ grammar, name: `keys in values, drawn: ${name} ${run}`, raw: build(value) } as ProbeCase);
+			}
+		}
+	};
+
+	sample('update', { ...stored, ...read }, 2_211);
+	sample('upsert', stored, 2_211);
+	sample('filter', filters, 3_211);
+	sample('seed', seeds, 3_211);
+	sample('document', { 'a document': value => ({ a: value }) }, 4_211);
+
+	return probes;
+}
 
 export function valueKeyProbes(): ProbeCase[] {
 	const typeData = () => ({ $budget: '50000', constructor: 'Acme' });
@@ -48,7 +99,14 @@ export function valueKeyProbes(): ProbeCase[] {
 		['pipeline $set $literal of a __proto__ key', [{ $set: { a: { $literal: proto() } } }]],
 		['pipeline $replaceWith $literal of a $ field', [{ $replaceWith: { $literal: { $b: 1 } } }]],
 		['pipeline $set a computed constructor field', [{ $set: { a: { constructor: 1 } } }]],
-		['pipeline $replaceWith a constructor field', [{ $replaceWith: { constructor: 1 } }]]
+		['pipeline $replaceWith a constructor field', [{ $replaceWith: { constructor: 1 } }]],
+		['$addToSet a value holding $each after a field', { $addToSet: { a: ordered(['x', 1], ['$each', [5]]) } }],
+		['$addToSet $each before a field', { $addToSet: { a: ordered(['$each', [5]], ['x', 1]) } }],
+		['$push a value holding $each after a field', { $push: { a: ordered(['x', 1], ['$each', [5]]) } }],
+		['array filters refused before a path identifier', { $set: { 'a.$[Bad]': 1 } }, [{ 'e.x': { $foo: 1 } }]],
+		['array filters refused before an unknown modifier', { $foo: { a: 1 } }, [{ 'e.x': 1 }, { 'e.y': 1 }]],
+		['array filters refused before a mixed update', { $set: { 'a.$[e]': 1 }, b: 1 }, [{ 'E.x': 1 }]],
+		['array filters refused before an unsafe path', { $set: { 'a.$[e].constructor': 1 } }, [{ 'e.x': 1, 'f.x': 1 }]]
 	];
 	const upserts: [string, unknown][] = [
 		...stored,
@@ -56,7 +114,17 @@ export function valueKeyProbes(): ProbeCase[] {
 		['$set _id.x holding a $ key', { $set: { '_id.x': [{ $b: 1 }] } }],
 		['$setOnInsert _id holding a $ key', { $setOnInsert: { _id: { x: { $b: 1 } } } }],
 		['$set _id holding a constructor key', { $set: { _id: { constructor: 1 } } }],
-		['$set _id a DBRef', { $set: { _id: ordered(['$ref', 'c'], ['$id', 1]) } }]
+		['$set _id a DBRef', { $set: { _id: ordered(['$ref', 'c'], ['$id', 1]) } }],
+		['$set _id a DBRef led by $id', { $set: { _id: ordered(['$id', 1], ['$ref', 'c']) } }],
+		['$set _id a DBRef of a number $ref', { $set: { _id: ordered(['$ref', 1], ['$id', 1]) } }],
+		['$set _id a DBRef of a number $db', { $set: { _id: ordered(['$ref', 'c'], ['$id', 1], ['$db', 5]) } }],
+		['$set _id a DBRef with $db', { $set: { _id: ordered(['$ref', 'c'], ['$id', 1], ['$db', 'd']) } }],
+		['$set _id a DBRef whose $id holds a $ key', { $set: { _id: ordered(['$ref', 'c'], ['$id', { $x: 1 }]) } }],
+		['pipeline $replaceWith $literal of _id holding a $ key', [{ $replaceWith: { $literal: { _id: { $x: 1 }, v: 1 } } }]],
+		['pipeline $set _id $literal holding a $ key', [{ $set: { _id: { $literal: { $x: 1 } } } }]],
+		['pipeline $replaceWith $literal of a constructor field', [{ $replaceWith: { $literal: { constructor: 1, v: 1 } } }]],
+		['pipeline $replaceRoot $mergeObjects of a $ field', [{ $replaceRoot: { newRoot: { $mergeObjects: [{ $literal: { $x: 1 } }, '$$ROOT'] } } }]],
+		['pipeline $replaceWith $literal holding keys below its fields', [{ $replaceWith: { $literal: { a: { $x: 1, constructor: 1 }, v: 1 } } }]]
 	];
 	const documents: [string, unknown][] = [
 		['a $-prefixed key below a field', { a: { $b: 1 }, x: 0 }],
@@ -72,7 +140,12 @@ export function valueKeyProbes(): ProbeCase[] {
 		['_id holding a $ key', { _id: { $b: 1 } }],
 		['_id holding a $ key deeper', { _id: { x: [{ $b: 1 }] } }],
 		['_id holding a constructor key', { _id: { constructor: 1 } }],
-		['_id a DBRef', { _id: ordered(['$ref', 'c'], ['$id', 1]) }]
+		['_id a DBRef', { _id: ordered(['$ref', 'c'], ['$id', 1]) }],
+		['_id a DBRef led by $id', { _id: ordered(['$id', 1], ['$ref', 'c']) }],
+		['_id a DBRef of a number $ref', { _id: ordered(['$ref', 1], ['$id', 1]) }],
+		['_id a DBRef of a number $db', { _id: ordered(['$ref', 'c'], ['$id', 1], ['$db', 5]) }],
+		['_id a DBRef whose $id holds a $ key', { _id: ordered(['$ref', 'c'], ['$id', { $x: 1 }]) }],
+		['_id holding a DBRef led by $id', { _id: { a: ordered(['$id', 1], ['$ref', 'c']) } }]
 	];
 	const filters: [string, unknown][] = [
 		['$eq of a constructor key', { a: { $eq: { constructor: 'x' } } }],
@@ -113,14 +186,30 @@ export function valueKeyProbes(): ProbeCase[] {
 		['$exists of a constructor key', { a: { $exists: { constructor: 1 } } }],
 		['$expr $literal of unsafe keys', { $expr: { $eq: ['$a', { $literal: { $b: 1, constructor: 'x' } }] } }],
 		['$geoWithin $geometry holding a constructor key', { pt: { $geoWithin: { $geometry: ordered(['type', 'Polygon'], ['coordinates', [[[0, 0], [0, 3], [3, 3], [0, 0]]]], ['constructor', 1]) } } }],
-		['$near a legacy point holding a constructor key', { pt: { $near: { constructor: 1, y: 2 } } }]
+		['$near a legacy point holding a constructor key', { pt: { $near: { constructor: 1, y: 2 } } }],
+		...['$all', '$bitsAllClear', '$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$eq', '$exists', '$geoIntersects', '$geoNear', '$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options', '$regex', '$size', '$type', '$within', '$_internalExprEq', '$not', '$maxDistance', '$minDistance', '$jsonSchema', '$text', '$where', '$expr', '$comment', '$and'].flatMap((op): [string, unknown][] => [
+			[`$all of an element led by ${op}`, { a: { $all: [{ [op]: 1 }] } }],
+			[`$all of a value then an element led by ${op} beside a field`, { a: { $all: [1, ordered([op, 1], ['x', 1])] } }]
+		]),
+		['$all of a value led by a field before $gte', { a: { $all: [ordered(['x', 1], ['$gte', 1])] } }],
+		['$all of a value then $elemMatch beside a field', { a: { $all: [1, ordered(['$elemMatch', { b: 1 }], ['x', 1])] } }],
+		['a DBRef with a $ key of its own compared whole', { a: ordered(['$ref', 'c'], ['$id', 1], ['$foo', 1]) }],
+		['a DBRef with a $ key first compared whole', { a: ordered(['$foo', 1], ['$ref', 'c'], ['$id', 1]) }],
+		['a DBRef with a field compared whole', { a: ordered(['$ref', 'c'], ['$id', 1], ['x', 1]) }],
+		['$not of a DBRef with a $ key of its own', { a: { $not: ordered(['$ref', 'c'], ['$id', 1], ['$foo', 1]) } }],
+		['a $ref with a field compared whole', { a: ordered(['$ref', 'c'], ['x', 1]) }]
 	];
 	const seeds: [string, unknown][] = [
 		['$eq of a $-prefixed key', { m: { $eq: { $b: 1 } } }],
 		['$eq of a constructor key', { m: { $eq: { constructor: 1 } } }],
 		['a document holding a __proto__ key', { m: proto() }],
 		['a document holding a $ key below', { m: { x: { $b: 1 } } }],
-		['$all of a $-prefixed key', { m: { $all: [{ $b: 1 }] } }]
+		['$all of a $-prefixed key', { m: { $all: [{ $b: 1 }] } }],
+		['_id $eq holding a $ key', { _id: { $eq: { $x: 1 } } }],
+		['_id.k $eq holding a $ key', { '_id.k': { $eq: { $x: 1 } } }],
+		['_id compared whole holding a $ key below', { _id: { k: { $x: 1 } } }],
+		['_id a DBRef led by $id', { _id: ordered(['$id', 1], ['$ref', 'c']) }],
+		['a DBRef with a $ key of its own compared whole', { m: ordered(['$ref', 'c'], ['$id', 1], ['$foo', 1]) }]
 	];
 	const expressions: [string, unknown][] = [
 		['$literal of a $-prefixed key', { $literal: { $b: 1 } }],

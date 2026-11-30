@@ -427,14 +427,19 @@ function unread(caller: string, tree: unknown): never {
  *   path names any longer is dropped, as mongod refuses an unused one; an update of operators left with none comes
  *   back `undefined`, since `{}` would replace the row: the caller skips the write. A pipeline left empty changes
  *   nothing, and stays.
- * `op` that is neither a name nor a list of them (`null` included) is a `TypeError`.
+ * `op` is a name, or any iterable of names (a hole, `null` or `undefined` names none, as in 3.0.0); anything else is a
+ * `TypeError`.
  */
 export function withoutOperator<TFilter extends FilterTree>(tree: TFilter, op: readonly string[] | string): TFilter;
 export function withoutOperator<TUpdate extends UpdateTree>(tree: TUpdate, op: readonly string[] | string): TUpdate | undefined;
 export function withoutOperator(tree: FilterTree | UpdateTree, op: readonly string[] | string): FilterTree | undefined | UpdateTree {
 	assertTree('withoutOperator', tree, 'filter', 'update');
 
-	if (typeof op !== 'string') assertList(op, { caller: 'withoutOperator', name: 'op' });
+	const given: unknown = op;
+
+	const isNames = given === null || given === undefined || typeof (given as Partial<Iterable<unknown>>)[Symbol.iterator] === 'function';
+
+	if (!isNames) throw new TypeError(`withoutOperator: expected op to be a name or a list, got ${kindOf(given)}`);
 
 	const ops: ReadonlySet<string> = new Set(typeof op === 'string' ? [op] : op);
 

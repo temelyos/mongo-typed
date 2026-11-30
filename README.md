@@ -678,15 +678,21 @@ Where the list is part of the clause mongod judges, it is a `ClauseError` `Inval
   `null` still reads as none, as mongod reads it.
 
 Where the list is the caller's option or argument, it is a `TypeError`, a programmer's mistake, never a `ClauseError`:
-`<function>: expected <name> to be a list, got <kind>`. A list with holes there is the same `TypeError` (`… to be a list
-without holes, found one at <index>`), where 3.0.0 gave a `ClauseError` `SparseArray`.
+`<function>: expected <name> to be a list, got <kind>`, or for a list with holes `<function>: expected <name> to be a
+list without holes, found one at <index>`.
 
 - Every parse's `variables` (`modelClauses`' too). `null` reads as none. It is read before the clause, so a bad
-  `variables` is reported before anything wrong in the clause.
-- `filterCodec`'s `forbiddenPaths`, which forbade nothing when given an object. `null` reads as none.
-- The `paths` of `mongo-typed/testing`'s arbitraries. `null` reads as none.
-- `pathMatcher(paths)` (`modelClauses`' too), `projectionOf(paths)`, `mapPaths(tree, renames)`, and
-  `withoutOperator(tree, op)` given neither a name nor a list. `null` is refused for each of these.
+  `variables` is reported before anything wrong in the clause. Holes were a `ClauseError` `SparseArray` at `variables`.
+- `filterCodec`'s `forbiddenPaths`, which forbade nothing when given an object. `null` reads as none. Holes were a
+  `ClauseError` `SparseArray` at `paths`.
+- `pathMatcher(paths)` (`modelClauses`' too). `null` is refused. Holes were a `ClauseError` `SparseArray` at `paths`.
+- `projectionOf(paths)` and `mapPaths(tree, renames)`. `null` is refused. Holes threw a raw `TypeError`.
+- The `paths` of `mongo-typed/testing`'s arbitraries. `null` reads as none. Holes threw a raw `TypeError` where drawn,
+  or were skipped.
+- `withoutOperator(tree, op)`, only where `op` is neither a name nor iterable (an object, a number):
+  `withoutOperator: expected op to be a name or a list, got <kind>`. As in 3.0.0, `null` and `undefined` name none,
+  any iterable of names is taken, and holes are skipped.
+
 ### Changes in 3.0.0
 
 3.0.0 splits the clause library out of the root entry, and takes keys inside values as mongod does.

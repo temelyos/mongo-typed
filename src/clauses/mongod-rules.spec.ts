@@ -477,15 +477,25 @@ describe('sparse lists in the helpers', () => {
 			assert.throws(() => pathMatcher(given as never), refused('pathMatcher', 'paths', kind));
 			assert.throws(() => projectionOf(given as never), refused('projectionOf', 'paths', kind));
 			assert.throws(() => mapPaths(filter, given as never), refused('mapPaths', 'renames', kind));
-			if (typeof given !== 'string') assert.throws(() => withoutOperator(filter, given as never), refused('withoutOperator', 'op', kind));
+			if (typeof given !== 'string') assert.throws(() => withoutOperator(filter, given as never), { message: `withoutOperator: expected op to be a name or a list, got ${kind}`, name: 'TypeError' });
 		}
 		assert.throws(() => pathMatcher(null as never), refused('pathMatcher', 'paths', 'null'));
 		assert.throws(() => projectionOf(null as never), refused('projectionOf', 'paths', 'null'));
 		assert.throws(() => mapPaths(filter, null as never), refused('mapPaths', 'renames', 'null'));
-		assert.throws(() => withoutOperator(filter, null as never), refused('withoutOperator', 'op', 'null'));
 		assert.equal(parseFilter({ a: 1 }, { variables: null as never }).kind, 'filter');
 		// A programmer's mistake comes first: the option is read before the clause.
 		assert.throws(() => parseFilter({ $bad: 1 }, { variables: 'x' as never }), refused('parseFilter', 'variables', 'a string'));
+	});
+
+	it('lets withoutOperator take what 3.0.0 took: null or undefined as none, any iterable of names, holes skipped', () => {
+		const filter = () => parseFilter({ $comment: 'x', a: 1 });
+		const holed: string[] = ['$comment'];
+
+		holed[2] = '$where';
+
+		for (const none of [null, undefined]) assert.deepEqual(serialize(withoutOperator(filter(), none as never)), { $comment: 'x', a: 1 });
+		assert.deepEqual(serialize(withoutOperator(filter(), new Set(['$comment']) as never)), { a: 1 });
+		assert.deepEqual(serialize(withoutOperator(filter(), holed)), { a: 1 });
 	});
 
 	it('reads a hole by the list\'s own indexes, not by what Array.prototype holds', () => {

@@ -263,6 +263,24 @@ would refuse.
 
 - `fieldConditions(filter)`, `conditionLeaves(filter)`, `comparisons(filter, match?, { expand })`, `filterReads(filter)`,
   `opaqueNodes(filter)`: what a filter names, compares and reads, `$expr` and `$elemMatch` included.
+- `filterClauses(filter, { through })`: every clause of a filter where it sits (`ClauseAt`: the clause, its `kind`, its
+  `context`, the element `base` it is read below, and for a field or deferred clause its `path` from the root), in the
+  filter's key order, each before what it holds: field, `$expr`, opaque, deferred and logical clauses alike, element
+  filters below their field. Its field entries are `fieldConditions`', in order. `filterReads(filter, clause)` reads one
+  clause of the tree, with what it holds: an `$expr`'s reads without parsing it alone. Both take an array filter too
+  (`parseArrayFilters`', a parsed update's), its paths starting with its identifier.
+
+  ```ts
+  const filter = parseFilter({ status: 'open', $or: [{ $expr: { $gt: ['$total', 10] } }, { lines: { $elemMatch: { qty: 1 } } }] });
+
+  for (const at of filterClauses(filter)) {
+  	switch (at.kind) {
+  		case 'field': judge(at.path, at.clause.condition); break; // status, lines, lines.qty (base: lines)
+  		case 'expr': judgeReads(filterReads(filter, at.clause)); break; // paths: total
+  		case 'operator': judgeOpaque(at.clause.op); break;
+  	}
+  }
+  ```
 - `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
   (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
@@ -662,6 +680,27 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.1.0
+
+Additive: one walk of every clause of a filter, and the reads of one clause, so a caller judging a filter clause by
+clause needs neither a second walk nor a re-parse.
+
+- `filterClauses(filter, options?)` (new), with its entry type `ClauseAt`: every clause of a filter in the filter's key
+  order, a logical clause before its arms' clauses, a field before the clauses of the element filters its condition
+  holds (`$elemMatch`, inside `$all` and `$not` too). `$expr`, `$where`, `$text`, `$jsonSchema`, `$comment`,
+  `$sampleRate` and deferred clauses take their place among the fields, which `fieldConditions` doesn't give. Each
+  entry is discriminated by `kind`, its clause's, so a `switch` narrows `clause` and `path` together; `path` is a field
+  or deferred clause's path from the root, `base` the array path an element filter is read below, `context` the logical
+  steps above it. `through: 'and'` passes over the arms of `$or` and `$nor`, as `fieldConditions` does. Its field
+  entries are `fieldConditions`', in order; its opaque entries are `opaqueNodes`'.
+- `filterReads(filter, clause?)`: given a clause of `filter` at any depth (one `filterClauses` lists), what that clause
+  reads, with what it holds (a logical clause's arms, a field's element filters), at the place it sits: an `$expr`
+  inside a parsed tree is read without parsing `{ $expr }` alone (`reads` takes only a parsed expression's root, and an
+  `$expr` clause's expression is a sub-tree). A clause the filter doesn't hold, by identity (a copy, another parse's, one
+  a transform replaced), is a `TypeError`. Without `clause` it is unchanged.
+- `filterClauses` and `filterReads` take an array filter (`parseArrayFilters`' entries, a parsed update's
+  `arrayFilters`) as well as a filter, read as its filter, its paths starting with its identifier.
 
 ### Changes in 3.0.1
 

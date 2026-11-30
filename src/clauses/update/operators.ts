@@ -268,7 +268,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$pull': {
 			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve, variables: variablesInScope(options.variables) };
 
-			if (isPlainObject(value) && !isDbRef(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
+			// An object is a condition on the element, a DBRef's fields a filter on its own: mongod pulls each element that matches it.
+			if (isPlainObject(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
 
 			return { match: { condition: { kind: 'equals', value }, kind: 'condition' }, op, path };
 		}

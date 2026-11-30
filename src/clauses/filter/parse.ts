@@ -8,7 +8,7 @@ import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { holdsDbRefKeys, isDbRef, isRegex } from '../shared/values.js';
+import { holdsDbRefKeys, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -52,28 +52,34 @@ export interface FilterScope {
 
 const logical = new Set(['$and', '$nor', '$or']);
 
+/** The fields of a DBRef, which an element filter reads as fields. */
+export const DbRefFields: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
+
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
 const MAX_FILTER_PATH = 180;
 
 /**
  * The first keys an `$all` element may not have, as mongod 8.0.17 reads one (its probes): the operators it would read
- * the element as, and its internal ones. Others, `$not` and `$maxDistance` among them, lead a value.
+ * the element as, its internal ones among them. Others, `$not` and `$maxDistance` among them, lead a value.
  */
-const allRefusedKeys: ReadonlySet<string> = new Set(['$all', '$bitsAllClear', '$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$elemMatch', '$eq', '$exists', '$geoIntersects', '$geoNear', '$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options', '$regex', '$size', '$type', '$within']);
+const allRefusedKeys: ReadonlySet<string> = new Set([
+	'$_internalEqHash', '$_internalExprEq', '$_internalExprGt', '$_internalExprGte', '$_internalExprLt',
+	'$_internalExprLte', '$_internalSchemaAllElemMatchFromIndex', '$_internalSchemaBinDataEncryptedType',
+	'$_internalSchemaBinDataSubType', '$_internalSchemaEq', '$_internalSchemaFmod', '$_internalSchemaMatchArrayIndex',
+	'$_internalSchemaMaxItems', '$_internalSchemaMaxLength', '$_internalSchemaMinItems', '$_internalSchemaMinLength',
+	'$_internalSchemaObjectMatch', '$_internalSchemaType', '$_internalSchemaUniqueItems', '$all', '$bitsAllClear',
+	'$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$elemMatch', '$eq', '$exists', '$geoIntersects', '$geoNear',
+	'$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options',
+	'$regex', '$size', '$type', '$within'
+]);
 
-/**
- * Refuses a value of `$all` at `at` that mongod reads by its first key as an operator: "no $ expressions in $all".
- * The first element led by `$elemMatch` beside other keys (`isFirst`) mongod reads as a match that drops them, which the
- * parse refuses as mixing operators with fields.
- */
-export function assertAllValue(value: unknown, at: string, isFirst = false): void {
+/** Refuses a value of `$all` at `at` that mongod reads by its first key as an operator: "no $ expressions in $all". */
+export function assertAllValue(value: unknown, at: string): void {
 	if (!isPlainObject(value)) return;
 
-	const [first, second] = Object.keys(value);
+	const [first] = Object.keys(value);
 
-	if (first === undefined || (!allRefusedKeys.has(first) && !first.startsWith('$_internal'))) return;
-	if (first === '$elemMatch' && isFirst && second !== undefined) throw new ClauseError('MixedOperators', at, `The $all element at '${at}' holds '${second}' beside '$elemMatch'`);
-	throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
+	if (first !== undefined && allRefusedKeys.has(first)) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
 }
 
 /** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
@@ -105,13 +111,14 @@ function copiedPath(path: FieldPath): FieldPath {
 	return { ...path, segments: path.segments.map(segment => ({ ...segment })) };
 }
 
-/** A DBRef `$elemMatch` takes: a filter on the element's `$ref`, `$id` and `$db`, which name fields of a DBRef. */
-function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
-	const clauses: FilterClause[] = ownEntries(value).map(([key, item]) => ({
-		condition: { kind: 'equals', value: item },
-		kind: 'field',
-		path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] }
-	}));
+/**
+ * An element filter holding `$ref`, `$id` or `$db`, as mongod reads one: each of those a field of the element (a
+ * DBRef's), compared whole; its other keys clauses of the element, `$`-prefixed ones refused as top-level operators.
+ */
+function dbRefMatch(value: Record<string, unknown>, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
+	const clauses: FilterClause[] = ownEntries(value).map(([key, item]): FilterClause => (DbRefFields.has(key)
+		? { condition: { kind: 'equals', value: item }, kind: 'field', path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] } }
+		: parseClause(key, item, elementScope(scope, at, path))));
 
 	return { filter: parsedFrom({ clauses, kind: 'filter' }, value), kind: 'filter' };
 }
@@ -173,19 +180,30 @@ function keyPath(key: string, at: string, scope: FilterScope): FieldPath {
 	}
 }
 
+/**
+ * `$all`'s elements, as mongod reads them: matches when the first is led by `$elemMatch`, every one then led by it too;
+ * otherwise values, none led by an operator. An element of matches holding keys beside `$elemMatch`, which mongod
+ * drops, is refused as mixing them.
+ */
 function parseAllItems(operand: readonly unknown[], at: string, scope: FilterScope, path: FieldPath): AllItemNode[] {
-	const isElemMatch = (item: unknown) => isPlainObject(item) && Object.keys(item)[0] === '$elemMatch' && Object.keys(item).length === 1;
-	const first = operand.length > 0 && isElemMatch(operand[0]);
+	const isElemMatch = (item: unknown): item is Record<string, unknown> => isPlainObject(item) && Object.keys(item)[0] === '$elemMatch';
+	const isMatchList = operand.length > 0 && isElemMatch(operand[0]);
 
 	return operand.map((item, index) => {
 		const itemAt = joinPath(at, String(index));
 
-		if (isElemMatch(item) !== first) throw new ClauseError('InvalidOperand', itemAt, first ? '$all/$elemMatch has to be consistent' : 'no $ expressions in $all');
-		if (first) return parsedFrom({ kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
+		if (!isMatchList) {
+			assertAllValue(item, itemAt);
 
-		assertAllValue(item, itemAt, index === 0);
+			return { kind: 'value', value: item };
+		}
+		if (!isElemMatch(item)) throw new ClauseError('InvalidOperand', itemAt, '$all/$elemMatch has to be consistent');
 
-		return { kind: 'value', value: item };
+		const [, beside] = Object.keys(item);
+
+		if (beside !== undefined) throw new ClauseError('MixedOperators', itemAt, `The $all element at '${itemAt}' holds '${beside}' beside '$elemMatch'`);
+
+		return parsedFrom({ kind: 'elemMatch', match: parseElementMatch(item['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
 	});
 }
 
@@ -260,9 +278,11 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
  */
 export function parseElementMatch(value: unknown, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
 	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonType(value)}`);
-	if (isDbRef(value)) return dbRefMatch(value);
 
 	const keys = Object.keys(value);
+
+	if (keys.some(key => DbRefFields.has(key))) return dbRefMatch(value, at, scope, path);
+
 	const fieldOperators = keys.filter(isFieldOperator).length;
 
 	if (fieldOperators > 0 && fieldOperators < keys.length) {

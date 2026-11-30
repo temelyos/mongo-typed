@@ -77,6 +77,27 @@ describe('parseFilter()', () => {
 		refuses({ sub: { $b: 1, x: 1 } }, 'MixedOperators');
 	});
 
+	it('reads $ref, $id and $db as an element\'s fields, wherever an element filter holds them, as mongod does', () => {
+		const fields = (raw: object) => {
+			const [clause] = parseFilter({ xs: { $elemMatch: raw } }).clauses;
+			const [op] = clause?.kind === 'field' && clause.condition.kind === 'operators' ? clause.condition.ops : [];
+
+			return op?.op === '$elemMatch' && op.match.kind === 'filter' ? op.match.filter.clauses.map(each => (each.kind === 'field' ? `${each.path.raw} ${each.condition.kind}` : each.kind)) : [];
+		};
+
+		assert.deepEqual(fields({ $ref: 'c' }), ['$ref equals']);
+		assert.deepEqual(fields(JSON.parse('{"$ref": "c", "x": 1}')), ['$ref equals', 'x equals']);
+		assert.deepEqual(fields(JSON.parse('{"x": 1, "$ref": "c", "$id": 1}')), ['x equals', '$ref equals', '$id equals']);
+		assert.deepEqual(fields(JSON.parse('{"$ref": {"$eq": "c"}}')), ['$ref equals'], 'compared whole, as mongod does');
+		assert.throws(() => parseFilter({ xs: { $elemMatch: JSON.parse('{"$ref": "c", "$gt": 1}') } }), { code: 'UnknownOperator', message: 'unknown top level operator: $gt' });
+
+		const pull = parseUpdate({ $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } });
+		const [entry] = pull.form === 'operators' ? pull.clauses[0]!.entries : [];
+
+		assert.equal(entry?.op === '$pull' && entry.match.kind, 'filter', 'mongod pulls every element of those fields');
+		assert.ok(isSameClause(serialize(pull), { $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } }));
+	});
+
 	it('compares a document holding $ref and $id whole, beside any keys, as mongod does', () => {
 		for (const value of [{ $foo: 1, $id: 1, $ref: 'c' }, { $id: 1, $ref: 'c', x: 1 }, { $gt: 1, $id: 1, $ref: 'c' }]) {
 			assert.deepEqual(parseFilter({ r: value }).clauses[0], { condition: { kind: 'equals', value }, kind: 'field', path: { field: 'r', raw: 'r', segments: [{ kind: 'field', text: 'r' }] } });
@@ -194,11 +215,12 @@ describe('mapValues() on a filter', () => {
 		assert.deepEqual(serialize(mapValues(filter, pathMatcher(['ownerId']), upper, { expr: true })), { $and: [{ $expr: { $eq: ['$ownerId', 'X'] } }] });
 	});
 
-	it('keeps a mapped element\'s condition a value: any document but a DBRef under $eq', () => {
+	it('keeps a mapped element\'s condition a value: any document under $eq, a DBRef too', () => {
 		const pull = parseUpdate({ $pull: { a: 5 } });
 
 		assert.deepEqual(serialize(mapValues(pull, () => true, () => ({ x: 1 }))), { $pull: { a: { $eq: { x: 1 } } } });
-		assert.deepEqual(serialize(mapValues(pull, () => true, () => ({ $id: 1, $ref: 'c' }))), { $pull: { a: { $id: 1, $ref: 'c' } } });
+		assert.deepEqual(serialize(mapValues(pull, () => true, () => ({ $id: 1, $ref: 'c' }))), { $pull: { a: { $eq: { $id: 1, $ref: 'c' } } } });
+		assert.deepEqual(serialize(mapValues(parseUpdate({ $pull: { a: JSON.parse('{"$ref": "c", "$id": 1}') } }), () => true, () => ({ $gt: 1 }))), { $pull: { a: JSON.parse('{"$ref": {"$gt": 1}, "$id": {"$gt": 1}}') } }, 'a DBRef\'s own field compares whole');
 		assert.deepEqual(serialize(mapValues(pull, () => true, () => [{ x: 1 }])), { $pull: { a: [{ x: 1 }] } });
 		assert.deepEqual(serialize(mapValues(parseFilter({ a: 5 }), () => true, () => ({ x: 1 }))), { a: { x: 1 } }, 'a field\'s own condition stays an equality');
 	});

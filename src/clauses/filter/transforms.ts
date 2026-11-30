@@ -9,9 +9,9 @@ import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
 import { isPlainObject } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { assertInValue, holdsDbRefKeys, isDbRef } from '../shared/values.js';
+import { assertInValue, holdsDbRefKeys } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
-import { assertAllValue } from './parse.js';
+import { assertAllValue, DbRefFields } from './parse.js';
 
 /** What a transform of filter values reaches: `expr` adds the constants an `$expr` compares a matched field with. */
 export interface FilterValueOptions {
@@ -67,8 +67,9 @@ function mapClause(clause: FilterClause, match: PathMatch, take: ValueTake, opti
 
 /**
  * `condition` mapped. A value compared whole goes back under `$eq` where it would read otherwise: a pattern, a document
- * that reads as operators, and, as an element's condition (`isElement`: a `$pull`'s, an `$elemMatch`'s), any document
- * but a DBRef, which reads as a filter on the element's fields.
+ * that reads as operators, and, as an element's condition (`isElement`: a `$pull`'s, an `$elemMatch`'s), any document,
+ * which reads as a filter on the element's fields, a DBRef too. A DBRef's own field (`$ref`, `$id`, `$db`) compares its
+ * value whole, whatever it is.
  */
 function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context, isElement = false): ConditionNode {
 	if (condition.kind === 'equals') {
@@ -77,8 +78,9 @@ function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatc
 		const value = takeValue(take, { context, op: '$eq', path, role: 'operand', value: condition.value });
 
 		if (Object.is(value, condition.value)) return condition;
+		if (DbRefFields.has(path.segments.at(-1)?.text ?? '')) return { kind: 'equals', value };
 
-		return (isPattern(value) && !isPattern(condition.value)) || (isElement ? isPlainObject(value) && !isDbRef(value) : readsAsOperators(value)) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
+		return (isPattern(value) && !isPattern(condition.value)) || (isElement ? isPlainObject(value) : readsAsOperators(value)) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
 	}
 
 	const ops = mapList(condition.ops, node => mapOperator(node, path, match, take, options, context));

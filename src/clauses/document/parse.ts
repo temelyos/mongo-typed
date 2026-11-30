@@ -7,12 +7,19 @@ import { parsedFrom } from '../shared/raw.js';
 import { assertRowFields, assertRowValue, valueKind } from '../shared/values.js';
 import { copyChecked } from '../shared/walk.js';
 
+/** Refuses an `_id` mongod refuses: a list or a regex. */
+function assertIdKind(id: unknown): void {
+	if (Array.isArray(id)) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type array');
+	if (id instanceof RegExp) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type regex');
+}
+
 /**
  * Refuses a key a stored document may not hold, in `value` at `path`: at its top, a field of the row, an unsafe one or a
  * `$`-prefixed one (which a replacement may not hold); in its `_id`, a `$`-prefixed one outside a DBRef. Every other
  * key is data, as mongod stores it.
  */
 function assertStorable(value: unknown, path: FieldPath): void {
+	if (path.raw === '_id') assertIdKind(value);
 	if (path.segments.length > 0) assertRowValue(path, value, path.raw, false);
 	else if (valueKind(value) === 'object') assertRowFields(value as object, '', false);
 }
@@ -49,10 +56,7 @@ export function parseDocumentTree(given: unknown, options: { resolve?: SegmentRe
 	// The document read is a copy: its values are the tree's own.
 	const raw = copyChecked(given, '', 'document') as Record<string, unknown>;
 
-	const id = raw['_id'];
-
-	if (Array.isArray(id)) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type array');
-	if (id instanceof RegExp) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type regex');
+	assertIdKind(raw['_id']);
 
 	const root: FieldPath = options.resolve ? { field: '', isDeclared: true, raw: '', segments: [] } : { field: '', raw: '', segments: [] };
 

@@ -53,28 +53,29 @@ export function assertGeoLiteral(value: unknown, path: string, operatorKeys: Rea
 
 /**
  * Refuses a `$`-prefixed key in `value`, at any depth, at `path`, which lies at or below a row's `_id`: mongod stores
- * no such key there, though it does anywhere else in a value. A DBRef alone may hold them, as mongod checks one there:
- * `$ref` (a string) and `$id` in that order, then `$db` (a string) if any. With `refIds`, as an update stores it, the
- * DBRef's `$id` is held to the same rule; an insert stores whatever it holds. A node held more than once is checked once.
+ * no such key there, though it does anywhere else in a value. A DBRef's keys alone may sit there, as mongod checks them
+ * (its probes): `$ref` (a string), `$id` straight after it, then `$db` (a string) straight after that, if any; fields
+ * may follow them. `asUpdate`, as an update stores the row (an upsert's seed too), also lets fields come before them
+ * and holds the `$id` to this rule; an insert stores the DBRef keys first only, its `$id` as it is. A node held more
+ * than once is checked once.
  */
-export function assertIdValue(value: unknown, path: string, refIds = true, checked = new WeakSet<object>()): void {
+export function assertIdValue(value: unknown, path: string, asUpdate = true, checked = new WeakSet<object>()): void {
 	if (Array.isArray(value)) {
 		if (checked.has(value)) return;
 		checked.add(value);
-		for (const [index, item] of value.entries()) assertIdValue(item, joinPath(path, String(index)), refIds, checked);
+		for (const [index, item] of value.entries()) assertIdValue(item, joinPath(path, String(index)), asUpdate, checked);
 		return;
 	}
 	if (!isPlainObject(value) || isBsonValue(value) || checked.has(value)) return;
 	checked.add(value);
 
-	if (isStoredDbRef(value)) {
-		if (refIds) assertIdValue(value['$id'], joinPath(path, '$id'), refIds, checked);
-		return;
-	}
+	const keys = Object.keys(value);
 
-	for (const [key, item] of ownEntries(value)) {
-		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', joinPath(path, key), `_id fields may not contain '$'-prefixed fields: ${key} is not valid for storage.`);
-		assertIdValue(item, joinPath(path, key), refIds, checked);
+	for (const [index, key] of keys.entries()) {
+		const at = joinPath(path, key);
+
+		if (key.startsWith('$') && !isIdDbRefKey(value, keys, index, asUpdate)) throw new ClauseError('OperatorSegment', at, `_id fields may not contain '$'-prefixed fields: ${key} is not valid for storage.`);
+		if (!key.startsWith('$') || (key === '$id' && asUpdate)) assertIdValue(value[key], at, asUpdate, checked);
 	}
 }
 
@@ -90,19 +91,19 @@ export function assertInValue(value: unknown, path: string): void {
  * Refuses a field `row`, a row stored whole at `at`, may not hold at its top: one named `__proto__`, `constructor` or
  * `prototype`, or `$`-prefixed (which a replacement may not hold); and in its `_id`, see {@link assertIdValue}.
  */
-export function assertRowFields(row: object, at: string, refIds: boolean): void {
+export function assertRowFields(row: object, at: string, asUpdate: boolean): void {
 	for (const [key, item] of ownEntries(row)) {
 		const path = joinPath(at, key);
 
 		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', path, `A document may not name a field '${key}'`);
 		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', path, `The dollar ($) prefixed field '${key}' in '${key}' is not valid for storage`);
-		if (key === '_id') assertIdValue(item, path, refIds);
+		if (key === '_id') assertIdValue(item, path, asUpdate);
 	}
 }
 
 /** Refuses `value`, stored at `path` of a row, where the path lies in the row's `_id` (see {@link assertIdValue}). */
-export function assertRowValue(path: FieldPath, value: unknown, at = path.raw, refIds = true): void {
-	if (path.segments[0]?.text === '_id') assertIdValue(value, at, refIds);
+export function assertRowValue(path: FieldPath, value: unknown, at = path.raw, asUpdate = true): void {
+	if (path.segments[0]?.text === '_id') assertIdValue(value, at, asUpdate);
 }
 
 /** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */
@@ -199,6 +200,19 @@ export function isDbRef(value: object): boolean {
 	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
 }
 
+/** Whether `keys[index]` of `value`, in a row's `_id`, is a DBRef's key in its place: see {@link assertIdValue}. */
+function isIdDbRefKey(value: Plain, keys: readonly string[], index: number, asUpdate: boolean): boolean {
+	const ref = keys.indexOf('$ref');
+	const isRef = ref >= 0 && typeof value['$ref'] === 'string' && keys[ref + 1] === '$id' && (asUpdate || ref === 0);
+
+	switch (keys[index]) {
+		case '$db': return isRef && index === ref + 2 && typeof value['$db'] === 'string';
+		case '$id': return isRef && index === ref + 1;
+		case '$ref': return isRef;
+		default: return false;
+	}
+}
+
 /**
  * Whether `value` reads as operators where a filter takes a value, as mongod's `isExpressionDocument` reads it: a plain
  * object whose first key starts with `$`, unless it holds both `$ref` and `$id`.
@@ -229,14 +243,6 @@ export function isSameNumber(a: unknown, b: unknown): boolean | undefined {
 	if (typeof left === 'string' || typeof right === 'string') return left === right;
 
 	return left.numerator * right.denominator === right.numerator * left.denominator;
-}
-
-/** A DBRef as mongod stores one in an `_id`: `$ref` (a string), `$id`, then `$db` (a string) if any, nothing else. */
-function isStoredDbRef(value: Plain): boolean {
-	const keys = Object.keys(value);
-
-	return keys[0] === '$ref' && keys[1] === '$id' && typeof value['$ref'] === 'string'
-		&& (keys.length === 2 || (keys.length === 3 && keys[2] === '$db' && typeof value['$db'] === 'string'));
 }
 
 /** The number `value` is as MongoDB compares numbers: a number, a bigint, or a BSON numeric, whatever its width. */

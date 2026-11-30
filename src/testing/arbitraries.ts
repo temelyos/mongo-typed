@@ -7,6 +7,7 @@ import type { PathSpace } from '../clauses/path-space.js';
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses/operators/expression.js';
 import { META_KEYWORDS } from '../clauses/operators/projection.js';
 import { defineField, isPlainObject } from '../clauses/shared/objects.js';
+import { isRegex } from '../clauses/shared/values.js';
 import { bsonStandIn } from './bson.js';
 import { INVALID_SEEDS, VALID_SEEDS } from './seeds.js';
 
@@ -392,7 +393,7 @@ function fieldPath(space?: PathSpace): fc.Arbitrary<string> {
 function isIdOperand(op: string, value: unknown): boolean {
 	const stored = isPlainObject(value) && Object.keys(value).length === 1 && '$literal' in value ? value['$literal'] : value;
 
-	return op !== '$push' && op !== '$addToSet' && !Array.isArray(stored) && !(stored instanceof RegExp);
+	return op !== '$push' && op !== '$addToSet' && !Array.isArray(stored) && !isRegex(stored);
 }
 
 function nest(depth: number): object {

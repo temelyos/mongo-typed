@@ -27,6 +27,19 @@ npm install mongo-typed
 yarn add mongo-typed
 ```
 
+## Entries
+
+| Import | Holds | Where |
+|---|---|---|
+| `mongo-typed` | the types (`Filter`, `Update`, pipelines, `Expr`, BSON types, JSON Schema) and their small helpers: the pipeline and find builders | client and server |
+| `mongo-typed/clauses` | the clause library: parsers, trees, queries, transforms, `serialize` (see Clauses) | server only |
+| `mongo-typed/clauses/zod` | `filterCodec`, `modelClauses` and `pathSpace`, the clause library read by a Zod model | server only |
+| `mongo-typed/testing` | fast-check arbitraries and differential helpers for the clause library | specs |
+
+The root entry reaches no clause code at run time, so a browser bundle importing the types and builders stays a few
+KB. The clause library is a full parser of MongoDB's grammars, about 155 KB minified (47 KB gzipped) whole: it belongs
+where clauses are checked, on the server, and importing the root never pulls it in.
+
 ## Usage
 
 ### Filter
@@ -195,9 +208,9 @@ class MyPipeline<T extends object> extends PipelineBuilder<T, MyTerminal> implem
 }
 ```
 
-## Clauses (2.0)
+## Clauses
 
-Beside the types, 2.0 reads Mongo clauses at run time: a filter, an update (operators or a pipeline), a projection, an
+`mongo-typed/clauses`, server only (see Entries). Beside the types, the library reads Mongo clauses at run time: a filter, an update (operators or a pipeline), a projection, an
 aggregation expression or a document is parsed into a typed tree, as mongod 8.0 reads it. Queries ask what a tree
 reads, writes or pins; transforms map its values and give back a tree that serialises exactly as given where
 untouched. The operator tables are MongoDB 8.0's documented ones, checked against mongod 8.0.17 (`MONGODB_VERSION`).
@@ -205,7 +218,7 @@ untouched. The operator tables are MongoDB 8.0's documented ones, checked agains
 ### Parsing
 
 ```ts
-import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from 'mongo-typed';
+import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, serialize } from 'mongo-typed/clauses';
 
 const filter = parseFilter({ status: 'open', 'lines.qty': { $gt: 1 } });
 const update = parseUpdate({ $set: { 'lines.$[l].qty': 2 } }, { arrayFilters: [{ 'l.sku': 'a' }] });
@@ -296,7 +309,7 @@ narrowing of projections) is read as they all were where they agree; where they 
 variable any binds, and as deep as the deepest sits.
 
 ```ts
-import { flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed';
+import { flatten, mapPaths, mergeProjections, moveEntry, narrowProjection, parseFilter, parseProjection, parseUpdate, pathMatcher, projectionOf, removeEntries, removeFromProjection, replaceClauses, serialize, setEntry, split, withoutOperator } from 'mongo-typed/clauses';
 
 const filter = parseFilter({ $and: [{ owner: 'u1' }, { status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] });
 
@@ -599,12 +612,12 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 or projection 200, an update document 198, an array filter 197, a document 180, an expression 200 (each operator two
 levels, its argument list counted).
 
-### `mongo-typed/zod`
+### `mongo-typed/clauses/zod`
 
-Needs `zod` (an optional peer).
+Needs `zod` (an optional peer). Server only, as the clause library it reads by is.
 
 ```ts
-import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/zod';
+import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/clauses/zod';
 
 const clauses = modelClauses(User); // every parser above, reading paths by the model
 clauses.parseFilter({ 'labels.2024': 'x' }); // a record key, not a position
@@ -650,13 +663,34 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
-### Changes in 2.2.0
+### Changes in 3.0.0
+
+3.0.0 splits the clause library out of the root entry, and takes keys inside values as mongod does.
+
+#### Entries
+
+The root entry, `mongo-typed`, holds the types and their helpers alone, as before 2.0: the clause library moved to
+`mongo-typed/clauses`, and `mongo-typed/zod` to `mongo-typed/clauses/zod` (see Entries). Importing the root no longer
+loads the clause parser, which a client bundling the types carried whole or in part. Neither library changes otherwise.
+
+Migrating from 2.x:
+
+- Import every clause symbol from `mongo-typed/clauses` in place of `mongo-typed`: the parsers (`parseFilter`,
+  `parseUpdate`, ...), `serialize`, the queries, the transforms, `ClauseError` and `isClauseError`, the operator tables
+  (`FILTER_OPERATORS`, `MAX_DEPTH`, `MONGODB_VERSION`, ...) and the tree types (`FilterTree`, `FieldPath`, ...).
+  `mongo-typed` no longer exports them, values or types.
+- Import `filterCodec`, `modelClauses` and `pathSpace` (and their types) from `mongo-typed/clauses/zod` in place of
+  `mongo-typed/zod`, which no longer resolves.
+- `Filter`, `Update`, `Expr`, the pipeline and find builders, the BSON and JSON Schema types stay in `mongo-typed`.
+  `mongo-typed/testing` is unchanged.
+
+#### Keys in values
 
 A value a clause stores or compares whole may hold `$`-prefixed keys and keys named `__proto__`, `constructor` or
 `prototype`, as mongod 8.0 stores and compares them: `$set: { typeData: { constructor: 'Acme', $budget: '50000' } }`
-parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a documented decided refusal; 2.2.0 narrows that refusal
-to where such a key is a path or a row's field, not data. It is a minor release: it reverses a documented refusal,
-takes more through `filterCodec`, `untrusted` too, and changes the code of some refusals (below).
+parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a documented decided refusal; 3.0.0 narrows that refusal
+to where such a key is a path or a row's field, not data. It reverses a documented refusal, takes more through
+`filterCodec`, `untrusted` too, and changes the code of some refusals (below).
 
 - Taken now, at any depth: the values of `$set`, `$setOnInsert`, `$max`, `$min`, `$unset`; a `$push`'s or
   `$addToSet`'s element and those of `$each`; `$pullAll`'s elements and a `$pull`'s value; an inserted document's
@@ -726,7 +760,7 @@ takes more through `filterCodec`, `untrusted` too, and changes the code of some 
 Refusals that change for a clause 2.1.0 refused too, by what it holds, code and path (an API that maps either to its
 own error keys sees these):
 
-| What the clause holds | 2.1.0 | 2.2.0 |
+| What the clause holds | 2.1.0 | 3.0.0 |
 |---|---|---|
 | a `$in` or `$nin` element led by a `$` key, not a DBRef (a `$pull`'s too) | `OperatorSegment` at `a.$in.1.$gt` | `InvalidOperand` at `a.$in.1` |
 | an `$all` element led by an operator | `OperatorSegment` at the key | `InvalidOperand` at `a.$all.1` |
@@ -787,7 +821,7 @@ Two additions. A call that names neither reads, writes and refuses as in 2.0.1; 
 
 ### Breaking changes from 1.x
 
-- `objFilter` (`mongo-typed/zod`) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
+- `objFilter` (`mongo-typed/zod`, `mongo-typed/clauses/zod` from 3.0) is `filterCodec`; its `forbiddenFields` option is `forbiddenPaths`. With it, every
   `$expr` is refused, as before, and `$text` taken, as before; a filter mixing operators with fields, an unknown
   operator, an unsafe or `$`-prefixed segment, or a top-level `__proto__` is now refused, as are the operands mongod
   8.0 refuses.
@@ -801,7 +835,7 @@ Two additions. A call that names neither reads, writes and refuses as in 2.0.1; 
 - Update types — stable
 - Aggregation pipeline — stable
 - Find / FindById builders — stable
-- Clause parsing, queries and transforms, `mongo-typed/zod`, `mongo-typed/testing` — new in 2.0
+- Clause parsing, queries and transforms (`mongo-typed/clauses`, `mongo-typed/clauses/zod`), `mongo-typed/testing` — new in 2.0, their own entries from 3.0
 - Actively maintained
 
 ## Contributing

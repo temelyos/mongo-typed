@@ -683,6 +683,9 @@ Migrating from 2.x:
   `mongo-typed/zod`, which no longer resolves.
 - `Filter`, `Update`, `Expr`, the pipeline and find builders, the BSON and JSON Schema types stay in `mongo-typed`.
   `mongo-typed/testing` is unchanged.
+- The subpath entries resolve through `exports` alone: there is no `typesVersions` fallback. TypeScript needs
+  `moduleResolution` `node16`, `nodenext` or `bundler` to find `mongo-typed/clauses` and its types (`node`, or `node10`,
+  finds neither), and a test runner or bundler must read `exports` (Jest from 28 does, with its default conditions).
 
 #### No side effects
 
@@ -743,6 +746,8 @@ to where such a key is a path or a row's field, not data. It reverses a document
     (`{ x, $ref, $id }`) and holds the DBRef's `$id` to the rule, as mongod does, where an insert stores any `$id`.
   - an `_id` that is a list or a regex, a BSON one too, wherever a row gets it: a document, a value an update or a
     pipeline's constant stores at `_id`, an upsert's seed (`InvalidClause`). A list or a regex below it is stored.
+    A `$push` or `$addToSet` onto `_id` itself, which would make it a list, is refused as mongod refuses it whatever
+    the row; below it (`_id.k`), an element holding a `$` key is.
   - a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and `$id` (`InvalidOperand`, "cannot nest $
     under $in").
   - an `$all` element led by an operator mongod reads it as (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`,
@@ -783,7 +788,8 @@ to where such a key is a path or a row's field, not data. It reverses a document
   `Segment['kind']` exhaustively must add the case.
 - `mongo-typed/testing` adds `arbKeyedValue`, values whose objects hold those keys, `__proto__` as an own key among
   them. It is opt-in (pass it as `values`, or place it yourself); `arbValue` and every arbitrary's default draws are
-  unchanged.
+  unchanged, but for `arbUpdate`, which no longer draws an update storing a list or a regex at `_id`, or pushing onto
+  it (under one in a hundred of its draws), as those are no valid update now.
 - A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
 
 Refusals that change for a clause 2.1.0 refused too, by what it holds, code and path (an API that maps either to its
@@ -810,7 +816,8 @@ Newly refused, which 2.1.0 took, each at a path naming its stage (`0.$replaceWit
 with a field named `__proto__`, `constructor` or `prototype` or led by `$`. Newly refused too: an `_id` DBRef whose keys
 sit out of mongod's places (`{ $id, $ref }`, `{ $ref, x, $id }`, `{ $db, $ref, $id }`), or whose `$ref` or `$db` isn't a
 string; an update's or a seed's `_id` DBRef whose `$id` holds a `$` key; an `_id` of a list or a regex that an update,
-a pipeline's constant or a seed stores (`$setOnInsert: { _id: [1] }`), and a BSON regex as a document's `_id`; a
+a pipeline's constant or a seed stores (`$setOnInsert: { _id: [1] }`), a `$push` or `$addToSet` onto `_id`, and a
+BSON regex as a document's `_id`; a
 `$pull` of `{ $not: {…} }` or `{ $maxDistance: 1 }`, as above.
 
 ### Changes in 2.1.0

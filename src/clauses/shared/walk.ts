@@ -3,7 +3,7 @@ import type { ValueTake } from '../sites.js';
 
 import { ClauseError } from '../errors.js';
 import { described, holdsBrand, TreeAsClause } from './brand.js';
-import { defineField, isPlainObject, Plain } from './objects.js';
+import { bsonType, defineField, isPlainObject, kindOf, Plain } from './objects.js';
 
 /**
  * How many levels a clause of each grammar may nest, each object and list one level, as mongod 8.0.17 takes it (its
@@ -15,16 +15,8 @@ export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, fil
 
 export type DepthGrammar = keyof typeof MAX_DEPTH;
 
-/**
- * Refuses `list` at its first hole, an index it doesn't own: BSON holds no sparse list, so no clause is one, and a
- * list's `length` may promise far more elements than it holds. A dense list costs one pass; the walks over clauses
- * check as they go, with {@link sparseList}.
- */
-export function assertDense(list: readonly unknown[], at: string): void {
-	for (let index = 0; index < list.length; index++) {
-		if (!Object.hasOwn(list, index)) throw sparseList(at, index);
-	}
-}
+/** Where a list is read: in a clause, at `at`; or as a caller's option or argument, `name` of `caller`. See {@link assertList}. */
+export type ListSite = { at: string } | { caller: string, name: string };
 
 /**
  * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MAX_DEPTH}, or where one holds itself. The walk
@@ -33,6 +25,27 @@ export function assertDense(list: readonly unknown[], at: string): void {
  */
 export function assertDepth(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): void {
 	walkDepth(raw, at, grammar, outerDepth);
+}
+
+/**
+ * Refuses `list` where it is no list, or at its first hole, an index it doesn't own: BSON holds no sparse list, and a
+ * list's `length` may promise far more elements than it holds. A list of a clause (`{ at }`, an update's array filters)
+ * is refused as the clause is, with a `ClauseError` (`InvalidClause`, `SparseArray`); a list a caller hands as an option
+ * or argument (`{ caller, name }`) with a `TypeError`, a programmer's mistake. A dense list costs one pass; the walks
+ * over clauses check as they go, with {@link sparseList}.
+ */
+export function assertList(list: unknown, site: ListSite): asserts list is readonly unknown[] {
+	const isClause = 'at' in site;
+
+	if (!Array.isArray(list)) {
+		throw isClause ? new ClauseError('InvalidClause', site.at, `${site.at} must be a list, got ${bsonType(list)}`) : new TypeError(`${site.caller}: expected ${site.name} to be a list, got ${kindOf(list)}`);
+	}
+
+	for (let index = 0; index < list.length; index++) {
+		if (Object.hasOwn(list, index)) continue;
+
+		throw isClause ? sparseList(site.at, index) : new TypeError(`${site.caller}: expected ${site.name} to be a list without holes, found one at ${index}`);
+	}
 }
 
 /**
@@ -142,6 +155,15 @@ export function mapList<T>(list: readonly T[], map: (item: T, index: number) => 
 	}
 
 	return result ?? list;
+}
+
+/** `list`, refused as {@link assertList} refuses it, where given: `undefined` or a JavaScript caller's `null` is none. */
+export function optionalList<TItem>(list: null | readonly TItem[] | undefined, site: ListSite): readonly TItem[] | undefined {
+	const given = list ?? undefined;
+
+	if (given !== undefined) assertList(given, site);
+
+	return given;
 }
 
 function setField(target: Plain, key: string, value: unknown): void {

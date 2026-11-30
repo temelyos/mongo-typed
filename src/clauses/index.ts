@@ -27,7 +27,7 @@ import { serializeProjection } from './projection/serialize.js';
 import { asCaller, assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
 import { bsonType, isPlainObject, kindOf } from './shared/objects.js';
 import { sourceOf, TreeOptions } from './shared/raw.js';
-import { assertDense, copyChecked, copyOut } from './shared/walk.js';
+import { assertList, copyChecked, copyOut, optionalList } from './shared/walk.js';
 import { holdsDeferred as clauseHoldsDeferred, withoutFilterOperator } from './structural/filters.js';
 import { projectionOfPaths } from './structural/projections.js';
 import { withoutUpdateOperator } from './structural/updates.js';
@@ -288,7 +288,9 @@ export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
 
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
 export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
-	return asCaller('parseDocument', () => finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, treeOptions(options)));
+	const readAs = treeOptions('parseDocument', options);
+
+	return asCaller('parseDocument', () => finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, readAs));
 }
 /**
  * `raw` read as an aggregation expression. Alone, a parse can't know what it sits in: it counts it one level down, below
@@ -296,9 +298,10 @@ export function parseDocument<TSchema extends object = any>(raw: unknown, option
  * deeper (inside a document, a `$lookup` pipeline), so the depth mongod refuses at is the one the parse refuses at.
  */
 export function parseExpression(raw: unknown, options: ExpressionParseOptions = {}): ExpressionNode {
+	const readAs = treeOptions('parseExpression', options);
 	const copy = asCaller('parseExpression', () => copyChecked(raw, '', 'expression', options.outerDepth));
 
-	return finished(parseExpressionNode(copy, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) }), treeOptions(options));
+	return finished(parseExpressionNode(copy, { at: '', resolve: options.resolve, variables: variablesInScope(options.variables) }), readAs);
 }
 /** `raw` read as a filter; `TSchema` types {@link serialize}'s result. */
 export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema> | unknown, options: FilterParseOptions = {}): FilterTree<TSchema> {
@@ -306,47 +309,53 @@ export function parseFilter<TSchema extends object = any>(raw: ObjFilter<TSchema
 
 	if (spare !== undefined && typeof spare !== 'function') throw new TypeError(`parseFilter: expected defer.spare to be a function, got ${kindOf(spare)}`);
 
+	const readAs = treeOptions('parseFilter', options);
 	const copy = asCaller('parseFilter', () => copyChecked(raw, '', 'filter', options.outerDepth));
 	const tree = parseFilterTree(copy, { at: '', defer: options.defer, grammar: 'filter', prefix: [], resolve: options.resolve, variables: variablesInScope(options.variables) }) as FilterTree<TSchema>;
 
 	assertQueryPlan(tree);
 
-	return finished(tree, treeOptions(options));
+	return finished(tree, readAs);
 }
 /** `raw` read as a find's projection, or with `grammar: 'aggregation'` as a `$project` stage's. */
 export function parseProjection(raw: unknown, options: ProjectionParseOptions = {}): ProjectionTree {
-	return finished(parseProjectionTree(asCaller('parseProjection', () => copyChecked(raw, '', 'projection')), options), treeOptions(options));
+	const readAs = treeOptions('parseProjection', options);
+
+	return finished(parseProjectionTree(asCaller('parseProjection', () => copyChecked(raw, '', 'projection')), options), readAs);
 }
-/** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with. */
+/** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with: a list, `null` read as none, as mongod reads it. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
+	const readAs = treeOptions('parseUpdate', options);
 	const copy = asCaller('parseUpdate', () => copyChecked(raw, '', 'update'));
 
-	assertDense(options.arrayFilters ?? [], 'arrayFilters');
+	// The statement's shape, then the array filters (a list, `null` taken as none), then the rest: mongod checks an
+	// update's fields in the order the command lists them, and the driver writes `u` before `arrayFilters`.
+	if (!Array.isArray(copy) && !isPlainObject(copy)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(copy)}`);
 
-	const arrayFilters = asCaller('parseUpdate', () => options.arrayFilters?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter')));
+	const given = optionalList(options.arrayFilters, { at: 'arrayFilters' });
+	const arrayFilters = asCaller('parseUpdate', () => given?.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter')));
 	const read = { ...options, ...(arrayFilters && { arrayFilters }) };
 
-	if (Array.isArray(copy)) return finished(parsePipelineUpdate(copy, read) as UpdateTree<TSchema>, treeOptions(options));
-	if (!isPlainObject(copy)) throw new ClauseError('InvalidClause', '', `An update must be an object of operators or a pipeline, got ${bsonType(copy)}`);
+	if (Array.isArray(copy)) return finished(parsePipelineUpdate(copy, read) as UpdateTree<TSchema>, readAs);
 
-	const tree = parseOperatorUpdate(copy, read);
+	const tree = parseOperatorUpdate(copy as Record<string, unknown>, read);
 
 	if (options.upsert) assertUpsertDepth(tree);
 
-	return finished(tree as UpdateTree<TSchema>, treeOptions(options));
+	return finished(tree as UpdateTree<TSchema>, readAs);
 }
 /**
  * A projection keeping each of `paths` (one covering another keeps the outer), `_id` shown: a find's, or with
- * `grammar: 'aggregation'` a `$project` stage's.
+ * `grammar: 'aggregation'` a `$project` stage's. `paths` that is no list is a `TypeError`.
  */
 export function projectionOf(paths: readonly (FieldPath | string)[], options: ProjectionParseOptions = {}): ProjectionTree {
+	assertList(paths, { caller: 'projectionOf', name: 'paths' });
+
 	return projectionOfPaths(paths, options);
 }
 
 function readArrayFilterList(raw: unknown): ArrayFilterEntry[] {
-	if (!Array.isArray(raw)) throw new ClauseError('InvalidClause', 'arrayFilters', `arrayFilters must be a list, got ${bsonType(raw)}`);
-
-	assertDense(raw, 'arrayFilters');
+	assertList(raw, { at: 'arrayFilters' });
 
 	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
 
@@ -388,14 +397,19 @@ export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unk
 	});
 }
 
-/** How a tree was read, as a transform reads what it adds: the options a parse was given that say how. */
-function treeOptions(options: FilterParseOptions & UpdateParseOptions): TreeOptions {
+/**
+ * How a tree was read, as a transform reads what it adds: the options a parse was given that say how. `variables`
+ * that is no list is `caller`'s `TypeError`, before anything in the clause.
+ */
+function treeOptions(caller: string, options: FilterParseOptions & UpdateParseOptions): TreeOptions {
+	const variables = optionalList(options.variables, { caller, name: 'variables' });
+
 	return {
 		...(options.outerDepth !== undefined && { outerDepth: options.outerDepth }),
 		...(options.resolve && { resolve: options.resolve }),
 		...(options.upsert && { upsert: true }),
 		// The caller's list is copied: the tree's options are its own.
-		...(options.variables && { variables: [...options.variables] })
+		...(variables && { variables: [...variables] })
 	};
 }
 
@@ -413,11 +427,14 @@ function unread(caller: string, tree: unknown): never {
  *   path names any longer is dropped, as mongod refuses an unused one; an update of operators left with none comes
  *   back `undefined`, since `{}` would replace the row: the caller skips the write. A pipeline left empty changes
  *   nothing, and stays.
+ * `op` that is neither a name nor a list of them (`null` included) is a `TypeError`.
  */
 export function withoutOperator<TFilter extends FilterTree>(tree: TFilter, op: readonly string[] | string): TFilter;
 export function withoutOperator<TUpdate extends UpdateTree>(tree: TUpdate, op: readonly string[] | string): TUpdate | undefined;
 export function withoutOperator(tree: FilterTree | UpdateTree, op: readonly string[] | string): FilterTree | undefined | UpdateTree {
 	assertTree('withoutOperator', tree, 'filter', 'update');
+
+	if (typeof op !== 'string') assertList(op, { caller: 'withoutOperator', name: 'op' });
 
 	const ops: ReadonlySet<string> = new Set(typeof op === 'string' ? [op] : op);
 

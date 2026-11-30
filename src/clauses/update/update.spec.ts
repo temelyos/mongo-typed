@@ -5,7 +5,7 @@ import type { ClauseErrorCode } from '../errors.js';
 import type { FilterTree } from '../filter/nodes.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { canonical, comparisons, documentValues, equalityPins, mapPaths, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
+import { canonical, comparisons, documentValues, equalityPins, mapPaths, mapValues, parseArrayFilters, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {
 	assert.throws(() => parseUpdate(update, { arrayFilters }), { code, ...(message !== undefined && { message }) }, JSON.stringify(update));
@@ -173,6 +173,26 @@ describe('the row an update stores', () => {
 		refuses({ $set: { 'a.$[e]': 1 }, b: 1 }, 'InvalidIdentifier', undefined, [{ 'E.x': 1 }]);
 		refuses({}, 'InvalidClause', 'Each array filter must be an object', [1]);
 		refuses({ $set: { 'a.$[f]': 1 } }, 'MissingArrayFilter', undefined, [{ 'e.x': 1 }]);
+	});
+
+	it('refuses arrayFilters that is no list as parseArrayFilters does, after the statement\'s shape and before the rest, in the driver\'s order', () => {
+		for (const [arrayFilters, type] of [[{ e: 1 }, 'object'], [{}, 'object'], [{ 0: { e: 1 }, length: 1 }, 'object'], [{ length: 2 }, 'object'], ['e', 'string'], [1, 'int'], [1.5, 'double'], [true, 'bool']] as const) {
+			const refusal = { code: 'InvalidClause', message: `arrayFilters must be a list, got ${type}`, path: 'arrayFilters' };
+
+			for (const update of [{ $set: { 'a.$[e]': 1 } }, { $set: { a: 1 } }, [{ $set: { a: 1 } }], { $foo: { a: 1 } }, {}]) {
+				assert.throws(() => parseUpdate(update, { arrayFilters: arrayFilters as never }), refusal, JSON.stringify([update, arrayFilters]));
+			}
+			assert.throws(() => parseArrayFilters(arrayFilters), refusal);
+		}
+		// The driver writes `u` before `arrayFilters`, and mongod checks them in that order (FailedToParse, not
+		// TypeMismatch). The probes compare only accepted or refused, so the order is pinned here.
+		assert.throws(() => parseUpdate(5, { arrayFilters: { e: 1 } as never }), { code: 'InvalidClause', message: 'An update must be an object of operators or a pipeline, got int', path: '' });
+	});
+
+	it('reads null arrayFilters as none, as mongod does', () => {
+		assert.doesNotThrow(() => parseUpdate({ $set: { a: 1 } }, { arrayFilters: null as never }));
+		assert.doesNotThrow(() => parseUpdate([{ $set: { a: 1 } }], { arrayFilters: null as never }));
+		refuses({ $set: { 'a.$[e]': 1 } }, 'MissingArrayFilter', 'No array filter found for identifier \'e\' in path \'a.$[e]\'', null as never);
 	});
 });
 

@@ -184,7 +184,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundSix(),
 		...roundSeven(),
 		...roundEight(),
-		...roundNine()
+		...roundNine(),
+		...roundTen()
 	];
 }
 
@@ -369,6 +370,25 @@ function roundSix(): ProbeCase[] {
 		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name, raw })),
 		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name, raw }))
 	];
+}
+
+/** arrayFilters that is no list (mongod: TypeMismatch, before the statement's operators), or `null` (read as none). */
+function roundTen(): ProbeCase[] {
+	const updates: [string, unknown, unknown][] = [
+		['arrayFilters an object', { $set: { 'a.$[e]': 1 } }, { e: 1 }],
+		['arrayFilters an empty object', { $set: { a: 1 } }, {}],
+		['arrayFilters an object holding an index and a length', { $set: { 'a.$[e]': 1 } }, { 0: { e: 1 }, length: 1 }],
+		['arrayFilters a string', { $set: { a: 1 } }, 'e'],
+		['arrayFilters a number', { $set: { a: 1 } }, 1],
+		['arrayFilters a boolean', { $set: { a: 1 } }, true],
+		['arrayFilters an object, a pipeline', [{ $set: { a: 1 } }], { e: 1 }],
+		['arrayFilters an object, an unknown operator', { $foo: { a: 1 } }, { e: 1 }],
+		['arrayFilters an object, the statement a number', 5, { e: 1 }],
+		['arrayFilters null', { $set: { a: 1 } }, null],
+		['arrayFilters null, an identifier used', { $set: { 'a.$[e]': 1 } }, null]
+	];
+
+	return updates.map(([name, raw, arrayFilters]) => ({ arrayFilters: arrayFilters as object[], grammar: 'update' as const, name, raw }));
 }
 
 /** The last round's probes: patterns, languages, DBRefs, depths and operands. */

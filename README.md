@@ -663,6 +663,30 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
+### Changes in 3.0.1
+
+A list given as something other than a list used to throw a raw `TypeError` (`options.arrayFilters?.map is not a
+function`, `renames.entries is not a function`), or was silently ignored, or read letter by letter. Each is now refused
+by name.
+
+Where the list is part of the clause mongod judges, it is a `ClauseError` `InvalidClause`, path `arrayFilters`,
+`arrayFilters must be a list, got <type>`:
+
+- `parseUpdate`'s `arrayFilters` (`modelClauses`' too), as `parseArrayFilters` already refused it. mongod refuses it
+  with `TypeMismatch`. It is checked after the statement's shape and before anything else in the statement: mongod
+  checks an update's fields in the order the command lists them, and the driver writes `u` before `arrayFilters`.
+  `null` still reads as none, as mongod reads it.
+
+Where the list is the caller's option or argument, it is a `TypeError`, a programmer's mistake, never a `ClauseError`:
+`<function>: expected <name> to be a list, got <kind>`. A list with holes there is the same `TypeError` (`… to be a list
+without holes, found one at <index>`), where 3.0.0 gave a `ClauseError` `SparseArray`.
+
+- Every parse's `variables` (`modelClauses`' too). `null` reads as none. It is read before the clause, so a bad
+  `variables` is reported before anything wrong in the clause.
+- `filterCodec`'s `forbiddenPaths`, which forbade nothing when given an object. `null` reads as none.
+- The `paths` of `mongo-typed/testing`'s arbitraries. `null` reads as none.
+- `pathMatcher(paths)` (`modelClauses`' too), `projectionOf(paths)`, `mapPaths(tree, renames)`, and
+  `withoutOperator(tree, op)` given neither a name nor a list. `null` is refused for each of these.
 ### Changes in 3.0.0
 
 3.0.0 splits the clause library out of the root entry, and takes keys inside values as mongod does.

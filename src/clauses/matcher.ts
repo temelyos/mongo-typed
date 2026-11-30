@@ -1,6 +1,6 @@
 import { ClauseError } from './errors.js';
 import { FieldPath, parsePath, Segment } from './path.js';
-import { assertDense } from './shared/walk.js';
+import { assertList } from './shared/walk.js';
 
 /** Which paths a query or transform acts on: a matcher, or a test of each path. */
 export type PathMatch = ((path: FieldPath) => boolean) | PathMatcher;
@@ -59,10 +59,11 @@ export function matches(match: PathMatch, path: FieldPath): boolean {
  * A matcher for `paths`, compared field by field: positions, indexes and positional operators name no field, so
  * `lines.productId` matches `lines.0.productId` and `lines.$[e].productId`; digits nothing told apart (`digits`
  * segments, on either side) are tried both as a position and as a key. A string is read as an update path without
- * a schema; `modelClauses(model).pathMatcher` reads it by the model.
+ * a schema; `modelClauses(model).pathMatcher` reads it by the model. `paths` that is no list, or one with holes, is a
+ * `TypeError`.
  */
 export function pathMatcher(paths: readonly (FieldPath | string)[], options: PathMatcherOptions = {}): PathMatcher {
-	assertDense(paths, 'paths');
+	assertList(paths, { caller: 'pathMatcher', name: 'paths' });
 
 	const targets = paths.map(entry => (typeof entry === 'string' ? parsePath(entry, 'update') : entry));
 	const relations = accepted[options.relation ?? 'exact'];

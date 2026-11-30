@@ -7,7 +7,6 @@ import { FieldPath, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { bsonClass, isBsonValue, isDbRef, numericValue } from '../shared/values.js';
-import { assertDense } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /** A `Map` read as the document BSON sends it as; a plain object as it is. */
@@ -20,10 +19,11 @@ export interface ExpressionScope {
 	variables?: ReadonlySet<string>
 }
 
-/** The variables in scope: the system ones, and `bound` by what the expression sits in (a `$lookup`'s `let`). */
+/**
+ * The variables in scope: the system ones, and `bound` by what the expression sits in (a `$lookup`'s `let`): a list the
+ * public parses have checked, or a tree's own copy.
+ */
 export function variablesInScope(bound?: readonly string[]): ReadonlySet<string> | undefined {
-	if (bound) assertDense(bound, 'variables');
-
 	return bound && bound.length > 0 ? new Set([...SystemVariables, ...bound]) : undefined;
 }
 

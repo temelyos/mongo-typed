@@ -8,10 +8,14 @@ import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses
 import { META_KEYWORDS } from '../clauses/operators/projection.js';
 import { defineField, isPlainObject } from '../clauses/shared/objects.js';
 import { isRegex } from '../clauses/shared/values.js';
+import { optionalList } from '../clauses/shared/walk.js';
 import { bsonStandIn } from './bson.js';
 import { INVALID_SEEDS, VALID_SEEDS } from './seeds.js';
 
-/** What every arbitrary takes: a model's own paths in place of generic ones, and values in place of the generic ones. */
+/**
+ * What every arbitrary takes: a model's own paths in place of generic ones, and values in place of the generic ones.
+ * `paths` that is no list is a `TypeError`; `null` reads as none.
+ */
 export interface ArbitraryOptions {
 	paths?: PathSpace,
 	values?: fc.Arbitrary<unknown>
@@ -157,7 +161,8 @@ function arbCondition(element: fc.Arbitrary<Record<string, unknown>>, values: fc
 /** A document to insert: nested objects and lists, with digit, unicode and empty keys and no-prototype objects. */
 export function arbDocument(options: ArbitraryOptions = {}): fc.Arbitrary<Record<string, unknown>> {
 	const values = options.values ?? arbValue;
-	const keys = options.paths ? fc.constantFrom(...options.paths.filter(({ path }) => !path.includes('.')).map(({ path }) => path), ...FIELD_NAMES.slice(1)) : valueKey.filter(key => key !== '_id');
+	const space = optionalList(options.paths, { caller: 'arbDocument', name: 'paths' });
+	const keys = space ? fc.constantFrom(...space.filter(({ path }) => !path.includes('.')).map(({ path }) => path), ...FIELD_NAMES.slice(1)) : valueKey.filter(key => key !== '_id');
 
 	return fc.dictionary(keys, values, { maxKeys: 4 });
 }
@@ -166,7 +171,7 @@ export function arbDocument(options: ArbitraryOptions = {}): fc.Arbitrary<Record
 export function arbExpression(options: ArbitraryOptions & { maxDepth?: number } = {}): fc.Arbitrary<unknown> {
 	const maxDepth = options.maxDepth ?? 3;
 	const operators = Object.keys(EXPR_OPERATORS) as ExprOperatorName[];
-	const paths = fieldPath(options.paths);
+	const paths = fieldPath(optionalList(options.paths, { caller: 'arbExpression', name: 'paths' }));
 	const leaf = fc.oneof(
 		paths.map(path => `$${path}`),
 		fc.constantFrom('$$ROOT', '$$CURRENT.total', '$$NOW', '$$REMOVE', '$$ROOT.owner.name'),
@@ -198,7 +203,7 @@ export function arbExpression(options: ArbitraryOptions & { maxDepth?: number } 
  */
 export function arbFilter(options: ArbitraryOptions & { maxDepth?: number } = {}): fc.Arbitrary<Record<string, unknown>> {
 	const maxDepth = options.maxDepth ?? 2;
-	const paths = fieldPath(options.paths);
+	const paths = fieldPath(optionalList(options.paths, { caller: 'arbFilter', name: 'paths' }));
 	const values = options.values ?? arbValue;
 	const build = (depth: number): fc.Arbitrary<Record<string, unknown>> => {
 		const condition = arbCondition(depth < maxDepth ? build(depth + 1) : fc.constant({ name: 'x' }), values);
@@ -266,7 +271,7 @@ export function arbInvalid(): fc.Arbitrary<InvalidClause> {
  * `a.-1`, `__proto__`, `$where`, `$`, very long paths), which a parse may refuse.
  */
 export function arbPath(options: ArbitraryOptions & { edge?: boolean, grammar?: 'filter' | 'update' } = {}): fc.Arbitrary<string> {
-	const base = fieldPath(options.paths);
+	const base = fieldPath(optionalList(options.paths, { caller: 'arbPath', name: 'paths' }));
 	const positional = options.grammar === 'update'
 		? fc.tuple(base, fc.constantFrom('$', '$[]'), field).map(segments => segments.join('.'))
 		: base;
@@ -291,7 +296,8 @@ export function arbProjection(options: ArbitraryOptions = {}): fc.Arbitrary<Reco
 		fc.constant({ $add: ['$total', 1] })
 	);
 	const excluded = fc.oneof(fc.constantFrom(0, false), fc.integer({ max: 5, min: 1 }).map(slice => ({ $slice: slice })), fc.constant({ $elemMatch: { qty: 1 } }));
-	const keys = options.paths ? fc.uniqueArray(fc.constantFrom(...options.paths.filter(({ path }) => !path.includes('.')).map(({ path }) => path)), { maxLength: 4, minLength: 1 }) : fc.uniqueArray(field, { maxLength: 4, minLength: 1 });
+	const space = optionalList(options.paths, { caller: 'arbProjection', name: 'paths' });
+	const keys = space ? fc.uniqueArray(fc.constantFrom(...space.filter(({ path }) => !path.includes('.')).map(({ path }) => path)), { maxLength: 4, minLength: 1 }) : fc.uniqueArray(field, { maxLength: 4, minLength: 1 });
 
 	return fc.oneof(
 		fc.tuple(keys, fc.array(included, { maxLength: 4, minLength: 4 })).map(([names, values]) => Object.fromEntries(names.map((name, index) => [name, values[index]]))),
@@ -304,6 +310,7 @@ export function arbProjection(options: ArbitraryOptions = {}): fc.Arbitrary<Reco
  * in `$or`), and pipelines of `$set`, `$addFields`, `$unset`, `$project` and `$replaceWith`. No two paths conflict.
  */
 export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCase> {
+	const space = optionalList(options.paths, { caller: 'arbUpdate', name: 'paths' });
 	const values = options.values ?? arbValue;
 	const operand: Record<string, fc.Arbitrary<unknown>> = {
 		$addToSet: fc.oneof(scalar, fc.array(scalar, { maxLength: 2 }).map(each => ({ $each: each }))),
@@ -321,7 +328,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 		$setOnInsert: values,
 		$unset: fc.constantFrom('', 1, true)
 	};
-	const names = fieldPath(options.paths);
+	const names = fieldPath(space);
 	const entry = fc.constantFrom(...Object.keys(operand), '$rename').chain(op => (op === '$rename' ? fc.constant([op, 'renamed'] as const) : operand[op]!.map(value => [op, value] as const)));
 	// No row's `_id` is a list or a regex, nor pushed onto: mongod refuses both whatever the row.
 	const statedEntry = fc.tuple(names, entry).filter(([name, [op, value]]) => name !== '_id' || isIdOperand(op, value));
@@ -332,7 +339,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 
 		return { update };
 	});
-	const positional = fc.tuple(arrayPath(options.paths), fc.constantFrom('$', '$[]', '$[e]'), scalar, fc.boolean()).map(([[list, child], segment, value, isOr]): UpdateCase => {
+	const positional = fc.tuple(arrayPath(space), fc.constantFrom('$', '$[]', '$[e]'), scalar, fc.boolean()).map(([[list, child], segment, value, isOr]): UpdateCase => {
 		const update = { $set: { [child === undefined ? `${list}.${segment}` : `${list}.${segment}.${child}`]: value } };
 
 		if (segment !== '$[e]') return { update };
@@ -343,7 +350,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	});
 	const expression = arbExpression({ ...options, maxDepth: 2 });
 	// A stage reads every segment as a field name: the model's paths, positions left out; no two under one field.
-	const stagePath = options.paths ? fieldPath(options.paths).filter(path => !path.split('.').some(segment => /^\d+$/.test(segment))) : field;
+	const stagePath = space ? fieldPath(space).filter(path => !path.split('.').some(segment => /^\d+$/.test(segment))) : field;
 	const firstField = (path: string) => path.split('.')[0]!;
 	const pipeline = fc.array(fc.oneof(
 		fc.uniqueArray(fc.tuple(stagePath, expression).filter(([name, value]) => name !== '_id' || isIdOperand('$set', value)), { maxLength: 3, minLength: 1, selector: ([name]) => firstField(name) }).chain(fields => fc.constantFrom('$set', '$addFields').map(stage => ({ [stage]: Object.fromEntries(fields) }))),

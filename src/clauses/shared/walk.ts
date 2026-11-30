@@ -4,7 +4,6 @@ import type { ValueTake } from '../sites.js';
 import { ClauseError } from '../errors.js';
 import { described, holdsBrand, TreeAsClause } from './brand.js';
 import { defineField, isPlainObject, Plain } from './objects.js';
-import { assertLiteral } from './values.js';
 
 /**
  * How many levels a clause of each grammar may nest, each object and list one level, as mongod 8.0.17 takes it (its
@@ -155,14 +154,11 @@ export function sparseList(at: string, index: number): ClauseError {
 	return new ClauseError('SparseArray', at, `The list at '${at}' has a hole at ${index}: BSON holds no sparse list`);
 }
 
-/**
- * `take`'s value for `site`, refused where it would read as something else: operators, or a key no field may have. In
- * an expression (`inExpression`), where it goes back in `$literal`, only a key no field may have.
- */
-export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], inExpression = false): unknown {
+/** `take`'s value for `site`, refused by `check` where it differs from the value given: one the site can't hold. */
+export function takeValue(take: ValueTake, site: Parameters<ValueTake>[0], check?: (value: unknown) => void): unknown {
 	const value = take(site);
 
-	if (!Object.is(value, site.value)) assertLiteral(value, site.path.raw, inExpression ? true : undefined);
+	if (check && !Object.is(value, site.value)) check(value);
 
 	return value;
 }

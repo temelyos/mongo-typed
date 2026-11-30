@@ -221,3 +221,31 @@ describe('a parse copies its input', () => {
 		assert.throws(() => parseDocument({ a: cyclic }), { code: 'NotPlainData' });
 	});
 });
+
+describe('a __proto__ key inside a value', () => {
+	const proto = () => JSON.parse('{"__proto__": {"x": 1}, "constructor": {"prototype": 1}}') as object;
+	const clauses: [string, () => object, (raw: object) => object, (tree: object) => unknown[]][] = [
+		['$set', () => ({ $set: { a: proto() } }), raw => parseUpdate(raw), tree => storedValues(tree as never).map(({ value }) => value)],
+		['$push and $each', () => ({ $push: { a: proto(), b: { $each: [proto()] } } }), raw => parseUpdate(raw), tree => storedValues(tree as never).map(({ value }) => value)],
+		['$literal', () => [{ $set: { a: { $literal: proto() } } }], raw => parseUpdate(raw), tree => storedValues(tree as never).map(({ value }) => value)],
+		['a document', () => ({ a: proto() }), raw => parseDocument(raw), tree => documentValues(tree as never).filter(({ path }) => path.raw === 'a').map(({ value }) => value)],
+		['a filter', () => ({ a: proto(), b: { $eq: proto() }, c: { $in: [proto()] }, d: { $all: [proto()] }, e: { $ne: proto() } }), raw => parseFilter(raw), tree => comparisons(tree as never).map(({ value }) => value)]
+	];
+
+	it('stays an own key through every parse, serialize, transform, query and copy, and sets no prototype', () => {
+		for (const [name, raw, parse, query] of clauses) {
+			const given = raw();
+			const tree = parse(given);
+			const mapped = mapValues(tree as never, () => true, () => proto());
+
+			assert.ok(isSameClause(serialize(tree as never), given), name);
+			assert.ok(isSameClause(cloneClause(given), given), name);
+			for (const value of query(tree)) assert.ok(isSameClause(value, proto()), name);
+			for (const value of query(mapped)) assert.ok(isSameClause(value, proto()), name);
+			assert.ok(isSameClause(serialize(parse(serialize(mapped as never) as object) as never), serialize(mapped as never)), name);
+		}
+
+		assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).filter(key => key === 'x' || key === 'prototype'), []);
+		assert.equal(({} as { x?: unknown }).x, undefined);
+	});
+});

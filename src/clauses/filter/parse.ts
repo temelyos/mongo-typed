@@ -8,7 +8,7 @@ import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral, isDbRef, isRegex } from '../shared/values.js';
+import { isDbRef, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -55,6 +55,20 @@ const logical = new Set(['$and', '$nor', '$or']);
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
 const MAX_FILTER_PATH = 180;
 
+/**
+ * Refuses a value of `$all` at `at` that mongod reads by its first key as an `$elemMatch`: alone, a match where a value
+ * was; with keys beside it, a match that drops them.
+ */
+export function assertAllValue(value: unknown, at: string): void {
+	if (!isPlainObject(value)) return;
+
+	const [first, second] = Object.keys(value);
+
+	if (first !== '$elemMatch') return;
+	if (second === undefined) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
+	throw new ClauseError('MixedOperators', at, `The $all element at '${at}' holds '${second}' beside '$elemMatch'`);
+}
+
 /** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
 export function assertFilterPathLength(path: FieldPath, prefix: number, at: string): void {
 	if (prefix + path.segments.length > MAX_FILTER_PATH) throw new ClauseError('InvalidClause', at, 'FieldPath is too long');
@@ -98,8 +112,8 @@ function dbRefMatch(value: Record<string, unknown>): ElementMatchNode {
 /**
  * The clause `key` holds left for a later parse, where a path strictly above it is one `scope` defers below: its key
  * checked as a path alone (unsafe and `$`-prefixed segments, its length), read without the schema, which isn't its;
- * `value` kept as given, checked as plain data of no grammar: no unsafe key, no hole, nothing holding itself
- * (operators allowed). Its depth counts with the filter's. None where `spare` leaves it to be read as ever.
+ * `value` kept as given, checked as plain data of no grammar: no hole, nothing holding itself, any key (its operators
+ * and paths are the later parse's). Its depth counts with the filter's. None where `spare` leaves it to be read as ever.
  */
 function deferredClause(key: string, value: unknown, at: string, scope: FilterScope): DeferredNode | undefined {
 	const { match, spare } = scope.defer!;
@@ -115,7 +129,6 @@ function deferredClause(key: string, value: unknown, at: string, scope: FilterSc
 		if (spare && isSpared(spare, path, prefix)) return undefined;
 
 		assertFilterPathLength(path, 0, at);
-		assertLiteral(value, at, true);
 
 		return { kind: 'deferred', path, prefix, value };
 	}
@@ -163,7 +176,7 @@ function parseAllItems(operand: readonly unknown[], at: string, scope: FilterSco
 		if (isElemMatch(item) !== first) throw new ClauseError('InvalidOperand', itemAt, first ? '$all/$elemMatch has to be consistent' : 'no $ expressions in $all');
 		if (first) return parsedFrom({ kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
 
-		assertLiteral(item, itemAt);
+		assertAllValue(item, itemAt);
 
 		return { kind: 'value', value: item };
 	});
@@ -230,8 +243,6 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
 		if (operators > 0) return parseOperators(value, at, scope, path);
 	}
 
-	assertLiteral(value, at);
-
 	return { kind: 'equals', value };
 }
 
@@ -241,10 +252,7 @@ export function parseCondition(value: unknown, at: string, scope: FilterScope, p
  */
 export function parseElementMatch(value: unknown, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
 	if (!isPlainObject(value)) throw new ClauseError('InvalidOperand', at, `$elemMatch needs an Object, got ${bsonType(value)}`);
-	if (isDbRef(value)) {
-		assertLiteral(value, at);
-		return dbRefMatch(value);
-	}
+	if (isDbRef(value)) return dbRefMatch(value);
 
 	const keys = Object.keys(value);
 	const fieldOperators = keys.filter(isFieldOperator).length;
@@ -262,8 +270,8 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
 
 /**
  * `raw` read as a filter, as mongod 8.0 reads one, refusing besides: an object mixing operators with fields, unsafe
- * and `$`-prefixed path segments, positional segments, and values holding unsafe or `$`-prefixed keys. Each operand
- * is checked by its rule in `FILTER_OPERATORS`; where the planner refuses a whole filter, `assertQueryPlan` does.
+ * and `$`-prefixed path segments, and positional segments. A value compared whole is data, whatever its keys. Each
+ * operand is checked by its rule in `FILTER_OPERATORS`; where the planner refuses a whole filter, `assertQueryPlan` does.
  */
 export function parseFilterTree(raw: unknown, scope: FilterScope = { at: '', grammar: 'filter', prefix: [] }): FilterTree {
 	if (!isPlainObject(raw)) throw new ClauseError('InvalidClause', scope.at, `A filter must be an object, got ${bsonType(raw)}`);

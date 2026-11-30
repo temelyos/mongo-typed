@@ -65,14 +65,18 @@ describe('deferred clauses', () => {
 		assert.throws(() => parseFilter({ 'customer.$where': 1 }, { defer }), { code: 'OperatorSegment' });
 	});
 
-	it('check the value as plain data of no grammar: unsafe keys, holes, cycles, depth; operators allowed', () => {
+	it('check the value as plain data of no grammar: holes, cycles, depth; any key, operators and unsafe ones alike', () => {
 		const cyclic: Record<string, unknown> = {};
 
 		cyclic['self'] = cyclic;
 		// oxlint-disable-next-line no-sparse-arrays
 		const sparse = [1, , 2];
 
-		assert.throws(() => parseFilter({ 'customer.name': JSON.parse('{"$in": [{"__proto__": 1}]}') }, { defer }), { code: 'UnsafeKey' });
+		const unsafe = parseFilter({ 'customer.name': JSON.parse('{"$in": [{"__proto__": 1}], "constructor": 1}') }, { defer });
+		const [part] = deferredParts(unsafe);
+
+		assert.deepEqual(kinds(unsafe.clauses), ['deferred']);
+		assert.ok(Object.hasOwn((part!.raw['name'] as { $in: object[] }).$in[0]!, '__proto__'));
 		assert.throws(() => parseFilter({ 'customer.name': { $in: sparse } }, { defer }), { code: 'SparseArray' });
 		assert.throws(() => parseFilter({ 'customer.name': cyclic }, { defer }), { code: 'NotPlainData' });
 
@@ -114,7 +118,16 @@ describe('deferred clauses', () => {
 		const replaced = replaceClauses(filter, pathMatcher(['status']), () => ({ arms: [{ clauses: [deferred], kind: 'filter' }], kind: 'logical', op: '$and' }));
 
 		assert.deepEqual(deferredParts(replaced).map(({ prefix, raw }) => [prefix.raw, raw]), [['customer', { $and: [{ name: 'a' }, { name: 'a' }] }]]);
-		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), () => ({ ...deferred, value: JSON.parse('{"__proto__": 1}') })), { code: 'UnsafeKey' });
+		const cyclic: Record<string, unknown> = {};
+
+		cyclic['self'] = cyclic;
+		const holding = (value: unknown) => () => ({ arms: [{ clauses: [{ ...deferred, value }], kind: 'filter' }], kind: 'logical', op: '$and' }) as const;
+
+		assert.throws(() => replaceClauses(filter, pathMatcher(['status']), holding(cyclic)), { code: 'NotPlainData' });
+
+		const [part] = deferredParts(replaceClauses(filter, pathMatcher(['status']), holding(JSON.parse('{"__proto__": 1}'))));
+
+		assert.ok(Object.hasOwn((part!.raw['$and'] as Record<string, object>[])[1]!['name']!, '__proto__'));
 		assert.throws(() => mapPaths(filter, [{ from: 'customer.name', to: `customer.${'x.'.repeat(180)}name` }]), { code: 'InvalidClause' });
 	});
 
@@ -161,8 +174,8 @@ describe('deferred clauses: spare', () => {
 		assert.throws(() => parseFilter({ 'customer.id': { $in: 1 } }, { defer: spare }), { code: 'InvalidOperand' });
 		assert.throws(() => parseFilter({ 'customer.id': { $not: { $bogus: 1 } } }, { defer: spare }), { code: 'UnknownOperator' });
 		assert.throws(() => parseFilter({ 'customer.id': { $eq: 1, name: 1 } }, { defer: spare }), { code: 'MixedOperators' });
-		assert.throws(() => parseFilter({ 'customer.id': { a: { $x: 1 } } }, { defer: spare }), { code: 'OperatorSegment' }, 'a document compared whole holds no operator');
-		assert.deepEqual(kinds(parseFilter({ 'customer.name': { a: { $x: 1 } } }, { defer: spare }).clauses), ['deferred'], 'which a deferred value may');
+		assert.deepEqual(parseFilter({ 'customer.id': { a: { $x: 1 } } }, { defer: spare }).clauses, parseFilter({ 'customer.id': { a: { $x: 1 } } }).clauses, 'a document compared whole may hold any key');
+		assert.deepEqual(kinds(parseFilter({ 'customer.name': { a: { $x: 1 } } }, { defer: spare }).clauses), ['deferred'], 'as a deferred value may');
 		assert.deepEqual(parseFilter({ 'customer.id': { a: 1, b: [2] } }, { defer: spare }).clauses, parseFilter({ 'customer.id': { a: 1, b: [2] } }).clauses);
 
 		// Deferral never reaches into an element filter: what it holds is read as ever, though it names the prefix again.

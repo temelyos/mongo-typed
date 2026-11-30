@@ -2,6 +2,7 @@ import type { ExpressionNode } from './nodes.js';
 
 import { isPlainObject } from '../shared/objects.js';
 import { isBsonValue } from '../shared/values.js';
+import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
  * `value` as an expression that evaluates to it: a constant, or `{ $literal: value }` where a constant would read as
@@ -48,5 +49,5 @@ function needsLiteral(value: unknown): boolean {
 	if (value instanceof Map) return true;
 	if (!isPlainObject(value) || isBsonValue(value)) return false;
 
-	return Object.entries(value).some(([key, item]) => key === '' || key.startsWith('$') || key.includes('.') || needsLiteral(item));
+	return Object.entries(value).some(([key, item]) => key === '' || key.startsWith('$') || key.includes('.') || isUnsafeKey(key) || needsLiteral(item));
 }

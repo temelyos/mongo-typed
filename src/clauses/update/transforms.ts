@@ -8,9 +8,9 @@ import { constantNode, constantOf } from '../expression/constant.js';
 import { mapElementMatch, mapFilterTree } from '../filter/transforms.js';
 import { matches, PathMatch } from '../matcher.js';
 import { childPath, fieldOfSegments, FieldPath, joinFieldPaths } from '../path.js';
-import { ownEntries, Plain } from '../shared/objects.js';
+import { defineField, isPlainObject, ownEntries, Plain } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { valueKind } from '../shared/values.js';
+import { assertRowValue, isDbRef, valueKind } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { keyPath, RowPath } from './constants.js';
 
@@ -94,7 +94,12 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 			if (entry.form === 'one') {
 				const value = mapStoredValue(entry.value, entry.path, entry.op, match, take);
 
-				return Object.is(value, entry.value) ? entry : { ...entry, value };
+				if (Object.is(value, entry.value)) return entry;
+
+				// A value holding `$each` would read as modifiers: one element of `$each` keeps it a value.
+				return isPlainObject(value) && !isDbRef(value) && Object.hasOwn(value, '$each')
+					? { each: [value], form: 'each', modifiers: [{ key: '$each', value: [value] }], op: entry.op, path: entry.path }
+					: { ...entry, value };
 			}
 
 			const each = mapList(entry.each, item => mapStoredValue(item, entry.path, entry.op, match, take));
@@ -186,7 +191,7 @@ function mapStage(stage: StageNode, match: PathMatch, take: ValueTake): StageNod
  * key of an object and element of a list below it. A DBRef, a date and a BSON value are values of their own.
  */
 export function mapStoredValue(value: unknown, path: FieldPath, op: string, match: PathMatch, take: ValueTake, inExpression = false): unknown {
-	if (matches(match, path)) return takeValue(take, { context: RootContext, op, path, role: 'stored', value }, inExpression);
+	if (matches(match, path)) return takeValue(take, { context: RootContext, op, path, role: 'stored', value }, inExpression ? undefined : item => assertRowValue(path, item));
 
 	switch (valueKind(value)) {
 		case 'array': {
@@ -203,7 +208,7 @@ export function mapStoredValue(value: unknown, path: FieldPath, op: string, matc
 
 				if (!Object.is(mapped, item)) {
 					result ??= { ...(value as Plain) };
-					result[key] = mapped;
+					defineField(result, key, mapped);
 				}
 			}
 

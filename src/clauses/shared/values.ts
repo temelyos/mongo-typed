@@ -1,3 +1,5 @@
+import type { FieldPath } from '../path.js';
+
 import { ClauseError } from '../errors.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 import { isPlainObject, joinPath, ownEntries } from './objects.js';
@@ -13,13 +15,12 @@ const dbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
 type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, numerator: bigint };
 
 /**
- * Refuses a value a clause stores or compares whole where it names a key no field may have: `__proto__`,
- * `constructor` or `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys the
- * value's own top level may hold (a geospatial operand's `$geometry`), or `true` for any at any depth (a value an expression
- * takes in `$literal`). `path` is where the value sits, for the error. A node the value holds more than once, as server
- * code may share one, is checked once.
+ * Refuses a geospatial operand's value where it names a key no field may have: `__proto__`, `constructor` or
+ * `prototype`, or a `$`-prefixed key outside a DBRef, at any depth. `operatorKeys` are `$` keys its own top level may
+ * hold (`$geometry`); `path` is where it sits, for the error. Every other value a clause stores or compares is data,
+ * whatever its keys: no parse reads inside it.
  */
-export function assertLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> | true = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
+export function assertGeoLiteral(value: unknown, path: string, operatorKeys: ReadonlySet<string> = new Set(), seen: object[] = [], checked = new WeakSet<object>()): void {
 	if (valueKind(value) === 'leaf' && !(isPlainObject(value) && isDbRef(value))) return;
 	if (seen.includes(value as object)) throw new ClauseError('NotPlainData', path, `The value at '${path}' holds itself`);
 	if (checked.has(value as object)) return;
@@ -29,7 +30,7 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 	if (Array.isArray(value)) {
 		for (let index = 0; index < value.length; index++) {
 			if (!Object.hasOwn(value, index)) throw sparseList(path, index);
-			assertLiteral(value[index], joinPath(path, String(index)), operatorKeys === true ? true : undefined, seen, checked);
+			assertGeoLiteral(value[index], joinPath(path, String(index)), undefined, seen, checked);
 		}
 	} else {
 		const isRef = isDbRef(value as object);
@@ -38,16 +39,50 @@ export function assertLiteral(value: unknown, path: string, operatorKeys: Readon
 			const at = joinPath(path, key);
 
 			if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `The value at '${path}' names '${key}', which no field may be named`);
-			if (key.startsWith('$') && !(isRef && dbRefKeys.has(key)) && operatorKeys !== true && !operatorKeys.has(key)) {
+			if (key.startsWith('$') && !(isRef && dbRefKeys.has(key)) && !operatorKeys.has(key)) {
 				throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid in a value`);
 			}
 
-			assertLiteral(item, at, operatorKeys === true ? true : undefined, seen, checked);
+			assertGeoLiteral(item, at, undefined, seen, checked);
 		}
 	}
 
 	seen.pop();
 	checked.add(value as object);
+}
+
+/**
+ * Refuses a `$`-prefixed key in `value`, at any depth outside a DBRef, at `path`, which lies at or below a row's `_id`:
+ * mongod stores no such key there, though it does anywhere else in a value. A node held more than once is checked once.
+ */
+export function assertIdValue(value: unknown, path: string, checked = new WeakSet<object>()): void {
+	const kind = valueKind(value);
+
+	if (kind === 'leaf' || checked.has(value as object)) return;
+	checked.add(value as object);
+
+	if (kind === 'array') {
+		for (const [index, item] of (value as unknown[]).entries()) assertIdValue(item, joinPath(path, String(index)), checked);
+		return;
+	}
+
+	for (const [key, item] of ownEntries(value as object)) {
+		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', joinPath(path, key), `_id fields may not contain '$'-prefixed fields: ${key} is not valid for storage.`);
+		assertIdValue(item, joinPath(path, key), checked);
+	}
+}
+
+/**
+ * Refuses a value at `path` that a parse would read as something other than a value of its own: the elements of `$in`
+ * and `$nin`, which mongod refuses as an operator object (its first key `$`-prefixed, unless it holds `$ref` and `$id`).
+ */
+export function assertInValue(value: unknown, path: string): void {
+	if (isOperatorObject(value)) throw new ClauseError('InvalidOperand', path, 'cannot nest $ under $in');
+}
+
+/** Refuses `value`, stored at `path` of a row, where the path lies in the row's `_id` (see {@link assertIdValue}). */
+export function assertRowValue(path: FieldPath, value: unknown, at = path.raw): void {
+	if (path.segments[0]?.text === '_id') assertIdValue(value, at);
 }
 
 /** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */
@@ -134,6 +169,18 @@ export function isDbRef(value: object): boolean {
 	const keys = Object.keys(value);
 
 	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
+}
+
+/**
+ * Whether `value` reads as operators where a filter takes a value, as mongod's `isExpressionDocument` reads it: a plain
+ * object whose first key starts with `$`, unless it holds both `$ref` and `$id`.
+ */
+function isOperatorObject(value: unknown): boolean {
+	if (!isPlainObject(value) || isBsonValue(value)) return false;
+
+	const [first] = Object.keys(value);
+
+	return first !== undefined && first.startsWith('$') && !(Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id'));
 }
 
 /** A regular expression: a `RegExp` or a BSON `BSONRegExp`. */

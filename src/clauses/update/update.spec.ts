@@ -40,7 +40,9 @@ describe('parseUpdate()', () => {
 		refuses({ $set: 'a' }, 'InvalidClause');
 		refuses({ $set: { 'a.$where': 1 } }, 'OperatorSegment');
 		refuses({ $set: { constructor: 'x' } }, 'UnsafeKey');
-		refuses({ $set: { a: { $gt: 1 } } }, 'OperatorSegment');
+		refuses({ $set: { _id: { $gt: 1 } } }, 'OperatorSegment', '_id fields may not contain \'$\'-prefixed fields: $gt is not valid for storage.');
+		refuses({ $setOnInsert: { '_id.x': [{ $gt: 1 }] } }, 'OperatorSegment');
+		refuses({ $push: { _id: { $each: [{ $gt: 1 }] } } }, 'OperatorSegment');
 		refuses({ $inc: { a: 'x' } }, 'InvalidOperand');
 		refuses({ $pop: { a: 2 } }, 'InvalidOperand');
 		refuses({ $push: { a: { $bogus: 1, $each: [1] } } }, 'InvalidOperand');
@@ -54,6 +56,43 @@ describe('parseUpdate()', () => {
 		refuses({ $set: { 'lines.$[e].qty': 1 } }, 'DuplicateArrayFilter', undefined, [{ 'e.sku': 'a' }, { 'e.qty': 1 }]);
 		refuses({ $set: { 'lines.$[e].qty': 1 } }, 'InvalidIdentifier', undefined, [{ $or: [{ 'e.sku': 'a' }, { 'f.sku': 'b' }] }]);
 		refuses({ $set: { 'lines.$[E].qty': 1 } }, 'InvalidIdentifier');
+	});
+});
+
+describe('keys in stored values', () => {
+	const raw = () => JSON.parse('{"$set": {"typeData": {"constructor": "Acme", "$budget": "50000", "__proto__": {"x": 1}}, "_id": {"prototype": 1}}, "$setOnInsert": {"a": [{"$b": 1}]}, "$push": {"p": {"$x": 1}, "q": {"$each": [{"$each": [1]}]}}, "$addToSet": {"s": {"prototype": {"$ref": "c", "$id": 1, "$y": 1}}}, "$max": {"m": {"$z": 1}}, "$pull": {"r": {"$eq": {"$w": 1}}}, "$pullAll": {"t": [{"$v": 1}]}, "$unset": {"u": {"$u": 1}}}');
+
+	it('are data, kept as given, own keys and all', () => {
+		const update = raw();
+		const tree = parseUpdate(update);
+		const written = serialize(tree) as { $set: { typeData: object } };
+
+		assert.ok(isSameClause(written, update));
+		assert.ok(Object.hasOwn(written.$set.typeData, '__proto__'));
+		assert.equal(Object.getPrototypeOf(written.$set.typeData), Object.prototype);
+		assert.ok(isSameClause(serialize(canonical(tree)), update));
+		assert.deepEqual(storedValues(tree, { expand: pathMatcher(['typeData'], { relation: 'within' }) }).filter(({ path }) => path.raw.startsWith('typeData')).map(({ path }) => path.raw), ['typeData', 'typeData.constructor', 'typeData.$budget', 'typeData.__proto__', 'typeData.__proto__.x']);
+	});
+
+	it('map without touching a prototype, and stay values', () => {
+		const tree = parseUpdate(raw());
+		const proto = JSON.parse('{"__proto__": {"polluted": 1}}');
+		const mapped = serialize(mapValues(tree, path => path.raw === 'typeData.__proto__.x' || path.raw === 'p', ({ path }) => (path.raw === 'p' ? { $each: [1] } : proto))) as { $push: Record<string, unknown>, $set: { typeData: Record<string, Record<string, object>> } };
+
+		assert.ok(Object.hasOwn(mapped.$set.typeData, '__proto__'));
+		assert.ok(Object.hasOwn(mapped.$set.typeData['__proto__']!['x']!, '__proto__'));
+		assert.equal(Object.getPrototypeOf(mapped.$set.typeData), Object.prototype);
+		assert.equal(Object.getPrototypeOf(mapped.$set.typeData['__proto__']!['x']), Object.prototype);
+		assert.equal(({} as { polluted?: unknown }).polluted, undefined);
+		assert.deepEqual(mapped.$push['p'], { $each: [{ $each: [1] }] }, 'a value holding $each pushed as one element of $each');
+		assert.throws(() => mapValues(tree, path => path.raw === '_id.prototype', () => ({ $b: 1 })), { code: 'OperatorSegment', path: '_id.prototype.$b' });
+	});
+
+	it('go back in $literal where a pipeline\'s constant would read as an expression', () => {
+		const pipeline = parseUpdate([{ $set: { a: 'x' } }]);
+
+		assert.deepEqual(serialize(mapValues(pipeline, pathMatcher(['a']), () => ({ constructor: 1 }))), [{ $set: { a: { $literal: { constructor: 1 } } } }]);
+		assert.deepEqual(serialize(mapValues(pipeline, pathMatcher(['a']), () => ({ $b: 1 }))), [{ $set: { a: { $literal: { $b: 1 } } } }]);
 	});
 });
 

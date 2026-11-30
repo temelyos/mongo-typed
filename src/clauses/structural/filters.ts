@@ -20,7 +20,6 @@ import { asCaller, assertTree, kept } from '../shared/brand.js';
 import { defineField, kindOf, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral } from '../shared/values.js';
 import { assertDepth, copyChecked, mapList } from '../shared/walk.js';
 
 /** Where a clause sits: the logical operators and element filters above it, and the array path it is read below. */
@@ -426,7 +425,6 @@ function restoreDeferred(parsed: FilterClause, given: FilterClause): FilterClaus
 
 		if (!path.raw.startsWith(`${given.prefix.raw}.`)) throw new ClauseError('InvalidClause', path.raw, `The deferred clause at '${path.raw}' doesn't lie below its prefix '${given.prefix.raw}'`);
 		assertFilterPathLength(path, 0, path.raw);
-		assertLiteral(given.value, path.raw, true);
 
 		return { kind: 'deferred', path, prefix: given.prefix, value: copyChecked(given.value, path.raw, 'filter') };
 	}

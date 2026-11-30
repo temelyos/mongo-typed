@@ -4,36 +4,26 @@ import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { valueKind } from '../shared/values.js';
-import { copyChecked, sparseList } from '../shared/walk.js';
+import { assertIdValue, assertRowValue, valueKind } from '../shared/values.js';
+import { copyChecked } from '../shared/walk.js';
 import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
- * Refuses a key a stored document may not hold, in `value` at `path`: an unsafe one, or a `$`-prefixed one outside a
- * DBRef. A node `value` holds more than once is checked once.
+ * Refuses a key a stored document may not hold, in `value` at `path`: at its top, a field of the row, an unsafe one or a
+ * `$`-prefixed one (which a replacement may not hold); in its `_id`, a `$`-prefixed one outside a DBRef. Every other
+ * key is data, as mongod stores it.
  */
-function assertStorable(value: unknown, path: string, checked: WeakSet<object>): void {
-	const kind = valueKind(value);
-
-	if (kind === 'leaf' || checked.has(value as object)) return;
-	checked.add(value as object);
-
-	if (kind === 'array') {
-		const list = value as unknown[];
-
-		for (let index = 0; index < list.length; index++) {
-			if (!Object.hasOwn(list, index)) throw sparseList(path, index);
-			assertStorable(list[index], path ? `${path}.${index}` : String(index), checked);
-		}
+function assertStorable(value: unknown, path: FieldPath): void {
+	if (path.segments.length > 0) {
+		assertRowValue(path, value);
 		return;
 	}
+	if (valueKind(value) !== 'object') return;
 
 	for (const [key, item] of ownEntries(value as object)) {
-		const at = path ? `${path}.${key}` : key;
-
-		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `A document may not name a field '${key}'`);
-		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid for storage`);
-		assertStorable(item, at, checked);
+		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', key, `A document may not name a field '${key}'`);
+		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', key, `The dollar ($) prefixed field '${key}' in '${key}' is not valid for storage`);
+		if (key === '_id') assertIdValue(item, key);
 	}
 }
 
@@ -59,8 +49,9 @@ function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, bu
 
 /**
  * `raw` read as a document to insert. Refuses anything but a plain object at its root, an `_id` that is a list or a
- * regex, a `__proto__`, `constructor` or `prototype` key, a `$`-prefixed key outside a DBRef, and nesting past 180
- * levels. Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
+ * regex or holds a `$`-prefixed key outside a DBRef, a field of the row named `__proto__`, `constructor`, `prototype` or
+ * with a leading `$`, and nesting past 180 levels. Below its fields, a value may hold any key, kept as its own data.
+ * Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
  */
 export function parseDocumentTree(given: unknown, options: { resolve?: SegmentResolver } = {}): DocumentTree {
 	if (!isPlainObject(given)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonType(given)}`);
@@ -84,7 +75,7 @@ export function parseDocumentTree(given: unknown, options: { resolve?: SegmentRe
  * children read only when first asked for, so a list shared down many levels costs only what is read of it.
  */
 export function readNode(value: unknown, path: FieldPath, prefix: readonly string[], resolve?: SegmentResolver, read?: WeakSet<object>): DocumentNode {
-	if (!read) assertStorable(value, path.raw, new WeakSet());
+	if (!read) assertStorable(value, path);
 
 	const kind = valueKind(value);
 

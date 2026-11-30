@@ -9,7 +9,7 @@ import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap }
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertLiteral, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
+import { assertRowValue, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
 export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
@@ -192,7 +192,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$addToSet':
 		case '$push': {
 			if (!isPlainObject(value) || isDbRef(value) || !Object.hasOwn(value, '$each')) {
-				assertLiteral(value, at);
+				assertRowValue(path, value, at);
 
 				return { form: 'one', op, path, value };
 			}
@@ -211,7 +211,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 				if ((name === '$position' || name === '$slice') && integerValue(modifier) === undefined) throw invalid(`The value for ${name} must be an integer value but was given type: ${bsonType(modifier)}`);
 				if (name === '$sort') assertPushSort(modifier, invalid);
 			}
-			assertLiteral(each, joinPath(at, '$each'));
+			assertRowValue(path, each, joinPath(at, '$each'));
 
 			return parsedFrom({ each, form: 'each', modifiers, op, path }, value);
 		}
@@ -249,7 +249,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$min':
 		case '$set':
 		case '$setOnInsert':
-			assertLiteral(value, at);
+			assertRowValue(path, value, at);
 
 			return { op, path, value };
 		case '$pop': {
@@ -267,13 +267,10 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 
 			if (isPlainObject(value) && !isDbRef(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
 
-			assertLiteral(value, at);
-
 			return { match: { condition: { kind: 'equals', value }, kind: 'condition' }, op, path };
 		}
 		case '$pullAll':
 			if (!Array.isArray(value)) throw invalid(`$pullAll requires an array argument but was given a ${bsonType(value)}`);
-			assertLiteral(value, at);
 
 			return parsedFrom({ op, path, values: value }, value);
 		case '$rename': {
@@ -287,8 +284,6 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 			return { op, path, to };
 		}
 		case '$unset':
-			assertLiteral(value, at);
-
 			return { op, path, value };
 	}
 }

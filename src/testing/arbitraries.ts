@@ -74,11 +74,12 @@ export const arbValue: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie
 
 /**
  * Keys mongod stores inside a value that a path can't name or that read as something else elsewhere: `$`-prefixed
- * (operator, modifier and DBRef names among them), `__proto__`, `constructor`, `prototype`, dotted and positional.
+ * (operator, modifier, internal and DBRef names among them), `__proto__`, `constructor`, `prototype`, dotted,
+ * positional and empty; and `_id`, which a value may hold below a row's own.
  */
 const keyedKey = fc.oneof(
-	{ arbitrary: fc.constantFrom('$x', '$gt', '$eq', '$in', '$each', '$elemMatch', '$regex', '$set', '$literal', '$where', '$ref', '$id', '$db', '$', '$[]', '$[e]', '$.a', '__proto__', 'constructor', 'prototype', 'a.b', 'a.$'), weight: 3 },
-	{ arbitrary: fc.constantFrom('k', 'name', '0'), weight: 1 }
+	{ arbitrary: fc.constantFrom('$x', '$gt', '$eq', '$in', '$each', '$elemMatch', '$regex', '$set', '$literal', '$where', '$ref', '$id', '$db', '$', '$[]', '$[e]', '$.a', '$_internalExprEq', '$_internalFoo', '__proto__', 'constructor', 'prototype', 'a.b', 'a.$', ''), weight: 3 },
+	{ arbitrary: fc.constantFrom('k', 'name', '0', '_id'), weight: 1 }
 );
 
 const keyedScalar = fc.oneof(fc.integer({ max: 9, min: -9 }), fc.string({ maxLength: 3 }).filter(text => !text.startsWith('$')), fc.boolean(), fc.constant(null));

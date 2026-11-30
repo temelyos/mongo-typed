@@ -51,8 +51,8 @@ export type { FilterDefer } from './filter/parse.js';
 export { equalityPins, pinnedId } from './filter/pins.js';
 export type { EqualityMode, EqualityPin } from './filter/pins.js';
 
-export { comparisons, conditionLeaves, fieldConditions, filterReads, opaqueNodes } from './filter/queries.js';
-export type { Comparison, ConditionClass, ConditionLeaf, FieldCondition, FilterReads } from './filter/queries.js';
+export { clauseReads, comparisons, conditionLeaves, fieldConditions, filterClauses, filterReads, opaqueNodes } from './filter/queries.js';
+export type { ClauseAt, Comparison, ConditionClass, ConditionLeaf, FieldCondition, FilterReads } from './filter/queries.js';
 export type { FilterValueOptions } from './filter/transforms.js';
 export { assertTransformMatch, pathMatcher } from './matcher.js';
 export type { PathMatch, PathMatcher, PathMatcherOptions, PathRelation } from './matcher.js';

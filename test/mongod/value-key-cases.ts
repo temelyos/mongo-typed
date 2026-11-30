@@ -217,6 +217,48 @@ export function valueKeyProbes(): ProbeCase[] {
 		['$literal of a __proto__ key', { $literal: proto() }]
 	];
 
+	// Where a DBRef's keys may sit in a row's _id, as mongod checks them on insert, update and seed.
+	const idRefs: [string, Record<string, unknown>][] = [
+		['x,$ref,$id', ordered(['x', 1], ['$ref', 'c'], ['$id', 1])], ['$ref,x,$id', ordered(['$ref', 'c'], ['x', 1], ['$id', 1])],
+		['$ref,$id,x', ordered(['$ref', 'c'], ['$id', 1], ['x', 1])], ['$ref,$id,x,$db', ordered(['$ref', 'c'], ['$id', 1], ['x', 1], ['$db', 'd'])],
+		['$ref,$id,$db,x', ordered(['$ref', 'c'], ['$id', 1], ['$db', 'd'], ['x', 1])], ['x,$ref,$id,$db', ordered(['x', 1], ['$ref', 'c'], ['$id', 1], ['$db', 'd'])],
+		['$ref', ordered(['$ref', 'c'])], ['$ref,$db', ordered(['$ref', 'c'], ['$db', 'd'])], ['$id', ordered(['$id', 1])], ['$ref,$id,$y', ordered(['$ref', 'c'], ['$id', 1], ['$y', 1])],
+		['$ref,$id,x,$y', ordered(['$ref', 'c'], ['$id', 1], ['x', 1], ['$y', 1])], ['$db,$ref,$id', ordered(['$db', 'd'], ['$ref', 'c'], ['$id', 1])],
+		['x,$ref', ordered(['x', 1], ['$ref', 'c'])], ['$ref,$id holding $x,x', ordered(['$ref', 'c'], ['$id', { $x: 1 }], ['x', 1])],
+		['$ref,$id,x holding $y', ordered(['$ref', 'c'], ['$id', 1], ['x', { $y: 1 }])], ['$ref of a number,$id', ordered(['$ref', 1], ['$id', 1])],
+		['$ref,$id,$db of a number', ordered(['$ref', 'c'], ['$id', 1], ['$db', 5])]
+	];
+
+	for (const [name, id] of idRefs) {
+		documents.push([`_id of DBRef keys ${name}`, { _id: id }]);
+		documents.push([`_id holding DBRef keys ${name}`, { _id: { a: id } }]);
+		upserts.push([`$set _id of DBRef keys ${name}`, { $set: { _id: id } }], [`pipeline $set _id $literal of DBRef keys ${name}`, [{ $set: { _id: { $literal: id } } }]]);
+		seeds.push([`_id of DBRef keys ${name}`, { _id: id }]);
+	}
+
+	// An element filter holding a DBRef's keys: each a field of the element, as mongod reads it.
+	const elementRefs: [string, Record<string, unknown>][] = [
+		['$ref', ordered(['$ref', 'c'])], ['$id', ordered(['$id', 1])], ['$db', ordered(['$db', 'd'])], ['$ref,x', ordered(['$ref', 'c'], ['x', 1])],
+		['$ref,$id', ordered(['$ref', 'c'], ['$id', 1])], ['$id,$ref', ordered(['$id', 1], ['$ref', 'c'])], ['$ref,$id,x', ordered(['$ref', 'c'], ['$id', 2], ['x', 1])],
+		['x,$ref,$id', ordered(['x', 1], ['$ref', 'c'], ['$id', 2])], ['$ref,$gt', ordered(['$ref', 'c'], ['$gt', 6])], ['$ref,$id,$foo', ordered(['$ref', 'c'], ['$id', 1], ['$foo', 1])],
+		['$ref of $eq', ordered(['$ref', { $eq: 'c' }])]
+	];
+
+	for (const [name, condition] of elementRefs) {
+		filters.push([`$elemMatch of ${name}`, { xs: { $elemMatch: condition } }]);
+		updates.push([`$pull of ${name}`, { $pull: { xs: condition } }]);
+	}
+
+	// mongod's internal keywords an $all element may not lead with, and the $_internal names it takes there.
+	for (const op of ['$_internalEqHash', '$_internalExprGt', '$_internalExprGte', '$_internalExprLt', '$_internalExprLte', '$_internalSchemaAllElemMatchFromIndex', '$_internalSchemaBinDataEncryptedType', '$_internalSchemaBinDataSubType', '$_internalSchemaEq', '$_internalSchemaFmod', '$_internalSchemaMatchArrayIndex', '$_internalSchemaMaxItems', '$_internalSchemaMaxLength', '$_internalSchemaMinItems', '$_internalSchemaMinLength', '$_internalSchemaObjectMatch', '$_internalSchemaType', '$_internalSchemaUniqueItems', '$_internal', '$_internalFoo', '$_internalSchemaCond', '$_internalSchemaBinDataFLE2EncryptedType']) {
+		filters.push([`$all of an element led by ${op}`, { a: { $all: [{ [op]: 1 }] } }]);
+	}
+	filters.push(
+		['$all of matches, the second beside a field', { a: { $all: [{ $elemMatch: { b: 1 } }, ordered(['$elemMatch', { b: 1 }], ['y', 1])] } }],
+		['$all of a match beside $x', { a: { $all: [ordered(['$elemMatch', { b: 1 }], ['$x', 1])] } }],
+		['$all of a match beside $gt', { a: { $all: [ordered(['$elemMatch', { b: 1 }], ['$gt', 1])] } }]
+	);
+
 	return [
 		...updates.map(([name, raw, arrayFilters]) => ({ ...(arrayFilters && { arrayFilters }), grammar: 'update' as const, name: `keys in values: ${name}`, raw })),
 		...upserts.map(([name, raw]) => ({ grammar: 'upsert' as const, name: `keys in values: ${name}`, raw })),

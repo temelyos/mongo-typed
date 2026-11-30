@@ -666,7 +666,11 @@ takes more through `filterCodec`, `untrusted` too, and changes the code of some 
 - Taken now, as mongod reads them: a document compared whole holding `$ref` and `$id` beside any keys
   (`{ $ref, $id, $foo }`, `{ $ref, $id, x }`), compared as a DBRef; an `$addToSet` value holding `$each` after
   another key (`{ x: 1, $each: [5] }`), one element, as only a first `$each` makes modifiers there (a `$push` still
-  reads `$each` anywhere).
+  reads `$each` anywhere); an element filter (`$elemMatch`'s, a `$pull`'s) holding `$ref`, `$id` or `$db`, each of
+  them a field of the element compared whole (`{ $ref: 'c' }`, `{ x: 1, $ref: 'c', $id: 1 }`).
+- Read as mongod reads it, with a tree of another shape: a bare DBRef under `$pull` (`{ $pull: { a: { $ref, $id } } }`)
+  is a filter on the element's `$ref` and `$id`, as mongod pulls every element holding them, not an equality to the
+  DBRef: its `match` is `{ kind: 'filter' }` now, its clauses at `a.$ref` and `a.$id`.
 - Still refused, as before: an unsafe or `$`-prefixed path segment (a filter's, an update's, a projection's, an
   `$elemMatch` field's, a `$pull` condition's); a field of those names an expression's document computes (a pipeline's
   `$set`, `$replaceWith`, an object in an expression: write it in `$literal`); a document's own field of those names
@@ -674,24 +678,35 @@ takes more through `filterCodec`, `untrusted` too, and changes the code of some 
   compared whole whose own keys mix `$` keys with fields (`MixedOperators`).
 - Refused as mongod refuses them:
   - a `$`-prefixed key in a row's `_id`, at any depth: in a document, in a value an update stores there (a pipeline's
-    constant included), and in the row an upsert seeds from a filter (`OperatorSegment`). A DBRef may sit there only as
-    mongod stores one: `$ref` (a string), `$id`, then `$db` (a string); an update's DBRef `$id` holds no `$` key either.
+    constant included), and in the row an upsert seeds from a filter (`OperatorSegment`). A DBRef's keys alone may sit
+    there, as mongod checks them: `$ref` (a string), `$id` straight after it, then `$db` (a string) straight after
+    that, if any, other fields after them (`{ $ref, $id, x }`); an update or a seed also takes fields before them
+    (`{ x, $ref, $id }`) and holds the DBRef's `$id` to the rule, as mongod does, where an insert stores any `$id`.
   - a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and `$id` (`InvalidOperand`, "cannot nest $
     under $in").
   - an `$all` element led by an operator mongod reads it as (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`,
-    `$nin`, `$all`, `$exists`, `$regex`, `$options`, `$size`, `$type`, `$mod`, the `$bits*`, the geospatial and
-    internal ones, and `$elemMatch` beside values; `InvalidOperand`, "no $ expressions in $all"). `$not`,
-    `$maxDistance`, `$where` and other `$` keys lead a value, as mongod takes them. A first element of `$elemMatch`
-    beside other keys, which mongod reads as a match dropping them, is `MixedOperators`.
-- Refused by decision, as a document's own fields are: a `$replaceWith` or `$replaceRoot` constant (`$literal`, or
-  one `$mergeObjects` merges) naming a field of the row `__proto__`, `constructor`, `prototype` or with a leading `$`.
+    `$nin`, `$all`, `$exists`, `$regex`, `$options`, `$size`, `$type`, `$mod`, the `$bits*`, the geospatial ones, the
+    nineteen internal ones mongod 8.0.17 refuses there (`$_internalExprEq`, `$_internalSchemaType`, ...), and
+    `$elemMatch` beside values; `InvalidOperand`, "no $ expressions in $all"). `$not`, `$maxDistance`, `$where`, other
+    `$_internal` names and other `$` keys lead a value, as mongod takes them.
+- Refused by decision:
+  - an `$all` match (its elements led by `$elemMatch`) whose element holds keys beside `$elemMatch`
+    (`[{ $elemMatch: {…}, x: 1 }]`, `[{ $elemMatch: {…}, $gt: 1 }]`): mongod takes it and drops them, so the parse
+    refuses it (`MixedOperators`) rather than read what a transform would lose.
+  - as a document's own fields are, a `$replaceWith` or `$replaceRoot` constant (`$literal`, or one `$mergeObjects`
+    merges) naming a field of the row `__proto__`, `constructor`, `prototype` or with a leading `$`.
+- A pipeline's rules see its constants only: the `_id` rule and the row's own fields are checked where a stage stores
+  a constant (`$literal`, a document of constants, `$mergeObjects` of them). A value computed when the stage runs
+  (`$ifNull`, `$cond`, `$let`, `$setField`, `$arrayToObject`, a nested `$mergeObjects`) isn't, as the parse can't know
+  it: mongod refuses the `_id` one there.
 - An update's array filters are checked before its statement, as mongod checks them: a fault of their own (an
   identifier, an operator, two filters of one identifier) is the refusal, though the statement has one too.
 - Such a key is kept as its own data property, never set through an object's prototype: a parse, `serialize`,
   `canonical`, `mapValues`, the queries and `cloneClause` give back `JSON.parse('{"__proto__": {"x": 1}}')` with
   `__proto__` an own key, and no object's prototype changes.
 - `mapValues` keeps a mapped value a value: a filter's value compared whole that would read as operators goes back
-  under `$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` value holding `$each`, or
+  under `$eq`, as does any document mapped into a `$pull`'s condition, a DBRef too; a DBRef's own field (`a.$ref`) takes
+  any value as it is, compared whole; a `$push` value holding `$each`, or
   an `$addToSet` one led by it, as `{ $each: [value] }`; a pipeline constant holding an unsafe key in `$literal`. It
   refuses what the parse refuses there: a `$in` element led by a `$` key, an `$all` element led by an operator, a `$`
   key put in a row's `_id`.
@@ -699,30 +714,38 @@ takes more through `filterCodec`, `untrusted` too, and changes the code of some 
   segment of a new kind, `valueKey`, wherever a value's paths are handed out: the queries' `expand` (`storedValues`,
   `comparisons`), `valuesAt`, `documentValues`, and the paths `mapValues` matches inside a value. Its `raw` spells the
   key as it is, so it reads back as no path; a parsed path holds none, so a `pathMatcher` of paths matches one only by
-  `within`. A document's top-level key with a dot (`{ 'a.b': 1 }`) is one too. This widens the exported `Segment`
-  type: code switching over `Segment['kind']` exhaustively must add the case.
+  `within`. A document's top-level key with a dot (`{ 'a.b': 1 }`) is one too. A path's `field` and `raw` join its
+  text as any other's, so `{ a: { 'b.c': 1 } }` gives `a.b.c`, the same as the path `a.b.c`: tell a value's keys from
+  a path by its `segments`, never by `field` or `raw`. This widens the exported `Segment` type: code switching over
+  `Segment['kind']` exhaustively must add the case.
 - `mongo-typed/testing` adds `arbKeyedValue`, values whose objects hold those keys, `__proto__` as an own key among
   them. It is opt-in (pass it as `values`, or place it yourself); `arbValue` and every arbitrary's default draws are
   unchanged.
 - A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
 
-Refusal codes that change for a clause 2.1.0 refused too, by what it holds (an API that maps codes to messages sees
-these):
+Refusals that change for a clause 2.1.0 refused too, by what it holds, code and path (an API that maps either to its
+own error keys sees these):
 
 | What the clause holds | 2.1.0 | 2.2.0 |
 |---|---|---|
-| a `$in` or `$nin` element led by a `$` key, not a DBRef | `OperatorSegment` | `InvalidOperand` |
-| an `$all` element led by an operator | `OperatorSegment` | `InvalidOperand` |
-| an `$all` first element of `$elemMatch` beside other keys | `OperatorSegment` | `MixedOperators` |
-| a value in a row's `_id` (a document's, an update's, a seed's) holding an unsafe key and a `$` key | `UnsafeKey` | `OperatorSegment` |
-| an `$addToSet` value of a key then `$each`, stored in `_id`, which now reads as one element | `InvalidOperand` | `OperatorSegment` |
+| a `$in` or `$nin` element led by a `$` key, not a DBRef (a `$pull`'s too) | `OperatorSegment` at `a.$in.1.$gt` | `InvalidOperand` at `a.$in.1` |
+| an `$all` element led by an operator | `OperatorSegment` at the key | `InvalidOperand` at `a.$all.1` |
+| an `$all` match's element holding keys beside `$elemMatch` | `OperatorSegment` at `a.$all.0.$elemMatch` | `MixedOperators` at `a.$all.0` |
+| a value in a row's `_id` holding an unsafe key and a `$` key (a document's, an update's, a seed's) | `UnsafeKey` at `_id.constructor` | `OperatorSegment` at `_id.constructor.$x` |
+| a value in a row's `_id` holding a DBRef's keys and others (`{ $ref: [], name: {…}, $id }` and the like) | `MixedOperators` or `UnknownOperator` | `OperatorSegment` |
+| a seed's `$eq` value holding a `$` key in `_id` | `OperatorSegment` at `_id.k.$eq.a.$x` | `OperatorSegment` at `_id.k.a.$x`, the row's path |
+| an `$addToSet` value of a key then `$each`, stored in `_id`, which now reads as one element | `InvalidOperand` at `_id.k` | `OperatorSegment` at `_id.k.$each` |
 | a value holding an unsafe key, and refused for something else too | `UnsafeKey` | that refusal's code (`UnknownOperator`, `InvalidOperand`, ...) |
 | a value holding a `$` key, and refused for something else too | `OperatorSegment` | that refusal's code |
-| an update whose array filters and statement are both at fault | the statement's | the array filters' |
+| an update whose array filters and statement are both at fault | the statement's code and path | the array filters' (`arrayFilters.0`) |
+| `mapValues` mapping a value to one the site can't take (an `$all` element to `{ $gt: 1 }`) | `OperatorSegment` at `a.$gt` | `InvalidOperand` at `a` |
+| an element filter holding a DBRef's keys beside a `$`-prefixed one (`{ $ref: 'c', $gt: 1 }`), refused as mongod refuses it in `$elemMatch`; in a `$pull`, mongod takes `{ $gt, $ref, $id }`, matching nothing | `MixedOperators` | `UnknownOperator` |
 
-Newly refused, which 2.1.0 took: a pipeline constant holding a `$` key in `_id`, or replacing the row with a field
-named `__proto__`, `constructor` or `prototype` or led by `$`; an `_id` DBRef out of mongod's order, or with a `$ref` or
-`$db` that isn't a string; an update's `_id` DBRef whose `$id` holds a `$` key.
+Newly refused, which 2.1.0 took, each at a path naming its stage (`0.$replaceWith.constructor`,
+`1.$set._id.k.$x`, `0.$replaceRoot.newRoot.$x`): a pipeline constant holding a `$` key in `_id`, or replacing the row
+with a field named `__proto__`, `constructor` or `prototype` or led by `$`. Newly refused too: an `_id` DBRef whose keys
+sit out of mongod's places (`{ $id, $ref }`, `{ $ref, x, $id }`, `{ $db, $ref, $id }`), or whose `$ref` or `$db` isn't a
+string; an update's or a seed's `_id` DBRef whose `$id` holds a `$` key.
 
 ### Changes in 2.1.0
 

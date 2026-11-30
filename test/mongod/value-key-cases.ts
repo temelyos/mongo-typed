@@ -262,7 +262,10 @@ export function valueKeyProbes(): ProbeCase[] {
 		['$setOnInsert _id a list', { $setOnInsert: { _id: [1] } }],
 		['$set _id a regex', { $set: { _id: /x/ } }],
 		['$set _id holding a list and a regex', { $set: { _id: { a: [1], r: /x/ } } }],
-		['pipeline $set _id $literal a list', [{ $set: { _id: { $literal: [1] } } }]]
+		['pipeline $set _id $literal a list', [{ $set: { _id: { $literal: [1] } } }]],
+		['$push onto _id', { $push: { _id: 1 } }],
+		['$addToSet $each onto _id', { $addToSet: { _id: { $each: [[1]] } } }],
+		['$push a list below _id', { $push: { '_id.k': [1] } }]
 	);
 	seeds.push(['_id $eq a list', { _id: { $eq: [[1]] } }], ['_id $eq a regex', { _id: { $eq: /x/ } }]);
 	documents.push(['_id holding a list and a regex', { _id: { a: [1], r: /x/ } }]);

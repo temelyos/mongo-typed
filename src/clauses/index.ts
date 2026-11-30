@@ -94,7 +94,7 @@ export type { ValueAt } from './values-at.js';
 /** The tree of every grammar. */
 export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | FilterTree | ProjectionTree | UpdateTree;
 
-/** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/zod` passes), or without one. */
+/** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/clauses/zod` passes), or without one. */
 /** How an expression is read: `outerDepth`, how many levels sit above it (see `parseExpression`). */
 export interface ExpressionParseOptions extends ParseOptions {
 	outerDepth?: number

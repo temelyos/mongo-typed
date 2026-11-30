@@ -2,6 +2,7 @@ import type { ExpressionNode } from '../expression/nodes.js';
 import type { PipelineUpdateTree, StageField, StageNode } from './nodes.js';
 
 import { ClauseError, isClauseError } from '../errors.js';
+import { constantOf } from '../expression/constant.js';
 import { parseExpression, variablesInScope } from '../expression/parse.js';
 import { isStage, isUpdateStage, STAGES, StageSpec, UpdateStageName } from '../operators/stage.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
@@ -9,6 +10,23 @@ import { assertNoCollision, assertStageFieldPath, parseProjectionTree } from '..
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
+import { assertRowFields, assertRowValue, valueKind } from '../shared/values.js';
+import { stageConstants } from './constants.js';
+
+/**
+ * Refuses a constant `stage` stores where the row can't hold it: a `$`-prefixed key in the row's `_id`, and, where the
+ * constant replaces the row, a field of the row named `__proto__`, `constructor` or `prototype` or with a leading `$`,
+ * as `parseDocument` refuses them.
+ */
+function assertStoredConstants(stage: StageNode): void {
+	for (const { path, value } of stageConstants(stage)) assertRowValue(path, value);
+
+	if (stage.op !== '$replaceRoot' && stage.op !== '$replaceWith') return;
+
+	for (const row of rootConstants(stage.op === '$replaceRoot' ? stage.newRoot : stage.value)) {
+		if (valueKind(row) === 'object') assertRowFields(row as object, stage.op === '$replaceRoot' ? 'newRoot' : '', true);
+	}
+}
 
 function parseFields(name: '$addFields' | '$set', spec: Record<string, unknown>, stageExpression: (value: unknown, prefix: string, at: string) => ExpressionNode, resolve?: SegmentResolver): StageField[] {
 	const written = new PathTrie();
@@ -83,7 +101,11 @@ function parseStage(stage: Record<string, unknown>, index: number, resolve?: Seg
 	};
 
 	try {
-		return parseStageSpec(name, spec, stage, stageExpression, resolve);
+		const node = parseStageSpec(name, spec, stage, stageExpression, resolve);
+
+		assertStoredConstants(node);
+
+		return node;
 	} catch (error) {
 		if (!isClauseError(error)) throw error;
 		throw new ClauseError(error.code, error.path === '' ? `${at}.${name}` : `${at}.${name}.${error.path}`, error.detail);
@@ -131,6 +153,16 @@ function parseStageSpec(name: UpdateStageName, spec: unknown, stage: Record<stri
 			return parsedFrom({ op: name, paths: given.map(path => stagePath(path, resolve)), spec: spec as readonly string[] | string }, stage);
 		}
 	}
+}
+
+/** The constants that make the row whole where `node` replaces it: itself, or the documents `$mergeObjects` merges. */
+function rootConstants(node: ExpressionNode): unknown[] {
+	const constant = constantOf(node);
+
+	if (constant) return [constant.value];
+	if (node.kind === 'operator' && node.op === '$mergeObjects') return node.args.flatMap(rootConstants);
+
+	return [];
 }
 
 function stagePath(raw: string, resolve?: SegmentResolver): FieldPath {

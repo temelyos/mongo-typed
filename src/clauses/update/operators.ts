@@ -142,13 +142,16 @@ function listsByIdentifier(clauses: readonly UpdateClause[]): Map<string, readon
 	return lists;
 }
 
-function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions): ArrayFilterEntry[] {
+/** The array filters `options` hold, read again by the schema below the lists the statement names, where it gives one. */
+function parseArrayFilters(clauses: readonly UpdateClause[], update: object, options: OperatorParseOptions, read: ArrayFilterEntry[]): ArrayFilterEntry[] {
 	const lists = listsByIdentifier(clauses);
-	const entries = readArrayFilters(options.arrayFilters ?? [], options.resolve && ((identifier) => {
-		const list = lists.get(identifier);
+	const entries = options.resolve
+		? readArrayFilters(options.arrayFilters ?? [], (identifier) => {
+			const list = lists.get(identifier);
 
-		return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
-	}));
+			return (prefix, text) => (prefix.length === 0 ? { isDeclared: true, kind: 'field' } : options.resolve!(list ? [...list, ...prefix.slice(1)] : prefix, text));
+		})
+		: read;
 	const nodes = entries.filter((entry): entry is ArrayFilterNode => !('kind' in entry));
 	const identifiers = new Set(nodes.map(({ identifier }) => identifier));
 
@@ -191,7 +194,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 	switch (op) {
 		case '$addToSet':
 		case '$push': {
-			if (!isPlainObject(value) || isDbRef(value) || !Object.hasOwn(value, '$each')) {
+			if (!readsAsModifiers(op, value)) {
 				assertRowValue(path, value, at);
 
 				return { form: 'one', op, path, value };
@@ -295,6 +298,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
  * or misnamed. `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
  */
 export function parseOperatorUpdate(raw: Record<string, unknown>, options: OperatorParseOptions): OperatorUpdateTree {
+	// mongod reads the array filters before the statement: their own refusals come first.
+	const arrayFilters = readArrayFilters(options.arrayFilters ?? []);
 	const keys = Object.keys(raw);
 	const operators = keys.filter(key => key.startsWith('$')).length;
 
@@ -310,7 +315,7 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 
 	assertNoConflicts(clauses);
 
-	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options), clauses, form: 'operators', kind: 'update' }, raw);
+	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options, arrayFilters), clauses, form: 'operators', kind: 'update' }, raw);
 }
 
 /**
@@ -346,4 +351,14 @@ export function readArrayFilters(raw: readonly unknown[], resolveFor?: (identifi
 	}
 
 	return nodes;
+}
+
+/**
+ * Whether `value` of a `$push` or `$addToSet` reads as modifiers rather than as one element, as mongod reads it: an
+ * object holding `$each` anywhere for `$push`, first for `$addToSet`; a DBRef is an element.
+ */
+export function readsAsModifiers(op: '$addToSet' | '$push', value: unknown): value is Record<string, unknown> {
+	if (!isPlainObject(value) || isDbRef(value)) return false;
+
+	return op === '$push' ? Object.hasOwn(value, '$each') : Object.keys(value)[0] === '$each';
 }

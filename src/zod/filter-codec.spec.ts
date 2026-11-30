@@ -187,6 +187,18 @@ describe('filterCodec()', () => {
 		}
 	});
 
+	it('refuses, untrusted too, an element mongod reads as operators: $in led by a $ key, $all led by an operator', () => {
+		const untrusted = filterCodec(roster, { untrusted: true });
+
+		for (const [where, clauseCode] of [[{ name: { $all: [{ $gt: 'a' }] } }, 'InvalidOperand'], [{ name: { $all: ['a', { $regex: 'a' }] } }, 'InvalidOperand'], [{ name: { $in: [{ $eq: 'a' }] } }, 'InvalidOperand'], [{ name: { $all: [{ $elemMatch: { $gt: 'a' }, x: 1 }] } }, 'MixedOperators']] as const) {
+			const result = untrusted.safeParse(where);
+
+			assert.equal(result.success, false, JSON.stringify(where));
+			assert.equal((result.error.issues[0] as undefined | { params?: { clauseCode?: string } })?.params?.clauseCode, clauseCode, JSON.stringify(where));
+		}
+		assert.ok(untrusted.safeParse({ name: { $all: [{ $not: 'a', $x: 1 }] } }).success);
+	});
+
 	it('takes any key inside a value compared whole as data, its own key, converting the fields it names', () => {
 		const iso = oct1.toISOString();
 		const { where } = request.parse({ where: JSON.parse(`{"sub": {"$eq": {"constructor": "x", "label": "a", "at": "${iso}", "$budget": 1}}, "owner": {"$eq": {"__proto__": {"name": "x"}}}}`) }) as { where: { owner: { $eq: object }, sub: { $eq: object } } };

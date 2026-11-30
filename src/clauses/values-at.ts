@@ -1,7 +1,6 @@
 import { matches, PathMatch } from './matcher.js';
-import { childPath, FieldPath } from './path.js';
+import { childPath, FieldPath, valueKeySegment } from './path.js';
 import { ownEntries } from './shared/objects.js';
-import { Digits } from './shared/segments.js';
 import { valueKind } from './shared/values.js';
 import { sparseList } from './shared/walk.js';
 
@@ -14,7 +13,8 @@ export interface ValueAt {
 /**
  * The values inside `value`, stored or compared whole at `at`, whose paths `match` matches, `value` itself included:
  * each key of an object and each element of a list, at any depth. A DBRef, a date, a regex and a BSON value are
- * values of their own; an element's path holds its index, which names no field. A sparse list is refused.
+ * values of their own; an element's path holds its index, which names no field, and a key no path can name (`$x`,
+ * `a.b`, `__proto__`) a `valueKey` segment, which no clause's path holds. A sparse list is refused.
  *
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
  * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
@@ -39,7 +39,7 @@ export function valuesAt(value: unknown, at: FieldPath, match: PathMatch): Value
 			case 'leaf':
 				break;
 			case 'object':
-				for (const [key, entry] of ownEntries(item as object)) visit(entry, childPath(path, Digits.test(key) ? { kind: 'key', text: key } : { kind: 'field', text: key }));
+				for (const [key, entry] of ownEntries(item as object)) visit(entry, childPath(path, valueKeySegment(key)));
 				break;
 		}
 	};

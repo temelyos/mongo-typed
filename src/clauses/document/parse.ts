@@ -1,12 +1,11 @@
 import type { DocumentNode, DocumentTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
-import { childPath, FieldPath, Segment, SegmentResolver } from '../path.js';
+import { childPath, FieldPath, Segment, SegmentResolver, valueKeySegment } from '../path.js';
 import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { assertIdValue, assertRowValue, valueKind } from '../shared/values.js';
+import { assertRowFields, assertRowValue, valueKind } from '../shared/values.js';
 import { copyChecked } from '../shared/walk.js';
-import { isUnsafeKey } from '../unsafe-keys.js';
 
 /**
  * Refuses a key a stored document may not hold, in `value` at `path`: at its top, a field of the row, an unsafe one or a
@@ -14,17 +13,8 @@ import { isUnsafeKey } from '../unsafe-keys.js';
  * key is data, as mongod stores it.
  */
 function assertStorable(value: unknown, path: FieldPath): void {
-	if (path.segments.length > 0) {
-		assertRowValue(path, value);
-		return;
-	}
-	if (valueKind(value) !== 'object') return;
-
-	for (const [key, item] of ownEntries(value as object)) {
-		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', key, `A document may not name a field '${key}'`);
-		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', key, `The dollar ($) prefixed field '${key}' in '${key}' is not valid for storage`);
-		if (key === '_id') assertIdValue(item, key);
-	}
+	if (path.segments.length > 0) assertRowValue(path, value, path.raw, false);
+	else if (valueKind(value) === 'object') assertRowFields(value as object, '', false);
 }
 
 /** `node` with `key` built by `build` the first time it is read. */
@@ -102,7 +92,8 @@ export function readNode(value: unknown, path: FieldPath, prefix: readonly strin
 
 	const entries = () => ownEntries(value as object).map(([key, item]) => {
 		const reading = resolve?.(prefix, key);
-		const segment: Segment = { kind: reading?.kind === 'key' ? 'key' : 'field', text: key };
+		const named = valueKeySegment(key);
+		const segment: Segment = named.kind === 'valueKey' ? named : { kind: reading?.kind === 'key' ? 'key' : 'field', text: key };
 
 		return { key, value: readNode(item, childPath(path, segment, reading?.isDeclared), [...prefix, key], resolve, below) };
 	});

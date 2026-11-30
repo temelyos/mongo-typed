@@ -9,7 +9,7 @@ import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
 import { isPlainObject } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { assertInValue, isDbRef } from '../shared/values.js';
+import { assertInValue, holdsDbRefKeys, isDbRef } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { assertAllValue } from './parse.js';
 
@@ -65,7 +65,12 @@ function mapClause(clause: FilterClause, match: PathMatch, take: ValueTake, opti
 	}
 }
 
-function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context): ConditionNode {
+/**
+ * `condition` mapped. A value compared whole goes back under `$eq` where it would read otherwise: a pattern, a document
+ * that reads as operators, and, as an element's condition (`isElement`: a `$pull`'s, an `$elemMatch`'s), any document
+ * but a DBRef, which reads as a filter on the element's fields.
+ */
+function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatch, take: ValueTake, options: FilterValueOptions, context: Context, isElement = false): ConditionNode {
 	if (condition.kind === 'equals') {
 		if (!matches(match, path)) return condition;
 
@@ -73,8 +78,7 @@ function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatc
 
 		if (Object.is(value, condition.value)) return condition;
 
-		// A regular expression alone is a pattern, and a document with a `$` key operators: `$eq` keeps either an equality.
-		return (isPattern(value) && !isPattern(condition.value)) || readsAsOperators(value) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
+		return (isPattern(value) && !isPattern(condition.value)) || (isElement ? isPlainObject(value) && !isDbRef(value) : readsAsOperators(value)) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
 	}
 
 	const ops = mapList(condition.ops, node => mapOperator(node, path, match, take, options, context));
@@ -90,7 +94,7 @@ export function mapElementMatch(node: ElementMatchNode, path: FieldPath, match: 
 		return filter === node.filter ? node : { filter, kind: 'filter' };
 	}
 
-	const condition = mapCondition(node.condition, path, match, take, options, within(context, 'elemMatch', path));
+	const condition = mapCondition(node.condition, path, match, take, options, within(context, 'elemMatch', path), true);
 
 	return condition === node.condition ? node : { condition, kind: 'condition' };
 }
@@ -210,7 +214,7 @@ function mapOperator(node: FilterOperatorNode, path: FieldPath, match: PathMatch
 
 /** Whether `value`, written as a field's condition, reads as operators rather than as a document compared whole. */
 function readsAsOperators(value: unknown): boolean {
-	return isPlainObject(value) && !isDbRef(value) && Object.keys(value).some(key => key.startsWith('$'));
+	return isPlainObject(value) && !holdsDbRefKeys(value) && Object.keys(value).some(key => key.startsWith('$'));
 }
 
 /** `node` as the path of the row it reads, when it is `'$path'` or `'$$ROOT.path'`/`'$$CURRENT.path'`. */

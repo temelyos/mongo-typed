@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { canonical, mapValues, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
+import { canonical, comparisons, documentValues, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {
 	assert.throws(() => parseUpdate(update, { arrayFilters }), { code, ...(message !== undefined && { message }) }, JSON.stringify(update));
@@ -59,6 +59,53 @@ describe('parseUpdate()', () => {
 	});
 });
 
+describe('the row an update stores', () => {
+	it('holds no $ key in its _id, a DBRef there as mongod stores one: $ref, then $id, then $db, strings', () => {
+		for (const value of [JSON.parse('{"$id": 1, "$ref": "c"}'), JSON.parse('{"$ref": 1, "$id": 1}'), JSON.parse('{"$ref": "c", "$id": 1, "$db": 5}'), JSON.parse('{"$ref": "c", "$id": {"$x": 1}}'), JSON.parse('{"$ref": "c", "$id": 1, "$x": 1}')]) {
+			assert.throws(() => parseUpdate({ $set: { _id: value } }), { code: 'OperatorSegment' }, JSON.stringify(value));
+		}
+		assert.ok(parseUpdate({ $set: { _id: JSON.parse('{"$ref": "c", "$id": 1, "$db": "d"}') } }));
+		assert.ok(parseDocument({ _id: JSON.parse('{"$ref": "c", "$id": {"$x": 1}}') }), 'an insert stores any $id');
+		assert.throws(() => parseDocument({ _id: JSON.parse('{"$id": 1, "$ref": "c"}') }), { code: 'OperatorSegment', path: '_id.$id' });
+	});
+
+	it('holds no $ key in its _id, nor a field of the row of an unsafe or $ name, where a pipeline\'s constant writes them', () => {
+		for (const pipeline of [
+			[{ $replaceWith: { $literal: { _id: { $x: 1 } } } }],
+			[{ $set: { _id: { $literal: { $x: 1 } } } }],
+			[{ $replaceWith: { _id: { $literal: { k: { $x: 1 } } } } }],
+			[{ $replaceWith: { $literal: { $x: 1 } } }],
+			[{ $replaceRoot: { newRoot: { $mergeObjects: [{ $literal: { constructor: 1 } }, '$$ROOT'] } } }]
+		]) {
+			assert.throws(() => parseUpdate(pipeline), { code: /^(OperatorSegment|UnsafeKey)$/ }, JSON.stringify(pipeline));
+		}
+		assert.throws(() => parseUpdate([{ $replaceRoot: { newRoot: { $literal: { constructor: 1 } } } }]), { code: 'UnsafeKey', path: '0.$replaceRoot.newRoot.constructor' });
+		assert.ok(parseUpdate([{ $replaceWith: { $literal: { a: { $x: 1, constructor: 1 } } } }]));
+		assert.throws(() => mapValues(parseUpdate([{ $set: { _id: 1 } }]), pathMatcher(['_id']), () => ({ $x: 1 })), { code: 'OperatorSegment', path: '_id.$x' });
+	});
+
+	it('reads $addToSet as modifiers only when $each comes first, $push whenever it holds $each', () => {
+		const update = JSON.parse('{"$addToSet": {"a": {"x": 1, "$each": [5]}}}');
+
+		assert.ok(isSameClause(serialize(parseUpdate(update)), update));
+		refuses(JSON.parse('{"$addToSet": {"a": {"$each": [5], "x": 1}}}'), 'InvalidOperand', 'Found unexpected fields after $each in $addToSet: { $each: [ 5 ], x: 1 }');
+		refuses(JSON.parse('{"$push": {"a": {"x": 1, "$each": [5]}}}'), 'InvalidOperand', 'Unrecognized clause in $push: x');
+
+		const one = parseUpdate({ $addToSet: { a: 1 } });
+
+		assert.ok(isSameClause(serialize(mapValues(one, pathMatcher(['a']), () => JSON.parse('{"x": 1, "$each": [5]}'))), update));
+		assert.deepEqual(serialize(mapValues(one, pathMatcher(['a']), () => ({ $each: [5] }))), { $addToSet: { a: { $each: [{ $each: [5] }] } } });
+	});
+
+	it('refuses the array filters\' own faults before the statement\'s, as mongod reads them first', () => {
+		refuses({ $set: { 'a.$[Bad]': 1 } }, 'UnknownOperator', 'unknown operator: $foo', [{ 'e.x': { $foo: 1 } }]);
+		refuses({ $foo: { a: 1 } }, 'DuplicateArrayFilter', undefined, [{ 'e.x': 1 }, { 'e.y': 1 }]);
+		refuses({ $set: { 'a.$[e]': 1 }, b: 1 }, 'InvalidIdentifier', undefined, [{ 'E.x': 1 }]);
+		refuses({}, 'InvalidClause', 'Each array filter must be an object', [1]);
+		refuses({ $set: { 'a.$[f]': 1 } }, 'MissingArrayFilter', undefined, [{ 'e.x': 1 }]);
+	});
+});
+
 describe('keys in stored values', () => {
 	const raw = () => JSON.parse('{"$set": {"typeData": {"constructor": "Acme", "$budget": "50000", "__proto__": {"x": 1}}, "_id": {"prototype": 1}}, "$setOnInsert": {"a": [{"$b": 1}]}, "$push": {"p": {"$x": 1}, "q": {"$each": [{"$each": [1]}]}}, "$addToSet": {"s": {"prototype": {"$ref": "c", "$id": 1, "$y": 1}}}, "$max": {"m": {"$z": 1}}, "$pull": {"r": {"$eq": {"$w": 1}}}, "$pullAll": {"t": [{"$v": 1}]}, "$unset": {"u": {"$u": 1}}}');
 
@@ -72,6 +119,17 @@ describe('keys in stored values', () => {
 		assert.equal(Object.getPrototypeOf(written.$set.typeData), Object.prototype);
 		assert.ok(isSameClause(serialize(canonical(tree)), update));
 		assert.deepEqual(storedValues(tree, { expand: pathMatcher(['typeData'], { relation: 'within' }) }).filter(({ path }) => path.raw.startsWith('typeData')).map(({ path }) => path.raw), ['typeData', 'typeData.constructor', 'typeData.$budget', 'typeData.__proto__', 'typeData.__proto__.x']);
+	});
+
+	it('come back from the queries as valueKey segments where no path could name them, and match no path', () => {
+		const value = JSON.parse('{"$x": 1, "k.j": 2, "__proto__": {"$[]": 3}, "n": 4, "0": 5, "": 6}');
+		const within = pathMatcher(['a'], { relation: 'within' });
+		const found = storedValues(parseUpdate({ $set: { a: value } }), { expand: within }).map(({ path }) => [path.raw, path.segments.at(-1)!.kind]);
+
+		assert.deepEqual(found, [['a', 'field'], ['a.0', 'key'], ['a.$x', 'valueKey'], ['a.k.j', 'valueKey'], ['a.__proto__', 'valueKey'], ['a.__proto__.$[]', 'valueKey'], ['a.n', 'field'], ['a.', 'valueKey']]);
+		assert.deepEqual(comparisons(parseFilter({ a: { $eq: value } }), undefined, { expand: within }).map(({ path }) => path.segments.at(-1)!.kind), found.map(([, kind]) => kind));
+		assert.deepEqual(storedValues(parseUpdate({ $set: { a: value } }), { expand: pathMatcher(['a.k.j', 'a.n']) }).map(({ path }) => path.raw), ['a', 'a.n'], 'a parsed path names none of them');
+		assert.deepEqual(documentValues(parseDocument({ 'a.b': 1, 'c': value })).filter(({ path }) => path.segments.at(-1)!.kind === 'valueKey').map(({ path }) => path.raw), ['a.b', 'c.$x', 'c.k.j', 'c.__proto__', 'c.__proto__.$[]', 'c.']);
 	});
 
 	it('map without touching a prototype, and stay values', () => {

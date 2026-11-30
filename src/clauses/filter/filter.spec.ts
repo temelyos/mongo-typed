@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapValues, opaqueNodes, or, parseFilter, pathMatcher, pinnedId, serialize } from '../index.js';
+import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
 import { serializeFilter } from './serialize.js';
 
 function refuses(filter: unknown, code: ClauseErrorCode): void {
@@ -59,13 +59,31 @@ describe('parseFilter()', () => {
 		assert.ok(isSameClause(serialize(canonical(filter)), { ...raw, a: raw.a.$eq }));
 	});
 
-	it('refuses an element mongod reads as operators: a $in\'s or $nin\'s led by a $ key, an $all\'s led by $elemMatch', () => {
+	it('refuses an element mongod reads as operators: a $in\'s or $nin\'s led by a $ key, an $all\'s led by an operator', () => {
 		assert.throws(() => parseFilter({ sub: { $in: [1, { $gt: 1 }] } }), { code: 'InvalidOperand', path: 'sub.$in.1' });
 		assert.throws(() => parseFilter({ sub: { $nin: [{ $ref: 'c', x: 1 }] } }), { code: 'InvalidOperand', path: 'sub.$nin.0' });
 		assert.throws(() => parseFilter({ sub: { $all: [{ $elemMatch: { a: 1 }, b: 1 }] } }), { code: 'MixedOperators', path: 'sub.$all.0' });
+		assert.throws(() => parseFilter({ sub: { $all: [1, { $elemMatch: { a: 1 }, b: 1 }] } }), { code: 'InvalidOperand', path: 'sub.$all.1' });
 		assert.throws(() => parseFilter({ sub: { $all: [1, { $elemMatch: { a: 1 } }] } }), { code: 'InvalidOperand' });
+		for (const op of ['$all', '$bitsAllClear', '$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$eq', '$exists', '$geoIntersects', '$geoNear', '$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options', '$regex', '$size', '$type', '$within', '$_internalExprEq']) {
+			assert.throws(() => parseFilter({ sub: { $all: [{ [op]: 1 }] } }), { code: 'InvalidOperand', message: 'no $ expressions in $all', path: 'sub.$all.0' }, op);
+			assert.throws(() => parseFilter({ sub: { $all: [1, Object.fromEntries([[op, 1], ['x', 1]])] } }), { code: 'InvalidOperand', path: 'sub.$all.1' }, op);
+		}
+		for (const op of ['$not', '$x', '$ref', '$id', '$and', '$where', '$expr', '$comment', '$maxDistance', '$minDistance', '$jsonSchema', '$text']) {
+			assert.deepEqual(serialize(parseFilter({ sub: { $all: [{ [op]: 1 }] } })), { sub: { $all: [{ [op]: 1 }] } }, op);
+		}
+		assert.ok(isSameClause(serialize(parseFilter({ sub: { $all: [JSON.parse('{"x": 1, "$gte": 1}')] } })), { sub: { $all: [JSON.parse('{"x": 1, "$gte": 1}')] } }), 'a value led by a field');
 		refuses({ sub: { $b: 1 } }, 'UnknownOperator');
 		refuses({ sub: { $b: 1, x: 1 } }, 'MixedOperators');
+	});
+
+	it('compares a document holding $ref and $id whole, beside any keys, as mongod does', () => {
+		for (const value of [{ $foo: 1, $id: 1, $ref: 'c' }, { $id: 1, $ref: 'c', x: 1 }, { $gt: 1, $id: 1, $ref: 'c' }]) {
+			assert.deepEqual(parseFilter({ r: value }).clauses[0], { condition: { kind: 'equals', value }, kind: 'field', path: { field: 'r', raw: 'r', segments: [{ kind: 'field', text: 'r' }] } });
+			assert.throws(() => parseFilter({ r: { $not: value } }), { code: 'UnknownOperator' });
+		}
+		refuses({ r: { $ref: 'c', x: 1 } }, 'MixedOperators');
+		refuses({ r: { $ref: 'c' } }, 'UnknownOperator');
 	});
 
 	it('refuses an operator outside MongoDB\'s set, or in the wrong place', () => {
@@ -129,6 +147,13 @@ describe('comparisons() and filterReads()', () => {
 });
 
 describe('equalityPins()', () => {
+	it('refuses a seed holding a $ key in the row\'s _id, as mongod does', () => {
+		for (const filter of [{ _id: { $eq: { $x: 1 } } }, { '_id.k': { $eq: { $x: 1 } } }, { _id: { k: { $x: 1 } } }, { _id: { $id: 1, $ref: 'c' } }, { _id: { $eq: { $id: { $x: 1 }, $ref: 'c' } } }]) {
+			assert.throws(() => equalityPins(parseFilter(filter), 'mongoSeed'), { code: 'OperatorSegment' }, JSON.stringify(filter));
+		}
+		assert.deepEqual(equalityPins(parseFilter({ _id: { $eq: JSON.parse('{"$ref": "c", "$id": 1}') }, a: { $eq: { $x: 1 } } }), 'mongoSeed').map(({ path }) => path.raw), ['_id', 'a']);
+	});
+
 	it('pins what MongoDB seeds an upsert with, refusing a path matched twice', () => {
 		const pins = (filter: object) => equalityPins(parseFilter(filter), 'mongoSeed').map(({ path, value }) => [path.raw, value]);
 
@@ -169,6 +194,15 @@ describe('mapValues() on a filter', () => {
 		assert.deepEqual(serialize(mapValues(filter, pathMatcher(['ownerId']), upper, { expr: true })), { $and: [{ $expr: { $eq: ['$ownerId', 'X'] } }] });
 	});
 
+	it('keeps a mapped element\'s condition a value: any document but a DBRef under $eq', () => {
+		const pull = parseUpdate({ $pull: { a: 5 } });
+
+		assert.deepEqual(serialize(mapValues(pull, () => true, () => ({ x: 1 }))), { $pull: { a: { $eq: { x: 1 } } } });
+		assert.deepEqual(serialize(mapValues(pull, () => true, () => ({ $id: 1, $ref: 'c' }))), { $pull: { a: { $id: 1, $ref: 'c' } } });
+		assert.deepEqual(serialize(mapValues(pull, () => true, () => [{ x: 1 }])), { $pull: { a: [{ x: 1 }] } });
+		assert.deepEqual(serialize(mapValues(parseFilter({ a: 5 }), () => true, () => ({ x: 1 }))), { a: { x: 1 } }, 'a field\'s own condition stays an equality');
+	});
+
 	it('keeps a mapped value a value: a document with a $ key under $eq, never as operators', () => {
 		assert.deepEqual(serialize(mapValues(parseFilter({ name: 'a' }), () => true, () => ({ $gt: 1 }))), { name: { $eq: { $gt: 1 } } });
 		assert.deepEqual(serialize(mapValues(parseFilter({ name: 'a' }), () => true, () => ({ $y: 1, x: 1 }))), { name: { $eq: { $y: 1, x: 1 } } });
@@ -176,6 +210,8 @@ describe('mapValues() on a filter', () => {
 		assert.deepEqual(serialize(mapValues(parseFilter({ name: { $ne: 'a' } }), () => true, () => ({ $gt: 1 }))), { name: { $ne: { $gt: 1 } } });
 		assert.throws(() => mapValues(parseFilter({ name: { $in: ['a'] } }), () => true, () => ({ $gt: 1 })), { code: 'InvalidOperand' });
 		assert.throws(() => mapValues(parseFilter({ name: { $all: ['a'] } }), () => true, () => ({ $elemMatch: { $gt: 1 } })), { code: 'InvalidOperand' });
+		assert.throws(() => mapValues(parseFilter({ name: { $all: ['a'] } }), () => true, () => ({ $gt: 1 })), { code: 'InvalidOperand', message: 'no $ expressions in $all' });
+		assert.deepEqual(serialize(mapValues(parseFilter({ name: 'a' }), () => true, () => ({ $foo: 1, $id: 1, $ref: 'c' }))), { name: { $foo: 1, $id: 1, $ref: 'c' } });
 
 		const mapped = serialize(mapValues(parseFilter({ name: { $in: ['a'] } }), () => true, () => JSON.parse('{"__proto__": {"x": 1}}'))) as { name: { $in: object[] } };
 

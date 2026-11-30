@@ -8,7 +8,7 @@ import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { isDbRef, isRegex } from '../shared/values.js';
+import { holdsDbRefKeys, isDbRef, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -56,17 +56,24 @@ const logical = new Set(['$and', '$nor', '$or']);
 const MAX_FILTER_PATH = 180;
 
 /**
- * Refuses a value of `$all` at `at` that mongod reads by its first key as an `$elemMatch`: alone, a match where a value
- * was; with keys beside it, a match that drops them.
+ * The first keys an `$all` element may not have, as mongod 8.0.17 reads one (its probes): the operators it would read
+ * the element as, and its internal ones. Others, `$not` and `$maxDistance` among them, lead a value.
  */
-export function assertAllValue(value: unknown, at: string): void {
+const allRefusedKeys: ReadonlySet<string> = new Set(['$all', '$bitsAllClear', '$bitsAllSet', '$bitsAnyClear', '$bitsAnySet', '$elemMatch', '$eq', '$exists', '$geoIntersects', '$geoNear', '$geoWithin', '$gt', '$gte', '$in', '$lt', '$lte', '$mod', '$ne', '$near', '$nearSphere', '$nin', '$options', '$regex', '$size', '$type', '$within']);
+
+/**
+ * Refuses a value of `$all` at `at` that mongod reads by its first key as an operator: "no $ expressions in $all".
+ * The first element led by `$elemMatch` beside other keys (`isFirst`) mongod reads as a match that drops them, which the
+ * parse refuses as mixing operators with fields.
+ */
+export function assertAllValue(value: unknown, at: string, isFirst = false): void {
 	if (!isPlainObject(value)) return;
 
 	const [first, second] = Object.keys(value);
 
-	if (first !== '$elemMatch') return;
-	if (second === undefined) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
-	throw new ClauseError('MixedOperators', at, `The $all element at '${at}' holds '${second}' beside '$elemMatch'`);
+	if (first === undefined || (!allRefusedKeys.has(first) && !first.startsWith('$_internal'))) return;
+	if (first === '$elemMatch' && isFirst && second !== undefined) throw new ClauseError('MixedOperators', at, `The $all element at '${at}' holds '${second}' beside '$elemMatch'`);
+	throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
 }
 
 /** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
@@ -176,7 +183,7 @@ function parseAllItems(operand: readonly unknown[], at: string, scope: FilterSco
 		if (isElemMatch(item) !== first) throw new ClauseError('InvalidOperand', itemAt, first ? '$all/$elemMatch has to be consistent' : 'no $ expressions in $all');
 		if (first) return parsedFrom({ kind: 'elemMatch', match: parseElementMatch((item as Record<string, unknown>)['$elemMatch'], joinPath(itemAt, '$elemMatch'), scope, path) }, item);
 
-		assertAllValue(item, itemAt);
+		assertAllValue(item, itemAt, index === 0);
 
 		return { kind: 'value', value: item };
 	});
@@ -229,7 +236,8 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 /** A field's condition: operators when every key starts with `$`, a value compared whole when none does. */
 export function parseCondition(value: unknown, at: string, scope: FilterScope, path: FieldPath): ConditionNode {
-	if (isPlainObject(value) && !isDbRef(value)) {
+	// A DBRef, `$ref` and `$id` among any keys, is compared whole.
+	if (isPlainObject(value) && !holdsDbRefKeys(value)) {
 		const keys = Object.keys(value);
 		const operators = keys.filter(key => key.startsWith('$')).length;
 
@@ -298,7 +306,7 @@ function parseOperator(op: string, operand: unknown, at: string, scope: FilterSc
 			if (isRegex(operand)) return { condition: { kind: 'equals', value: operand }, op };
 			if (isPlainObject(operand) && Object.keys(operand).length === 0) throw new ClauseError('InvalidOperand', at, '$not argument must be a non-empty object');
 			// `$not` takes operators: a DBRef's keys read as unknown ones.
-			if (isPlainObject(operand) && isDbRef(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand)[0]}`);
+			if (isPlainObject(operand) && holdsDbRefKeys(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand)[0]}`);
 			if (isPlainObject(operand) && Object.keys(operand).every(key => key.startsWith('$'))) return { condition: parseCondition(operand, at, scope, path), op };
 			if (isPlainObject(operand)) throw new ClauseError('UnknownOperator', at, `unknown operator: ${Object.keys(operand).find(key => !key.startsWith('$'))}`);
 

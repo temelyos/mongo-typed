@@ -5,13 +5,14 @@ import { FieldPath } from '../path.js';
 import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
 import { assertTree } from '../shared/brand.js';
 import { isPlainObject } from '../shared/objects.js';
+import { assertRowValue } from '../shared/values.js';
 import { assertRowDepth } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
 
 /**
  * What a filter pins:
  * - `mongoSeed`: what mongod seeds an upsert's inserted row with, refusing a path pinned twice or beside one below
- *   it, and `$expr` anywhere in the filter, as mongod does;
+ *   it, `$expr` anywhere in the filter, and a `$`-prefixed key in the row's `_id`, as mongod does;
  * - `everyRow`: what every row it matches holds: a scalar equality, or `$eq`'s scalar beside other operators, at the
  *   top level or in `$and` arms; a path pinned to two values pins nothing;
  * - `topLevel`: a scalar equality, alone or by `$eq` alone, at the top level only.
@@ -202,8 +203,9 @@ function mongoSeeds(filter: FilterTree, equals?: BsonEquals): EqualityPin[] {
 	}
 
 	for (const { path, value } of seeds) {
-		// The row holds the path's objects, then the value's.
+		// The row holds the path's objects, then the value's; its `_id` no `$` key.
 		assertRowDepth(path, value);
+		assertRowValue(path, value);
 	}
 
 	return seeds;

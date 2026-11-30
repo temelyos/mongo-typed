@@ -48,7 +48,7 @@ export function assertTransformMatch(match: PathMatch): void {
 
 /** Whether `segment` names no field when read: a position, an index, a positional operator. */
 function isSkipped(segment: Segment): boolean {
-	return segment.kind !== 'field' && segment.kind !== 'key' && segment.kind !== 'digits';
+	return segment.kind !== 'field' && segment.kind !== 'key' && segment.kind !== 'digits' && segment.kind !== 'valueKey';
 }
 
 export function matches(match: PathMatch, path: FieldPath): boolean {

@@ -29,7 +29,13 @@ export type Segment =
 	/** A record key, digits or not. */
 	| { readonly kind: 'key', readonly text: string }
 	/** `$` in an update path, or at the end of a projection path. */
-	| { readonly kind: 'positional', readonly text: '$' };
+	| { readonly kind: 'positional', readonly text: '$' }
+	/**
+	 * A key inside a value that no path can name: empty, `$`-prefixed, dotted, or `__proto__`, `constructor` or
+	 * `prototype`. Only a value's path holds one (the queries' `expand`, a document's, a transform's sites); its `raw`
+	 * spells the key as it is, so it reads back as no path, or another.
+	 */
+	| { readonly kind: 'valueKey', readonly text: string };
 
 /** What a schema says one segment is, below the segments before it. */
 export interface SegmentReading {
@@ -59,9 +65,9 @@ function emptySegmentRefusal(raw: string, grammar: PathGrammar): string {
 	return `The path '${raw}' has an empty segment`;
 }
 
-/** The field `segments` name: fields and keys, positions, indexes and unread digits left out. */
+/** The field `segments` name: fields and keys (a value's keys among them), positions, indexes and unread digits left out. */
 export function fieldOfSegments(segments: readonly Segment[]): string {
-	return segments.filter(segment => segment.kind === 'field' || segment.kind === 'key').map(segment => segment.text).join('.');
+	return segments.filter(segment => segment.kind === 'field' || segment.kind === 'key' || segment.kind === 'valueKey').map(segment => segment.text).join('.');
 }
 
 /** `path` read below `base`, as `$elemMatch` and `$pull` read their element paths. */
@@ -150,6 +156,13 @@ function readSegment(raw: string, text: string, index: number, isLast: boolean, 
 	if (kind === 'index') return { isDeclared: reading?.isDeclared, segment: { index: Number(text), kind, text } };
 
 	return { isDeclared: reading?.isDeclared, segment: { kind, text } };
+}
+
+/** The segment `key` is inside a value: a `valueKey` where no path could name it, a `key` of digits, a `field` otherwise. */
+export function valueKeySegment(key: string): Segment {
+	if (key === '' || key.startsWith('$') || key.includes('.') || isUnsafeKey(key)) return { kind: 'valueKey', text: key };
+
+	return Digits.test(key) ? { kind: 'key', text: key } : { kind: 'field', text: key };
 }
 
 function withDeclared(path: FieldPath, isDeclared: boolean | undefined): FieldPath {

@@ -3,8 +3,7 @@ import type { ProjectionEntry } from '../projection/nodes.js';
 import type { StageField, StageNode } from './nodes.js';
 
 import { constantOf } from '../expression/constant.js';
-import { childPath, FieldPath } from '../path.js';
-import { Digits } from '../shared/segments.js';
+import { childPath, FieldPath, valueKeySegment } from '../path.js';
 
 /** A constant a pipeline stage stores, at its path. */
 export interface StageConstant {
@@ -27,7 +26,7 @@ export function expressionConstants(node: ExpressionNode, path: FieldPath): Stag
 }
 
 export function keyPath(path: FieldPath, key: string): FieldPath {
-	return childPath(path, Digits.test(key) ? { kind: 'key', text: key } : { kind: 'field', text: key });
+	return childPath(path, valueKeySegment(key));
 }
 
 export function projectionLeaves(entries: readonly ProjectionEntry[]): ProjectionEntry[] {

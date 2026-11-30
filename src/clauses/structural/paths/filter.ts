@@ -117,7 +117,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				}
 				if (moved) {
 					if (to && !moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
-					path = clause.path.segments.some(segment => segment.kind === 'valueKey') ? valueKeysBelow(clause.path, to, mapping) : to ? space.read(moved.raw.slice(to.raw.length + 1), to) : moved;
+					path = clause.path.segments.some(segment => segment.kind === 'valueKey') ? valueKeysBelow(clause.path, to, space) : to ? space.read(moved.raw.slice(to.raw.length + 1), to) : moved;
 					assertFilterPathLength(path, to ? to.segments.length : 0, moved.raw);
 				}
 
@@ -147,7 +147,7 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 
 /** `filter`, a whole filter, its paths moved from the row's root. */
 export function mapFilterTree<TFilter extends FilterTree>(filter: TFilter, mapping: Mapping): TFilter {
-	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), rowsOf: path => [path], translate: rootTranslate(mapping, 'filter') };
+	const space: Space = { read: (raw, base) => parsePath(raw, 'filter', { prefix: texts(base), resolve: mapping.resolve }), resolve: mapping.resolve, rowsOf: path => [path], translate: rootTranslate(mapping, 'filter') };
 
 	return mapFilter(filter, space, undefined, undefined, mapping);
 }
@@ -156,8 +156,8 @@ export function mapFilterTree<TFilter extends FilterTree>(filter: TFilter, mappi
  * `path`, a DBRef's own fields (value keys, which no rename names), at its element's new place `to`: the same keys,
  * declared as the target schema reads them there.
  */
-function valueKeysBelow(path: FieldPath, to: FieldPath | undefined, mapping: Mapping): FieldPath {
+function valueKeysBelow(path: FieldPath, to: FieldPath | undefined, space: Space): FieldPath {
 	const base = to ? texts(to) : [];
 
-	return path.segments.reduce((at, segment) => childPath(at, segment, mapping.resolve?.([...base, ...texts(at)], segment.text).isDeclared), { field: '', raw: '', segments: [] } as FieldPath);
+	return path.segments.reduce((at, segment) => childPath(at, segment, space.resolve?.([...base, ...texts(at)], segment.text).isDeclared), { field: '', raw: '', segments: [] } as FieldPath);
 }

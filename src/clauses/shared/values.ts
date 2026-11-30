@@ -101,7 +101,7 @@ export function assertInValue(value: unknown, path: string): void {
  */
 export function assertPushedValue(path: FieldPath, value: unknown, at = path.raw): void {
 	if (path.segments[0]?.text !== '_id') return;
-	if (path.segments.length === 1) throw new ClauseError('InvalidClause', path.raw, "After applying the update to the document, the field '_id' was found to be an array or array descendant.");
+	if (path.segments.length === 1) throw new ClauseError('InvalidClause', at, "After applying the update to the document, the field '_id' was found to be an array or array descendant.");
 	assertIdValue(value, at);
 }
 

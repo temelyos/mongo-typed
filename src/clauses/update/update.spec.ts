@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../errors.js';
+import type { FilterTree } from '../filter/nodes.js';
 
 import { isSameClause } from '../../testing/index.js';
 import { canonical, comparisons, documentValues, equalityPins, mapPaths, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
@@ -44,7 +45,8 @@ describe('parseUpdate()', () => {
 		refuses({ $setOnInsert: { '_id.x': [{ $gt: 1 }] } }, 'OperatorSegment');
 		refuses({ $push: { '_id.k': { $each: [{ $gt: 1 }] } } }, 'OperatorSegment');
 		refuses({ $push: { _id: 1 } }, 'InvalidClause', 'After applying the update to the document, the field \'_id\' was found to be an array or array descendant.');
-		refuses({ $addToSet: { _id: { $each: [[1]] } } }, 'InvalidClause', 'After applying the update to the document, the field \'_id\' was found to be an array or array descendant.');
+		assert.throws(() => parseUpdate({ $addToSet: { _id: { $each: [[1]] } } }), { code: 'InvalidClause', message: 'After applying the update to the document, the field \'_id\' was found to be an array or array descendant.', path: '_id.$each.0' });
+		assert.ok(parseUpdate({ $push: { '_id.k': [1] }, $set: { '_id.j': [1], '_id.r': /x/ } }), 'a list or a regex below the _id is stored');
 		refuses({ $inc: { a: 'x' } }, 'InvalidOperand');
 		refuses({ $pop: { a: 2 } }, 'InvalidOperand');
 		refuses({ $push: { a: { $bogus: 1, $each: [1] } } }, 'InvalidOperand');
@@ -84,6 +86,40 @@ describe('the row an update stores', () => {
 		assert.ok(isSameClause(written([{ from: 'zz', to: 'ww' }]), [{ $set: { 'xs.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "x": 1}') } }]]));
 		assert.ok(isSameClause(written([{ from: 'xs', to: 'ys' }]), [{ $set: { 'ys.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "x": 1}') } }]]));
 		assert.ok(isSameClause(written([{ from: 'xs.x', to: 'xs.y' }]), [{ $set: { 'xs.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "y": 1}') } }]]));
+	});
+
+	it('reads a moved element\'s fields by the schema below the list where it lands: $pull\'s, an array filter\'s, a DBRef\'s', () => {
+		// xs.k, xs.m and ys.k are lists of DBRefs; ys.m and the row's own e.m lists of other documents.
+		const refs = new Set(['xs.k', 'xs.m', 'ys.k']);
+		const resolve = (prefix: readonly string[], text: string) => {
+			const [top, list] = prefix;
+			const isDeclared = top === undefined || (['e', 'xs', 'ys'].includes(top) && (list === undefined || (refs.has(`${top}.${list}`) ? text === '$ref' || text === '$id' : text === 'y')));
+
+			return { isDeclared, kind: 'field' as const };
+		};
+		const declared = (tree: ReturnType<typeof parseUpdate>) => {
+			const found: [string, boolean | undefined][] = [];
+			const visit = (filter: FilterTree, base: string): void => {
+				for (const clause of filter.clauses) {
+					if (clause.kind !== 'field') continue;
+					found.push([`${base}${clause.path.raw}`, clause.path.isDeclared]);
+					if (clause.condition.kind !== 'operators') continue;
+					for (const op of clause.condition.ops) if (op.op === '$elemMatch' && op.match.kind === 'filter') visit(op.match.filter, `${base}${clause.path.raw}.`);
+				}
+			};
+
+			if (tree.form !== 'operators') return found;
+			for (const node of tree.arrayFilters) if (!('kind' in node)) visit(node.filter, 'arrayFilter ');
+			for (const { entries } of tree.clauses) for (const entry of entries) if (entry.op === '$pull' && entry.match.kind === 'filter') visit(entry.match.filter, `${entry.path.raw}: `);
+
+			return found;
+		};
+		const pull = parseUpdate({ $pull: { xs: { k: { $elemMatch: JSON.parse('{"$ref": "c"}') } } } }, { resolve });
+		const filtered = parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters: [{ 'e.k': { $elemMatch: JSON.parse('{"$ref": "c"}') } }], resolve });
+
+		assert.deepEqual(declared(mapPaths(pull, [{ from: 'xs.k', to: 'xs.m' }])), [['xs: m', true], ['xs: m.$ref', true]]);
+		assert.deepEqual(declared(mapPaths(pull, [{ from: 'xs', to: 'ys' }])), [['ys: k', true], ['ys: k.$ref', true]]);
+		assert.deepEqual(declared(mapPaths(filtered, [{ from: 'xs.k', to: 'xs.m' }])), [['arrayFilter e.m', true], ['arrayFilter e.m.$ref', true]]);
 	});
 
 	it('reads a $pull object as a condition on the element only when led by one, as mongod does', () => {

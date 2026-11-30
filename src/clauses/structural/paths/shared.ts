@@ -54,6 +54,8 @@ export interface Reads {
 export interface Space {
 	/** `raw`, a path of the space, read below `base`. */
 	read(raw: string, base: FieldPath): FieldPath,
+	/** The schema `read` reads by, its prefix relative to the space as `read`'s is: what a value key is declared as. */
+	readonly resolve: SegmentResolver | undefined,
 	/** A path of the space as the paths of the row it names: one, or for an array filter's field, one per list it filters. */
 	readonly rowsOf: (path: FieldPath) => readonly FieldPath[],
 	readonly translate: Translate
@@ -148,8 +150,11 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 	// The array may sit below a positional segment (`xs.$.items`): its whole paths are read as an update's.
 	const translate = rootTranslate(mapping, 'update');
 
+	const { resolve } = mapping;
+
 	return {
-		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
+		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve }),
+		resolve: resolve && ((at, text) => resolve([...prefix, ...at], text)),
 		rowsOf: path => [joinFieldPaths(from, path)],
 		translate: keepingValueKeys((path) => {
 			const moved = translate(joinFieldPaths(from, path));

@@ -710,7 +710,8 @@ by clause needs neither a second walk nor a re-parse. No existing signature chan
   with what it holds (a logical clause's arms, all of them, a field's element filters), at the base and context the
   entry carries. An `$expr` inside a parsed tree is read without parsing `{ $expr }` alone (`reads` takes only a parsed
   expression's root, and an `$expr` clause's expression is a sub-tree), and without searching the filter for the
-  clause. Anything but an entry `filterClauses` gave (one built, spread or copied) is a `TypeError`:
+  clause. Anything but an entry `filterClauses` gave (one built, spread or copied, or given by another installed copy
+  of mongo-typed: unlike a tree's brand, an entry's is not shared between copies) is a `TypeError`:
   `clauseReads: expected an entry filterClauses gave, got <what>`. Every entry read alone gives, together, what
   `filterReads` gives the whole filter.
 

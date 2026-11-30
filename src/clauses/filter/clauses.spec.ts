@@ -287,7 +287,7 @@ describe('clauseReads()', () => {
 	it('refuses anything but an entry filterClauses gave', () => {
 		const [at] = filterClauses(parseFilter({ a: 1 }));
 
-		assert.throws(() => clauseReads({ ...at! }), { message: 'clauseReads: expected an entry filterClauses gave, got an entry it didn\'t give (one built, spread or copied)', name: 'TypeError' });
+		assert.throws(() => clauseReads({ ...at! }), { message: 'clauseReads: expected an entry filterClauses gave, got an entry it didn\'t give (one built, spread or copied, or given by another copy of mongo-typed)', name: 'TypeError' });
 		assert.throws(() => clauseReads(null as never), { message: 'clauseReads: expected an entry filterClauses gave, got null', name: 'TypeError' });
 		assert.throws(() => clauseReads('a' as never), { message: 'clauseReads: expected an entry filterClauses gave, got a string', name: 'TypeError' });
 	});

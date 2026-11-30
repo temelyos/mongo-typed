@@ -115,7 +115,7 @@ const givenEntries = new WeakSet<object>();
 export function clauseReads(at: ClauseAt): FilterReads {
 	if (!givenEntries.has(at as object)) {
 		const kind = kindOf(at);
-		const got = kind === 'an object' ? 'an entry it didn\'t give (one built, spread or copied)' : kind;
+		const got = kind === 'an object' ? 'an entry it didn\'t give (one built, spread or copied, or given by another copy of mongo-typed)' : kind;
 
 		throw new TypeError(`clauseReads: expected an entry filterClauses gave, got ${got}`);
 	}

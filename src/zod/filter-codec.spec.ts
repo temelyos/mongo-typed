@@ -468,6 +468,15 @@ describe('filterCodec() with forbiddenPaths', () => {
 		// @ts-expect-error a misspelt path is not one of the model's
 		filterCodec(account, { forbiddenPaths: ['authorizations.hsah'] });
 	});
+
+	it('refuses forbiddenPaths that is no list with a TypeError, where it would forbid nothing or each letter', () => {
+		for (const [forbiddenPaths, kind] of [['config.password', 'a string'], [{ 0: 'config.password', length: 1 }, 'an object'], [{}, 'an object'], [1, 'a number']] as const) {
+			assert.throws(() => filterCodec(account, { forbiddenPaths: forbiddenPaths as never }), { message: `filterCodec: expected forbiddenPaths to be a list, got ${kind}`, name: 'TypeError' });
+		}
+		// eslint-disable-next-line no-sparse-arrays -- The hole is what's tested.
+		assert.throws(() => filterCodec(account, { forbiddenPaths: ['config.password', , 'name'] as never }), { message: 'filterCodec: expected forbiddenPaths to be a list without holes, found one at 1', name: 'TypeError' });
+		assert.equal(filterCodec(account, { forbiddenPaths: null as never }).safeParse({ 'config.password': 'x' }).success, true);
+	});
 });
 
 describe('filterCodec() and sparse lists', () => {

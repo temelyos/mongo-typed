@@ -67,8 +67,8 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 				return seeded;
 			}
 			case 'update': {
-				// The command itself: the driver refuses some updates before sending them.
-				const reply = await db.command({ update: 'docs', updates: [{ q: { _id: -1 }, u: probe.raw, ...(probe.arrayFilters && { arrayFilters: probe.arrayFilters }) }] });
+				// The command itself: the driver refuses some updates before sending them. A null arrayFilters is sent as given.
+				const reply = await db.command({ update: 'docs', updates: [{ q: { _id: -1 }, u: probe.raw, ...(probe.arrayFilters !== undefined && { arrayFilters: probe.arrayFilters }) }] });
 				const [writeError] = reply.writeErrors ?? [];
 
 				if (writeError) throw Object.assign(new Error(writeError.errmsg), { code: writeError.code });
@@ -95,7 +95,7 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 			outcome = { ...(code !== undefined && { code }), error: message };
 		}
 
-		probes.push({ ...('arrayFilters' in probe && probe.arrayFilters && { arrayFilters: probe.arrayFilters }), grammar: probe.grammar, input: probe.raw, isUnchanged: spelled(probe.raw) === before, name: probe.name, outcome });
+		probes.push({ ...('arrayFilters' in probe && probe.arrayFilters !== undefined && { arrayFilters: probe.arrayFilters }), grammar: probe.grammar, input: probe.raw, isUnchanged: spelled(probe.raw) === before, name: probe.name, outcome });
 	}
 
 	return { probes, version: info.version as string };

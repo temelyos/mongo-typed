@@ -663,6 +663,36 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
+### Changes in 3.0.1
+
+A list given as something other than a list used to throw a raw `TypeError` (`options.arrayFilters?.map is not a
+function`, `renames.entries is not a function`), or was silently ignored, or read letter by letter. Each is now refused
+by name.
+
+Where the list is part of the clause mongod judges, it is a `ClauseError` `InvalidClause`, path `arrayFilters`,
+`arrayFilters must be a list, got <type>`:
+
+- `parseUpdate`'s `arrayFilters` (`modelClauses`' too), as `parseArrayFilters` already refused it. mongod refuses it
+  with `TypeMismatch`. It is checked after the statement's shape and before anything else in the statement: mongod
+  checks an update's fields in the order the command lists them, and the driver writes `u` before `arrayFilters`.
+  `null` still reads as none, as mongod reads it.
+
+Where the list is the caller's option or argument, it is a `TypeError`, a programmer's mistake, never a `ClauseError`:
+`<function>: expected <name> to be a list, got <kind>`, or for a list with holes `<function>: expected <name> to be a
+list without holes, found one at <index>`.
+
+- Every parse's `variables` (`modelClauses`' too). `null` reads as none. It is read before the clause, so a bad
+  `variables` is reported before anything wrong in the clause. Holes were a `ClauseError` `SparseArray` at `variables`.
+- `filterCodec`'s `forbiddenPaths`, which forbade nothing when given an object. `null` reads as none. Holes were a
+  `ClauseError` `SparseArray` at `paths`.
+- `pathMatcher(paths)` (`modelClauses`' too). `null` is refused. Holes were a `ClauseError` `SparseArray` at `paths`.
+- `projectionOf(paths)` and `mapPaths(tree, renames)`. `null` is refused. Holes threw a raw `TypeError`.
+- The `paths` of `mongo-typed/testing`'s arbitraries. `null` reads as none. Holes threw a raw `TypeError` where drawn,
+  or were skipped.
+- `withoutOperator(tree, op)`, only where `op` is neither a name nor iterable (an object, a number):
+  `withoutOperator: expected op to be a name or a list, got <kind>`. As in 3.0.0, `null` and `undefined` name none,
+  any iterable of names is taken, and holes are skipped.
+
 ### Changes in 3.0.0
 
 3.0.0 splits the clause library out of the root entry, and takes keys inside values as mongod does.

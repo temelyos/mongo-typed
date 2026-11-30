@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { FieldPath } from '../clauses/index.js';
 
 import { comparisons, deferredParts, documentValues, fieldConditions, mapPaths, mapValues, parseFilter, pathMatcher, serialize, serializeArrayFilters, setEntry, split, writes } from '../clauses/index.js';
-import { arbUpdate, isSameClause } from '../testing/index.js';
+import { arbDocument, arbExpression, arbFilter, arbPath, arbProjection, arbUpdate, isSameClause } from '../testing/index.js';
 import { modelClauses, pathSpace } from './clauses.js';
 
 const order = z.object({
@@ -214,8 +214,33 @@ describe('modelClauses().pathMatcher() and sparse lists', () => {
 
 		const started = performance.now();
 
-		assert.throws(() => clauses.pathMatcher(paths), { code: 'SparseArray' });
+		assert.throws(() => clauses.pathMatcher(paths), { message: 'pathMatcher: expected paths to be a list without holes, found one at 0', name: 'TypeError' });
 		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+
+	it('refuses paths that are no list with a TypeError, as pathMatcher does', () => {
+		for (const [paths, kind] of [['lines', 'a string'], [{ 0: 'lines', length: 1 }, 'an object'], [null, 'null']] as const) {
+			assert.throws(() => clauses.pathMatcher(paths as never), { message: `pathMatcher: expected paths to be a list, got ${kind}`, name: 'TypeError' });
+		}
+	});
+});
+
+describe('modelClauses() list options that are no list', () => {
+	it('are refused as the parses refuse them: arrayFilters as the clause, variables as a TypeError', () => {
+		assert.throws(() => clauses.parseUpdate({ $set: { 'lines.$[e].qty': 1 } }, { arrayFilters: { e: 1 } as never }), { code: 'InvalidClause', message: 'arrayFilters must be a list, got object', path: 'arrayFilters' });
+		assert.throws(() => clauses.parseArrayFilters({ e: 1 }), { code: 'InvalidClause', message: 'arrayFilters must be a list, got object', path: 'arrayFilters' });
+		assert.throws(() => clauses.parseFilter({ $expr: { $eq: ['$range', '$$id'] } }, { variables: 'id' as never }), { message: 'parseFilter: expected variables to be a list, got a string', name: 'TypeError' });
+	});
+});
+
+describe('the arbitraries\' paths', () => {
+	it('are a TypeError where no list, null read as none', () => {
+		for (const arbitrary of [arbDocument, arbExpression, arbFilter, arbPath, arbProjection, arbUpdate]) {
+			for (const [paths, kind] of [[{}, 'an object'], ['lines', 'a string'], [{ 0: { kind: 'field', path: 'lines' }, length: 1 }, 'an object']] as const) {
+				assert.throws(() => arbitrary({ paths: paths as never }), { message: `${arbitrary.name}: expected paths to be a list, got ${kind}`, name: 'TypeError' }, arbitrary.name);
+			}
+			assert.equal(fc.sample(arbitrary({ paths: null as never }), { numRuns: 3, seed: 1 }).length, 3);
+		}
 	});
 });
 

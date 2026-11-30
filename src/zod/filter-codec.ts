@@ -14,7 +14,7 @@ import { comparisons, fieldConditions, mapValues, serialize } from '../clauses/i
 import { TreeAsClause } from '../clauses/shared/brand.js';
 import { isPlainData, isPlainObject, isPlainPrototype } from '../clauses/shared/objects.js';
 import { isDbRef } from '../clauses/shared/values.js';
-import { assertDepth } from '../clauses/shared/walk.js';
+import { assertDepth, optionalList } from '../clauses/shared/walk.js';
 import { modelClauses } from './clauses.js';
 import { children, fieldsAt, unwrap } from './schema-paths.js';
 
@@ -27,7 +27,8 @@ export interface FilterCodecOptions<TModel extends z.ZodType<object>> {
 	 * whole. A parent with no field value (`$exists`, `$size`) stays allowed. Operators that name fields where they
 	 * can't be checked (`$expr`, which may read an ancestor or the whole row, `$where`, `$jsonSchema`) are refused
 	 * whenever this is set, trusted or not. `$text` is not refused, as in 1.x: it searches the fields of the
-	 * collection's text index, which a forbidden path may be one of.
+	 * collection's text index, which a forbidden path may be one of. Anything but a list, `undefined` or `null` (none) is a
+	 * `TypeError` from `filterCodec`.
 	 */
 	forbiddenPaths?: readonly DotNotation<z.output<TModel> & object>[],
 	/**
@@ -206,7 +207,7 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 	// Map as `{}`, the filter that matches everything. The parse refuses both, and anything but a plain object.
 	const shape = z.unknown().meta({ type: 'object' }) as unknown as z.ZodType<Record<string, unknown>, Record<string, unknown>>;
 	const clauses = modelClauses(model);
-	const forbidden = (options.forbiddenPaths ?? []) as readonly string[];
+	const forbidden = (optionalList(options.forbiddenPaths, { caller: 'filterCodec', name: 'forbiddenPaths' }) ?? []) as readonly string[];
 	const forbiddenMatcher = forbidden.length > 0 ? clauses.pathMatcher(forbidden, { relation: 'within' }) : undefined;
 	const guarded = (filter: Record<string, unknown>, payload: z.core.ParsePayload, read: () => Record<string, unknown>): Record<string, unknown> => {
 		try {

@@ -11,7 +11,7 @@ import type { ArrayFilterEntry, UpdateTree } from '../clauses/update/nodes.js';
 import { parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate } from '../clauses/index.js';
 import { PathMatcher, pathMatcher, PathMatcherOptions } from '../clauses/matcher.js';
 import { FieldPath, parsePath } from '../clauses/path.js';
-import { assertDense } from '../clauses/shared/walk.js';
+import { assertList } from '../clauses/shared/walk.js';
 import { schemaResolver, unwrap } from './schema-paths.js';
 
 /** Every grammar read by one model, its paths resolved by the model's schema. */
@@ -51,7 +51,7 @@ export function modelClauses<TModel extends z.ZodType<object>>(model: TModel): M
 		parseProjection: (raw, options) => parseProjection(raw, { ...options, resolve }),
 		parseUpdate: (raw, options) => parseUpdate(raw, { ...options, resolve }),
 		pathMatcher: (paths, options) => {
-			assertDense(paths, 'paths');
+			assertList(paths, { caller: 'pathMatcher', name: 'paths' });
 			return pathMatcher(paths.map(read), options);
 		}
 	};

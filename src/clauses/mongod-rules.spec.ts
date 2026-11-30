@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { cloneClause, isSameClause } from '../testing/index.js';
-import { and, canonical, documentValues, equalityPins, mapValues, or, parseDocument, parseExpression, parseFilter, parsePath, parseProjection, parseUpdate, pathMatcher, serialize, storedValues, valuesAt } from './index.js';
+import { and, canonical, documentValues, equalityPins, mapPaths, mapValues, or, parseDocument, parseExpression, parseFilter, parsePath, parseProjection, parseUpdate, pathMatcher, projectionOf, serialize, storedValues, valuesAt, withoutOperator } from './index.js';
 import { assertDepth } from './shared/walk.js';
 
 const upper = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value);
@@ -448,11 +448,54 @@ describe('sparse lists in the helpers', () => {
 		const started = performance.now();
 
 		assert.throws(() => valuesAt(huge(), parsePath('a', 'update'), () => true), { code: 'SparseArray' });
-		assert.throws(() => pathMatcher(huge() as string[]), { code: 'SparseArray' });
-		assert.throws(() => parseExpression('$$x', { variables: huge() as string[] }), { code: 'SparseArray' });
+		assert.throws(() => pathMatcher(huge() as string[]), { message: 'pathMatcher: expected paths to be a list without holes, found one at 0', name: 'TypeError' });
+		assert.throws(() => parseExpression('$$x', { variables: huge() as string[] }), { message: 'parseExpression: expected variables to be a list without holes, found one at 0', name: 'TypeError' });
+		assert.throws(() => mapPaths(parseFilter({ a: 1 }), huge() as never), { message: 'mapPaths: expected renames to be a list without holes, found one at 0', name: 'TypeError' });
 		assert.equal(cloneClause(huge()).length, 2 ** 32 - 1);
 		assert.ok(isSameClause(huge(), huge()));
 		assert.ok(performance.now() - started < 200, `took ${performance.now() - started}ms`);
+	});
+
+	it('refuses a list option or argument that is no list with a TypeError naming it, never a ClauseError', () => {
+		const filter = parseFilter({ a: 1 });
+		const refused = (caller: string, name: string, kind: string) => ({ message: `${caller}: expected ${name} to be a list, got ${kind}`, name: 'TypeError' });
+
+		for (const [given, kind] of [[{}, 'an object'], [{ 0: 'a', length: 1 }, 'an object'], ['ab', 'a string'], [1, 'a number'], [false, 'a boolean']] as const) {
+			const options = { variables: given as never };
+
+			for (const [caller, parse] of [
+				['parseDocument', () => parseDocument({ a: 1 }, options)],
+				['parseExpression', () => parseExpression('$$x', options)],
+				['parseExpression', () => parseExpression(1, options)],
+				['parseFilter', () => parseFilter({ a: 1 }, options)],
+				['parseProjection', () => parseProjection({ a: 1 }, options)],
+				['parseUpdate', () => parseUpdate({ $set: { a: 1 } }, options)],
+				['parseUpdate', () => parseUpdate([{ $set: { a: 1 } }], options)]
+			] as const) {
+				assert.throws(parse, refused(caller, 'variables', kind), `${caller} ${JSON.stringify(given)}`);
+			}
+			assert.throws(() => pathMatcher(given as never), refused('pathMatcher', 'paths', kind));
+			assert.throws(() => projectionOf(given as never), refused('projectionOf', 'paths', kind));
+			assert.throws(() => mapPaths(filter, given as never), refused('mapPaths', 'renames', kind));
+			if (typeof given !== 'string') assert.throws(() => withoutOperator(filter, given as never), { message: `withoutOperator: expected op to be a name or a list, got ${kind}`, name: 'TypeError' });
+		}
+		assert.throws(() => pathMatcher(null as never), refused('pathMatcher', 'paths', 'null'));
+		assert.throws(() => projectionOf(null as never), refused('projectionOf', 'paths', 'null'));
+		assert.throws(() => mapPaths(filter, null as never), refused('mapPaths', 'renames', 'null'));
+		assert.equal(parseFilter({ a: 1 }, { variables: null as never }).kind, 'filter');
+		// A programmer's mistake comes first: the option is read before the clause.
+		assert.throws(() => parseFilter({ $bad: 1 }, { variables: 'x' as never }), refused('parseFilter', 'variables', 'a string'));
+	});
+
+	it('lets withoutOperator take what 3.0.0 took: null or undefined as none, any iterable of names, holes skipped', () => {
+		const filter = () => parseFilter({ $comment: 'x', a: 1 });
+		const holed: string[] = ['$comment'];
+
+		holed[2] = '$where';
+
+		for (const none of [null, undefined]) assert.deepEqual(serialize(withoutOperator(filter(), none as never)), { $comment: 'x', a: 1 });
+		assert.deepEqual(serialize(withoutOperator(filter(), new Set(['$comment']) as never)), { a: 1 });
+		assert.deepEqual(serialize(withoutOperator(filter(), holed)), { a: 1 });
 	});
 
 	it('reads a hole by the list\'s own indexes, not by what Array.prototype holds', () => {

@@ -9,6 +9,7 @@ import type { MapPathsOptions, Mapping, PathRename } from './shared.js';
 
 import { assertTree, kept } from '../../shared/brand.js';
 import { optionsOf, readWith } from '../../shared/raw.js';
+import { assertList } from '../../shared/walk.js';
 import { mapFilterTree } from './filter.js';
 import { mapProjectionPaths } from './projection.js';
 import { assertFollowed, assertRenames, refused } from './shared.js';
@@ -26,7 +27,8 @@ export type { MapPathsOptions, PathRename } from './shared.js';
  * `options.resolve` for a move into another one, which the tree is then read by. Refused (`TransformRefused`): renames
  * naming no field, or overlapping (see `assertRenames`); a read no rewrite reaches that a rename would leave behind, or
  * data moved onto or out of a path that stays (see `assertFollowed`); a pipeline, whose paths sit in expressions. As
- * the parse refuses it: two paths landing on one key, a path too long, a result the grammar's rules refuse.
+ * the parse refuses it: two paths landing on one key, a path too long, a result the grammar's rules refuse. `renames`
+ * that is no list is a `TypeError`.
  */
 export function mapPaths<TFilter extends FilterTree>(filter: TFilter, renames: readonly PathRename[], options?: MapPathsOptions): TFilter;
 export function mapPaths(projection: ProjectionTree, renames: readonly PathRename[], options?: MapPathsOptions): ProjectionTree;
@@ -34,6 +36,7 @@ export function mapPaths<TUpdate extends UpdateTree>(update: TUpdate, renames: r
 export function mapPaths(tree: FilterTree | ProjectionTree | UpdateTree, renames: readonly PathRename[], options?: MapPathsOptions): FilterTree | ProjectionTree | UpdateTree;
 export function mapPaths(tree: FilterTree | ProjectionTree | UpdateTree, renames: readonly PathRename[], options: MapPathsOptions = {}): FilterTree | ProjectionTree | UpdateTree {
 	assertTree('mapPaths', tree, 'filter', 'projection', 'update');
+	assertList(renames, { caller: 'mapPaths', name: 'renames' });
 
 	if (renames.length === 0) return tree;
 

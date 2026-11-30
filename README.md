@@ -234,12 +234,15 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
 
 A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,
 `constructor` and `prototype` segments, `$`-prefixed segments, positional segments outside an update, a document's own
-fields of those names, keys of those names in a geospatial operand, and unknown operators. A value a clause stores or
+fields of those names (and a row's a pipeline constant replaces it with), keys of those names in a geospatial operand,
+and unknown operators. A value a clause stores or
 compares whole (a `$set`'s, a `$push`'s element, an inserted document's below its fields, an `$eq`'s or `$in`'s
 operand, a document compared whole, a `$literal`'s) is data: it may hold any key, `$`-prefixed or unsafe, as mongod
 stores and compares it, kept as its own data property through every parse, transform, copy and `serialize`. Where
 mongod reads a value's keys, the parse does too: a `$in` or `$nin` element led by a `$` key is an operator object
-(refused), an `$all` element led by `$elemMatch` is a match, and a row's `_id` holds no `$`-prefixed key.
+(refused), as is an `$all` element led by an operator, a document holding `$ref` and `$id` is compared whole as a
+DBRef, and a row's `_id` holds no `$`-prefixed key but a DBRef's, wherever a document, an update or an upsert's seed
+puts it there.
 `canonical(tree)` rebuilds a tree from its parts; `and()` and `or()` fold filters, refusing a fold mongod's planner
 would refuse.
 
@@ -263,6 +266,8 @@ would refuse.
   name, a rebound system variable, a variable bound outside it; a `$getField` of a plain name is checkable).
   `filterReads` carries the three flags for a filter's `$expr`s.
 - `documentValues(document)` and `valuesAt(value, at, match)`: the values a document or a stored value holds, by path.
+  A key no path can name (empty, `$`-prefixed, dotted, `__proto__`, `constructor`, `prototype`) is a `valueKey`
+  segment there, as in `expand`: its `raw` spells the key, and reads back as no path.
 - `pathMatcher(paths, { relation })`: matches paths field by field, positions and indexes left out, by `exact` (the
   default), `within`, `covers` or `overlaps`.
 
@@ -272,9 +277,10 @@ would refuse.
 filter's operands (its `$expr` constants with `{ expr: true }`), an update's stored values and every constant a pipeline
 stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
 expression; a filter's value compared whole that would read as operators (a document with a `$` key) goes back under
-`$eq`, a `$push` value holding `$each` as the one element of `$each`; a mapping that would change an operator's
-meaning (a value turned into a pattern, a `$in` element led by a `$` key, an `$all` element led by `$elemMatch`) or
-put a `$`-prefixed key in a row's `_id` is refused. A transform matches by `exact` or `within` only, and visits a node
+`$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` or `$addToSet` value that would
+read as modifiers as the one element of `$each`; a mapping that would change an operator's meaning (a value turned into
+a pattern, a `$in` element led by a `$` key, an `$all` element led by an operator) or put a `$`-prefixed key in a row's
+`_id` is refused. A transform matches by `exact` or `within` only, and visits a node
 a value shares once per place it sits.
 
 ### Structural transforms
@@ -639,36 +645,84 @@ Needs `fast-check` (an optional peer).
 - `parseRefusals(names?)`: the decided refusals a parse makes (mixed operators, unsafe keys and `$` segments,
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
   `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
+- `arbKeyedValue`: values whose objects hold the keys mongod stores in a value and a path can't name (`$`-prefixed,
+  operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
+  pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
-### Changes in 2.1.1
+### Changes in 2.2.0
 
 A value a clause stores or compares whole may hold `$`-prefixed keys and keys named `__proto__`, `constructor` or
 `prototype`, as mongod 8.0 stores and compares them: `$set: { typeData: { constructor: 'Acme', $budget: '50000' } }`
-parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a decided refusal; this narrows it to where such a key is
-a path or a field, not data.
+parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a documented decided refusal; 2.2.0 narrows that refusal
+to where such a key is a path or a row's field, not data. It is a minor release: it reverses a documented refusal,
+takes more through `filterCodec`, `untrusted` too, and changes the code of some refusals (below).
 
 - Taken now, at any depth: the values of `$set`, `$setOnInsert`, `$max`, `$min`, `$unset`; a `$push`'s or
   `$addToSet`'s element and those of `$each`; `$pullAll`'s elements and a `$pull`'s value; an inserted document's
-  values below its fields (its `_id`'s too, but for `$` keys); the operands of `$eq`, `$ne`, `$gt`, `$gte`, `$lt`,
-  `$lte`, `$in`, `$nin`, `$all`, `$exists` and `$comment`; a document or list compared whole, below its own keys; a
-  DBRef holding keys beside `$ref`, `$id` and `$db`; a deferred clause's value.
+  values below its fields; the operands of `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$all`,
+  `$exists` and `$comment`; a document or list compared whole, below its own keys; a DBRef holding keys beside `$ref`,
+  `$id` and `$db`; a deferred clause's value.
+- Taken now, as mongod reads them: a document compared whole holding `$ref` and `$id` beside any keys
+  (`{ $ref, $id, $foo }`, `{ $ref, $id, x }`), compared as a DBRef; an `$addToSet` value holding `$each` after
+  another key (`{ x: 1, $each: [5] }`), one element, as only a first `$each` makes modifiers there (a `$push` still
+  reads `$each` anywhere).
 - Still refused, as before: an unsafe or `$`-prefixed path segment (a filter's, an update's, a projection's, an
   `$elemMatch` field's, a `$pull` condition's); a field of those names an expression's document computes (a pipeline's
   `$set`, `$replaceWith`, an object in an expression: write it in `$literal`); a document's own field of those names
   (mongod inserts one, but refuses a `$`-prefixed one in a replacement); a geospatial operand's keys; a document
   compared whole whose own keys mix `$` keys with fields (`MixedOperators`).
-- Refused as mongod refuses them, now with its words: a `$`-prefixed key anywhere in a row's `_id` (in a document, or
-  stored there by an update; `OperatorSegment`); a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and
-  `$id` (`InvalidOperand`, "cannot nest $ under $in"); an `$all` element led by `$elemMatch` beside values
-  (`InvalidOperand`) or beside other keys (`MixedOperators`, which mongod reads as a match dropping them).
+- Refused as mongod refuses them:
+  - a `$`-prefixed key in a row's `_id`, at any depth: in a document, in a value an update stores there (a pipeline's
+    constant included), and in the row an upsert seeds from a filter (`OperatorSegment`). A DBRef may sit there only as
+    mongod stores one: `$ref` (a string), `$id`, then `$db` (a string); an update's DBRef `$id` holds no `$` key either.
+  - a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and `$id` (`InvalidOperand`, "cannot nest $
+    under $in").
+  - an `$all` element led by an operator mongod reads it as (`$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`,
+    `$nin`, `$all`, `$exists`, `$regex`, `$options`, `$size`, `$type`, `$mod`, the `$bits*`, the geospatial and
+    internal ones, and `$elemMatch` beside values; `InvalidOperand`, "no $ expressions in $all"). `$not`,
+    `$maxDistance`, `$where` and other `$` keys lead a value, as mongod takes them. A first element of `$elemMatch`
+    beside other keys, which mongod reads as a match dropping them, is `MixedOperators`.
+- Refused by decision, as a document's own fields are: a `$replaceWith` or `$replaceRoot` constant (`$literal`, or
+  one `$mergeObjects` merges) naming a field of the row `__proto__`, `constructor`, `prototype` or with a leading `$`.
+- An update's array filters are checked before its statement, as mongod checks them: a fault of their own (an
+  identifier, an operator, two filters of one identifier) is the refusal, though the statement has one too.
 - Such a key is kept as its own data property, never set through an object's prototype: a parse, `serialize`,
   `canonical`, `mapValues`, the queries and `cloneClause` give back `JSON.parse('{"__proto__": {"x": 1}}')` with
   `__proto__` an own key, and no object's prototype changes.
 - `mapValues` keeps a mapped value a value: a filter's value compared whole that would read as operators goes back
-  under `$eq`, a `$push` one holding `$each` as `{ $each: [value] }`, and a pipeline constant holding an unsafe key in
-  `$literal`.
-- Typing is unchanged. A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
+  under `$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` value holding `$each`, or
+  an `$addToSet` one led by it, as `{ $each: [value] }`; a pipeline constant holding an unsafe key in `$literal`. It
+  refuses what the parse refuses there: a `$in` element led by a `$` key, an `$all` element led by an operator, a `$`
+  key put in a row's `_id`.
+- A key inside a value no path can name (empty, `$`-prefixed, dotted, `__proto__`, `constructor` or `prototype`) is a
+  segment of a new kind, `valueKey`, wherever a value's paths are handed out: the queries' `expand` (`storedValues`,
+  `comparisons`), `valuesAt`, `documentValues`, and the paths `mapValues` matches inside a value. Its `raw` spells the
+  key as it is, so it reads back as no path; a parsed path holds none, so a `pathMatcher` of paths matches one only by
+  `within`. A document's top-level key with a dot (`{ 'a.b': 1 }`) is one too. This widens the exported `Segment`
+  type: code switching over `Segment['kind']` exhaustively must add the case.
+- `mongo-typed/testing` adds `arbKeyedValue`, values whose objects hold those keys, `__proto__` as an own key among
+  them. It is opt-in (pass it as `values`, or place it yourself); `arbValue` and every arbitrary's default draws are
+  unchanged.
+- A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
+
+Refusal codes that change for a clause 2.1.0 refused too, by what it holds (an API that maps codes to messages sees
+these):
+
+| What the clause holds | 2.1.0 | 2.2.0 |
+|---|---|---|
+| a `$in` or `$nin` element led by a `$` key, not a DBRef | `OperatorSegment` | `InvalidOperand` |
+| an `$all` element led by an operator | `OperatorSegment` | `InvalidOperand` |
+| an `$all` first element of `$elemMatch` beside other keys | `OperatorSegment` | `MixedOperators` |
+| a value in a row's `_id` (a document's, an update's, a seed's) holding an unsafe key and a `$` key | `UnsafeKey` | `OperatorSegment` |
+| an `$addToSet` value of a key then `$each`, stored in `_id`, which now reads as one element | `InvalidOperand` | `OperatorSegment` |
+| a value holding an unsafe key, and refused for something else too | `UnsafeKey` | that refusal's code (`UnknownOperator`, `InvalidOperand`, ...) |
+| a value holding a `$` key, and refused for something else too | `OperatorSegment` | that refusal's code |
+| an update whose array filters and statement are both at fault | the statement's | the array filters' |
+
+Newly refused, which 2.1.0 took: a pipeline constant holding a `$` key in `_id`, or replacing the row with a field
+named `__proto__`, `constructor` or `prototype` or led by `$`; an `_id` DBRef out of mongod's order, or with a `$ref` or
+`$db` that isn't a string; an update's `_id` DBRef whose `$id` holds a `$` key.
 
 ### Changes in 2.1.0
 

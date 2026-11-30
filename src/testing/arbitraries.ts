@@ -6,6 +6,7 @@ import type { PathSpace } from '../clauses/path-space.js';
 
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses/operators/expression.js';
 import { META_KEYWORDS } from '../clauses/operators/projection.js';
+import { defineField } from '../clauses/shared/objects.js';
 import { bsonStandIn } from './bson.js';
 import { INVALID_SEEDS, VALID_SEEDS } from './seeds.js';
 
@@ -68,6 +69,40 @@ export const arbValue: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie
 		{ arbitrary: scalar, weight: 5 },
 		{ arbitrary: fc.array(tie('value'), { maxLength: 3 }), weight: 1 },
 		{ arbitrary: fc.dictionary(valueKey, tie('value'), { maxKeys: 3 }), weight: 1 }
+	)
+})).value;
+
+/**
+ * Keys mongod stores inside a value that a path can't name or that read as something else elsewhere: `$`-prefixed
+ * (operator, modifier and DBRef names among them), `__proto__`, `constructor`, `prototype`, dotted and positional.
+ */
+const keyedKey = fc.oneof(
+	{ arbitrary: fc.constantFrom('$x', '$gt', '$eq', '$in', '$each', '$elemMatch', '$regex', '$set', '$literal', '$where', '$ref', '$id', '$db', '$', '$[]', '$[e]', '$.a', '__proto__', 'constructor', 'prototype', 'a.b', 'a.$'), weight: 3 },
+	{ arbitrary: fc.constantFrom('k', 'name', '0'), weight: 1 }
+);
+
+const keyedScalar = fc.oneof(fc.integer({ max: 9, min: -9 }), fc.string({ maxLength: 3 }).filter(text => !text.startsWith('$')), fc.boolean(), fc.constant(null));
+
+/**
+ * A value whose objects hold the keys mongod stores in a value and a path can't name (see `keyedKey`), each an own data
+ * property, `__proto__` included. Opt in through `values`, or place it where a clause holds a value: `arbValue`, the
+ * default, holds none of them.
+ */
+export const arbKeyedValue: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie => ({
+	value: fc.oneof(
+		{ depthSize: 'small', maxDepth: 2 },
+		{ arbitrary: keyedScalar, weight: 3 },
+		{ arbitrary: fc.array(tie('value'), { maxLength: 2 }), weight: 1 },
+		{
+			arbitrary: fc.uniqueArray(fc.tuple(keyedKey, tie('value')), { maxLength: 3, minLength: 1, selector: ([key]) => key }).map((entries) => {
+				const object: Record<string, unknown> = {};
+
+				for (const [key, item] of entries) defineField(object, key, item);
+
+				return object;
+			}),
+			weight: 3
+		}
 	)
 })).value;
 

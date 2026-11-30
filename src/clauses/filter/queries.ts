@@ -1,11 +1,31 @@
-import type { ConditionNode, FilterClause, FilterTree } from './nodes.js';
+import type { ArrayFilterNode } from '../update/nodes.js';
+import type { ConditionNode, DeferredNode, FilterClause, FilterTree } from './nodes.js';
 
 import { Context, RootContext, within } from '../context.js';
 import { readsWithObjects } from '../expression/reads.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { assertTree } from '../shared/brand.js';
+import { assertTree, grammarOf } from '../shared/brand.js';
 import { valuesAt } from '../values-at.js';
+
+/**
+ * A clause of a filter where it sits, as {@link filterClauses} meets it; `kind` is its clause's, so a `switch` on it
+ * narrows `clause` and `path` together.
+ */
+export type ClauseAt =
+	| (ClauseAtOf<'deferred'> & { readonly path: FieldPath })
+	| ClauseAtOf<'expr'>
+	| (ClauseAtOf<'field'> & { readonly path: FieldPath })
+	| ClauseAtOf<'logical'>
+	| ClauseAtOf<'operator'>;
+
+interface ClauseAtOf<TKind extends FilterClause['kind']> {
+	/** The array path the element filter (`$elemMatch`) it sits in is read below; none outside one. */
+	readonly base?: FieldPath,
+	readonly clause: TKind extends 'deferred' ? DeferredNode : Extract<FilterClause, { kind: TKind }>,
+	readonly context: Context,
+	readonly kind: TKind
+}
 
 /** A value a filter compares a field with. */
 export interface Comparison {
@@ -221,14 +241,51 @@ export function fieldConditions(filter: FilterTree, options: { through?: 'all' |
 }
 
 /**
- * The paths a match of `filter` reads: each path it names, what its `$expr` reads, and the whole row for an opaque clause.
+ * Every clause of `filter` where it sits, in the filter's key order, each before what it holds: a logical clause before
+ * its arms' clauses, a field clause before the clauses of the element filters (`$elemMatch`, also inside `$all` and
+ * `$not`) its condition holds, read below its path (`base`). `$expr`, opaque (`$where`, `$text`, `$jsonSchema`,
+ * `$comment`, `$sampleRate`) and deferred clauses take their place among the fields, so a caller judging clauses in
+ * order needs one walk. A field or deferred clause comes with its path from the filter's root; the field entries are
+ * `fieldConditions`', in its order. With `through: 'and'`, the arms of `$or` and `$nor` are passed over: the clause is
+ * listed, not what it holds. An array filter (`parseArrayFilters`', a parsed update's) is walked as its filter, its
+ * paths starting with its identifier.
  *
  * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
  * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
  * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
-export function filterReads(filter: FilterTree): FilterReads {
-	assertTree('filterReads', filter, 'filter');
+export function filterClauses(filter: ArrayFilterNode | FilterTree, options: { through?: 'all' | 'and' } = {}): ClauseAt[] {
+	assertTree('filterClauses', filter, 'filter', 'array filter');
+
+	const found: ClauseAt[] = [];
+
+	walkClauses(filterOf(filter), options.through ?? 'all', RootContext, undefined, (clause, base, context) => {
+		const site = { ...(base && { base }), clause, context, kind: clause.kind };
+
+		found.push((clause.kind === 'field' || clause.kind === 'deferred' ? { ...site, path: joinFieldPaths(base, clause.path) } : site) as ClauseAt);
+	});
+
+	return found;
+}
+
+/** The filter `tree` reads by: itself, or an array filter's. */
+function filterOf(tree: ArrayFilterNode | FilterTree): FilterTree {
+	return grammarOf(tree) === 'array filter' ? (tree as ArrayFilterNode).filter : tree as FilterTree;
+}
+
+/**
+ * The paths a match of `filter` reads: each path it names, what its `$expr` reads, and the whole row for an opaque
+ * clause. Given `clause`, a clause of `filter` at any depth (one `filterClauses` lists), only what that clause reads,
+ * with what it holds (a logical clause's arms, a field's element filters): an `$expr`'s reads, without parsing it
+ * alone. A clause `filter` doesn't hold, by identity, is a `TypeError`; finding it is a walk of `filter`. An array
+ * filter is read as its filter.
+ *
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
+ * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
+ */
+export function filterReads(filter: ArrayFilterNode | FilterTree, clause?: FilterClause): FilterReads {
+	assertTree('filterReads', filter, 'filter', 'array filter');
 
 	const found: FilterReads = { isByName: false, isRebound: false, isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
 	const seen = new Set<string>();
@@ -238,26 +295,45 @@ export function filterReads(filter: FilterTree): FilterReads {
 		found.paths.push(path);
 		if (path.raw === '') found.isWholeRow = true;
 	};
+	const read = (each: FilterClause, base: FieldPath | undefined): void => {
+		if (each.kind === 'field') {
+			add(joinFieldPaths(base, each.path));
+		} else if (each.kind === 'expr') {
+			const reads = readsWithObjects(each.expression);
 
-	walkClauses(filter, 'all', RootContext, undefined, (clause, base) => {
-		if (clause.kind === 'field') {
-			add(joinFieldPaths(base, clause.path));
-		} else if (clause.kind === 'expr') {
-			const read = readsWithObjects(clause.expression);
-
-			for (const path of read.paths) add(path === '' ? rowPath : parsePath(path, 'expression'));
-			if (read.isUncheckable) found.isUncheckable = true;
-			if (read.isByName) found.isByName = true;
-			if (read.isRebound) found.isRebound = true;
-		} else if (clause.kind === 'operator' && clause.op !== '$comment' && clause.op !== '$sampleRate') {
-			found.opaque.push(clause);
+			for (const path of reads.paths) add(path === '' ? rowPath : parsePath(path, 'expression'));
+			if (reads.isUncheckable) found.isUncheckable = true;
+			if (reads.isByName) found.isByName = true;
+			if (reads.isRebound) found.isRebound = true;
+		} else if (each.kind === 'operator' && each.op !== '$comment' && each.op !== '$sampleRate') {
+			found.opaque.push(each);
 			add(rowPath);
-		} else if (clause.kind === 'deferred') {
+		} else if (each.kind === 'deferred') {
 			// Unread, it may read anything at or below its path.
-			found.opaque.push(clause);
-			add(joinFieldPaths(base, clause.path));
+			found.opaque.push(each);
+			add(joinFieldPaths(base, each.path));
 		}
+	};
+
+	if (clause === undefined) {
+		walkClauses(filterOf(filter), 'all', RootContext, undefined, read);
+
+		return found;
+	}
+
+	const places: [FieldPath | undefined, Context][] = [];
+
+	walkClauses(filterOf(filter), 'all', RootContext, undefined, (each, base, context) => {
+		if (each === clause) places.push([base, context]);
 	});
+
+	if (places.length === 0) throw new TypeError('filterReads: expected a clause of the filter, got one it doesn\'t hold');
+
+	// Read at each place it sits: a transform may share a node.
+	for (const [base, context] of places) {
+		read(clause, base);
+		walkWithin(clause, 'all', context, base, read);
+	}
 
 	return found;
 }
@@ -288,16 +364,7 @@ export function opaqueNodes(filter: FilterTree): FilterClause[] {
 export function walkClauses(filter: FilterTree, through: 'all' | 'and', context: Context, base: FieldPath | undefined, visit: (clause: FilterClause, base: FieldPath | undefined, context: Context) => void): void {
 	for (const clause of filter.clauses) {
 		visit(clause, base, context);
-
-		if (clause.kind === 'logical') {
-			if (through === 'and' && clause.op !== '$and') continue;
-
-			const step = clause.op === '$and' ? 'and' : clause.op === '$or' ? 'or' : 'nor';
-
-			for (const arm of clause.arms) walkClauses(arm, through, within(context, step), base, visit);
-		} else if (clause.kind === 'field') {
-			walkConditionFilters(clause.condition, joinFieldPaths(base, clause.path), through, context, visit);
-		}
+		walkWithin(clause, through, context, base, visit);
 	}
 }
 
@@ -320,4 +387,17 @@ function walkFields(filter: FilterTree, through: 'all' | 'and', visit: (path: Fi
 	walkClauses(filter, through, RootContext, undefined, (clause, base, context) => {
 		if (clause.kind === 'field') visit(joinFieldPaths(base, clause.path), clause.condition, context);
 	});
+}
+
+/** Visits each clause `clause` holds, its arms' and its element filters', below it: not `clause` itself. */
+function walkWithin(clause: FilterClause, through: 'all' | 'and', context: Context, base: FieldPath | undefined, visit: (clause: FilterClause, base: FieldPath | undefined, context: Context) => void): void {
+	if (clause.kind === 'logical') {
+		if (through === 'and' && clause.op !== '$and') return;
+
+		const step = clause.op === '$and' ? 'and' : clause.op === '$or' ? 'or' : 'nor';
+
+		for (const arm of clause.arms) walkClauses(arm, through, within(context, step), base, visit);
+	} else if (clause.kind === 'field') {
+		walkConditionFilters(clause.condition, joinFieldPaths(base, clause.path), through, context, visit);
+	}
 }

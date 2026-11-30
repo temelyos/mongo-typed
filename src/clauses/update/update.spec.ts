@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { canonical, comparisons, documentValues, equalityPins, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
+import { canonical, comparisons, documentValues, equalityPins, mapPaths, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {
 	assert.throws(() => parseUpdate(update, { arrayFilters }), { code, ...(message !== undefined && { message }) }, JSON.stringify(update));
@@ -42,7 +42,9 @@ describe('parseUpdate()', () => {
 		refuses({ $set: { constructor: 'x' } }, 'UnsafeKey');
 		refuses({ $set: { _id: { $gt: 1 } } }, 'OperatorSegment', '_id fields may not contain \'$\'-prefixed fields: $gt is not valid for storage.');
 		refuses({ $setOnInsert: { '_id.x': [{ $gt: 1 }] } }, 'OperatorSegment');
-		refuses({ $push: { _id: { $each: [{ $gt: 1 }] } } }, 'OperatorSegment');
+		refuses({ $push: { '_id.k': { $each: [{ $gt: 1 }] } } }, 'OperatorSegment');
+		refuses({ $push: { _id: 1 } }, 'InvalidClause', 'After applying the update to the document, the field \'_id\' was found to be an array or array descendant.');
+		refuses({ $addToSet: { _id: { $each: [[1]] } } }, 'InvalidClause', 'After applying the update to the document, the field \'_id\' was found to be an array or array descendant.');
 		refuses({ $inc: { a: 'x' } }, 'InvalidOperand');
 		refuses({ $pop: { a: 2 } }, 'InvalidOperand');
 		refuses({ $push: { a: { $bogus: 1, $each: [1] } } }, 'InvalidOperand');
@@ -69,6 +71,19 @@ describe('the row an update stores', () => {
 		refuses({ $setOnInsert: { _id: [1] } }, 'InvalidClause', 'The \'_id\' value cannot be of type array');
 		assert.throws(() => parseUpdate([{ $set: { _id: { $literal: /x/ } } }]), { code: 'InvalidClause' });
 		assert.throws(() => equalityPins(parseFilter({ _id: { $eq: [1] } }), 'mongoSeed'), { code: 'InvalidClause' });
+	});
+
+	it('moves an array filter\'s element filter of DBRef keys with its list, whatever the rename', () => {
+		const update = parseUpdate({ $set: { 'xs.$[e].v': 1 } }, { arrayFilters: [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "x": 1}') } }] });
+		const written = (renames: { from: string, to: string }[]) => {
+			const moved = mapPaths(update, renames);
+
+			return [serialize(moved), moved.form === 'operators' ? serializeArrayFilters(moved.arrayFilters) : []];
+		};
+
+		assert.ok(isSameClause(written([{ from: 'zz', to: 'ww' }]), [{ $set: { 'xs.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "x": 1}') } }]]));
+		assert.ok(isSameClause(written([{ from: 'xs', to: 'ys' }]), [{ $set: { 'ys.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "x": 1}') } }]]));
+		assert.ok(isSameClause(written([{ from: 'xs.x', to: 'xs.y' }]), [{ $set: { 'xs.$[e].v': 1 } }, [{ e: { $elemMatch: JSON.parse('{"$ref": "c", "y": 1}') } }]]));
 	});
 
 	it('reads a $pull object as a condition on the element only when led by one, as mongod does', () => {

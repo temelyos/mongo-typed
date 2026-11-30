@@ -108,6 +108,15 @@ describe('parseFilter()', () => {
 		assert.ok(isSameClause(serialize(mapPaths(filter, [{ from: 'a.x', to: 'a.y' }])), { a: { $elemMatch: JSON.parse('{"$id": {"$x": 1}, "y": 1}') } }));
 		assert.ok(isSameClause(serialize(mapPaths(parseUpdate({ $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } }), [{ from: 'xs', to: 'ys' }])), { $pull: { ys: JSON.parse('{"$ref": "c", "$id": 1}') } }));
 		assert.equal(mapValues(parseUpdate({ $pull: { a: JSON.parse('{"$ref": "c", "$id": 1}') } }), pathMatcher(['a']), () => 'x').kind, 'update', 'a reaches no value: the DBRef is fields of the element');
+
+		// Moved into another schema, read as it reads them there; too long a move refused at the moved path.
+		const moved = mapPaths(filter, [{ from: 'a', to: 'b' }], { resolve: (prefix, text) => ({ isDeclared: text === '$id' && prefix.join('.') === 'b', kind: 'field' }) });
+		const [clause] = moved.clauses;
+		const [op] = clause?.kind === 'field' && clause.condition.kind === 'operators' ? clause.condition.ops : [];
+		const fields = op?.op === '$elemMatch' && op.match.kind === 'filter' ? op.match.filter.clauses : [];
+
+		assert.deepEqual(fields.map(each => (each.kind === 'field' ? [each.path.raw, each.path.isDeclared] : [])), [['$id', true], ['x', false]]);
+		assert.throws(() => mapPaths(filter, [{ from: 'a', to: Array.from({ length: 180 }, () => 'b').join('.') }]), { code: 'InvalidClause', path: `${Array.from({ length: 180 }, () => 'b').join('.')}.$id` });
 	});
 
 	it('compares a document holding $ref and $id whole, beside any keys, as mongod does', () => {

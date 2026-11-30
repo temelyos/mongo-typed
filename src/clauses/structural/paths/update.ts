@@ -11,7 +11,7 @@ import { mapList } from '../../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, assertPushSort, assertRenameTarget, assertUpdatePathLength } from '../../update/operators.js';
 import { assertUpsertDepth } from '../../update/upsert.js';
 import { comparedValues, mapElementMatch, mapFilter } from './filter.js';
-import { elementSpace, refused, relativeKeys, rootTranslate, texts, touch } from './shared.js';
+import { elementSpace, keepingValueKeys, refused, relativeKeys, rootTranslate, splitValueKeys, texts, touch, withSegments } from './shared.js';
 
 /** The operators storing the value they are given. */
 const storing: ReadonlySet<string> = new Set(['$addToSet', '$max', '$min', '$push', '$set', '$setOnInsert']);
@@ -54,7 +54,7 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 	const { identifier } = entry;
 	const resolve = read.get(identifier);
 	const listTranslate = rootTranslate(mapping, 'update');
-	const translate: Translate = (path) => {
+	const translate: Translate = keepingValueKeys((path) => {
 		const rest = path.raw.slice(identifier.length + 1);
 		let found: string | undefined;
 
@@ -74,13 +74,17 @@ function mapArrayFilter(entry: ArrayFilterEntry, lists: ReadonlyMap<string, read
 		if (found === undefined || found === path.raw) return undefined;
 
 		return parsePath(found, 'arrayFilter', { resolve });
-	};
-	// An array filter's field names a path of each list the update filters by its identifier.
-	const rowsOf = (path: FieldPath) => (lists.get(identifier) ?? []).map((list) => {
-		const rest = path.raw.slice(identifier.length + 1);
-
-		return parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.options.resolve });
 	});
+	// An array filter's field names a path of each list the update filters by its identifier, value keys after it.
+	const rowsOf = (path: FieldPath) => {
+		const [head, keys] = splitValueKeys(path);
+
+		return (lists.get(identifier) ?? []).map((list) => {
+			const rest = head.raw.slice(identifier.length + 1);
+
+			return withSegments(parsePath(rest ? `${list}.${rest}` : list, 'update', { resolve: mapping.options.resolve }), keys);
+		});
+	};
 	const space: Space = { read: (raw, base) => parsePath(raw, 'arrayFilter', { prefix: texts(base), resolve }), rowsOf, translate };
 	const filter = mapFilter(entry.filter, space, undefined, undefined, mapping);
 

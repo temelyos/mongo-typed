@@ -95,6 +95,17 @@ export function assertInValue(value: unknown, path: string): void {
 }
 
 /**
+ * Refuses an element `$push` or `$addToSet` adds at `path`, where the path lies in the row's `_id`: at the `_id` itself,
+ * which would be a list, as mongod refuses it whatever the row; below it, an element holding a `$` key (see
+ * {@link assertIdValue}).
+ */
+export function assertPushedValue(path: FieldPath, value: unknown, at = path.raw): void {
+	if (path.segments[0]?.text !== '_id') return;
+	if (path.segments.length === 1) throw new ClauseError('InvalidClause', path.raw, "After applying the update to the document, the field '_id' was found to be an array or array descendant.");
+	assertIdValue(value, at);
+}
+
+/**
  * Refuses a field `row`, a row stored whole at `at`, may not hold at its top: one named `__proto__`, `constructor` or
  * `prototype`, or `$`-prefixed (which a replacement may not hold); and in its `_id`, see {@link assertIdValue}.
  */

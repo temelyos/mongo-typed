@@ -10,7 +10,7 @@ import type { Translate } from '../expressions.js';
 import { ClauseError, isClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
 import { readsWithObjects } from '../../expression/reads.js';
-import { childPath, fieldOfSegments, FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
+import { childPath, fieldOfSegments, FieldPath, joinFieldPaths, parsePath, PathGrammar, Segment, SegmentResolver } from '../../path.js';
 import { isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
 
@@ -219,17 +219,16 @@ function joined(base: string, below: string): string {
  * `translate`, carrying a path's value keys (a DBRef's own fields, below an element), which no path names, after what
  * holds them: that moves, and they with it. Value keys alone, at an element's own place, move with the element.
  */
-function keepingValueKeys(translate: Translate): Translate {
+export function keepingValueKeys(translate: Translate): Translate {
 	return (path) => {
-		const cut = path.segments.findIndex(segment => segment.kind === 'valueKey');
+		const [head, keys] = splitValueKeys(path);
 
-		if (cut < 0) return translate(path);
-		if (cut === 0) return undefined;
+		if (keys.length === 0) return translate(path);
+		if (head.segments.length === 0) return undefined;
 
-		const head = path.segments.slice(0, cut);
-		const moved = translate({ field: fieldOfSegments(head), raw: head.map(segment => segment.text).join('.'), segments: head });
+		const moved = translate(head);
 
-		return moved && path.segments.slice(cut).reduce((at, segment) => childPath(at, segment), moved);
+		return moved && withSegments(moved, keys);
 	};
 }
 
@@ -370,6 +369,17 @@ function split(raw: string): string[] {
 	return raw === '' ? [] : raw.split('.');
 }
 
+/** `path` split at its first value key: the path holding it, and the value keys' segments, none where it holds none. */
+export function splitValueKeys(path: FieldPath): [FieldPath, Segment[]] {
+	const cut = path.segments.findIndex(segment => segment.kind === 'valueKey');
+
+	if (cut < 0) return [path, []];
+
+	const head = path.segments.slice(0, cut);
+
+	return [{ field: fieldOfSegments(head), raw: head.map(segment => segment.text).join('.'), segments: head }, path.segments.slice(cut)];
+}
+
 /** The segments of `path` a schema reads by: its positional ones left out. */
 export function texts(path: FieldPath): string[] {
 	return path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text);
@@ -389,4 +399,9 @@ function unknowableOf(found: ExpressionAnalysis): string | undefined {
 	if (found.isObjectWritten) return 'An expression writes an object, whose keys may name fields below no path it traces';
 
 	return undefined;
+}
+
+/** `path` and `segments` below it. */
+export function withSegments(path: FieldPath, segments: readonly Segment[]): FieldPath {
+	return segments.reduce((at, segment) => childPath(at, segment), path);
 }

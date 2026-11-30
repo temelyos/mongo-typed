@@ -10,7 +10,7 @@ import { matches, PathMatch } from '../matcher.js';
 import { childPath, fieldOfSegments, FieldPath, joinFieldPaths } from '../path.js';
 import { defineField, ownEntries, Plain } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { assertRowValue, valueKind } from '../shared/values.js';
+import { assertPushedValue, assertRowValue, valueKind } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
 import { keyPath, RowPath } from './constants.js';
 import { readsAsModifiers } from './operators.js';
@@ -98,7 +98,7 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 
 				if (Object.is(value, entry.value)) return entry;
 
-				assertRowValue(entry.path, value);
+				assertPushedValue(entry.path, value);
 
 				// A value that would read as modifiers goes back as the one element of `$each`.
 				return readsAsModifiers(entry.op, value)
@@ -109,7 +109,7 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 			const each = mapList(entry.each, item => mapStoredValue(item, entry.path, entry.op, match, take));
 
 			if (each === entry.each) return entry;
-			for (const item of each) assertRowValue(entry.path, item);
+			for (const item of each) assertPushedValue(entry.path, item);
 
 			return { each, form: 'each', modifiers: entry.modifiers, op: entry.op, path: entry.path };
 		}

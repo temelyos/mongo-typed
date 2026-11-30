@@ -9,7 +9,7 @@ import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap }
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertRowValue, bsonClass, DbRefKeys, integerValue, isDbRef, numericValue } from '../shared/values.js';
+import { assertPushedValue, assertRowValue, bsonClass, DbRefKeys, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
 export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
@@ -195,7 +195,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$addToSet':
 		case '$push': {
 			if (!readsAsModifiers(op, value)) {
-				assertRowValue(path, value, at);
+				assertPushedValue(path, value, at);
 
 				return { form: 'one', op, path, value };
 			}
@@ -214,7 +214,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 				if ((name === '$position' || name === '$slice') && integerValue(modifier) === undefined) throw invalid(`The value for ${name} must be an integer value but was given type: ${bsonType(modifier)}`);
 				if (name === '$sort') assertPushSort(modifier, invalid);
 			}
-			for (const [index, item] of each.entries()) assertRowValue(path, item, joinPath(at, `$each.${index}`));
+			for (const [index, item] of each.entries()) assertPushedValue(path, item, joinPath(at, `$each.${index}`));
 
 			return parsedFrom({ each, form: 'each', modifiers, op, path }, value);
 		}

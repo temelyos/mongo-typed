@@ -33,6 +33,7 @@ const positions: Readonly<Record<string, Position>> = {
 	'$comment': { build: value => ({ $comment: value }), parse: filter },
 	'$elemMatch $eq': { build: value => ({ a: { $elemMatch: { $eq: value } } }), parse: filter },
 	'$elemMatch field': { build: value => ({ a: { $elemMatch: { b: value } } }), parse: filter },
+	'$elemMatch of DBRef keys': { build: value => ({ a: { $elemMatch: { $ref: value, x: 1 } } }), parse: filter },
 	'$eq': { build: value => ({ a: { $eq: value } }), parse: filter },
 	'$exists': { build: value => ({ a: { $exists: value } }), parse: filter },
 	'$gt': { build: value => ({ a: { $gt: value } }), parse: filter },
@@ -45,6 +46,7 @@ const positions: Readonly<Record<string, Position>> = {
 	'$pull': { build: value => ({ $pull: { a: value } }), parse: update },
 	'$pull $eq': { build: value => ({ $pull: { a: { $eq: value } } }), parse: update },
 	'$pullAll': { build: value => ({ $pullAll: { a: [value] } }), parse: update },
+	'$pull of DBRef keys': { build: value => ({ $pull: { a: { $id: value, $ref: 'c' } } }), parse: update },
 	'$push': { build: value => ({ $push: { a: value } }), parse: update },
 	'$push $each': { build: value => ({ $push: { a: { $each: [value] } } }), parse: update },
 	'$replaceWith $literal': { build: value => [{ $replaceWith: { $literal: value } }], parse: update },
@@ -56,6 +58,11 @@ const positions: Readonly<Record<string, Position>> = {
 	'a document _id': { build: value => ({ _id: value }), parse: raw => parseDocument(raw) },
 	'an array filter': {
 		build: value => ({ arrayFilters: [{ e: value }], update: { $set: { 'a.$[e]': 1 } } }),
+		parse: raw => parseUpdate((raw as { update: object }).update, { arrayFilters: (raw as { arrayFilters: object[] }).arrayFilters }),
+		write: tree => ({ arrayFilters: serializeArrayFilters((tree as Extract<ReturnType<typeof parseUpdate>, { form: 'operators' }>).arrayFilters), update: serialize(tree) })
+	},
+	'an array filter of DBRef keys': {
+		build: value => ({ arrayFilters: [{ e: { $elemMatch: { $id: value, x: 1 } } }], update: { $set: { 'a.$[e].v': 1 } } }),
 		parse: raw => parseUpdate((raw as { update: object }).update, { arrayFilters: (raw as { arrayFilters: object[] }).arrayFilters }),
 		write: tree => ({ arrayFilters: serializeArrayFilters((tree as Extract<ReturnType<typeof parseUpdate>, { form: 'operators' }>).arrayFilters), update: serialize(tree) })
 	},
@@ -73,9 +80,12 @@ function attempt<T>(read: () => T): T | undefined {
 	}
 }
 
+/** The segments that are positions, which a key no path can name is none of. */
+const positionKinds: ReadonlySet<string> = new Set(['all', 'filtered', 'index', 'positional']);
+
 /** Whether `path`'s segments from `base` on mark each key a path can't name as a `valueKey`, and only those. */
 function marksValueKeys(path: FieldPath, base: number): boolean {
-	return path.segments.slice(base).every(({ kind, text }) => (kind !== 'field' && kind !== 'key' && kind !== 'valueKey') || (kind === 'valueKey') === (text === '' || text.startsWith('$') || text.includes('.') || isUnsafeKey(text)));
+	return path.segments.slice(base).every(({ kind, text }) => positionKinds.has(kind) || (kind === 'valueKey') === (text === '' || text.startsWith('$') || text.includes('.') || isUnsafeKey(text)));
 }
 
 /** Every value site of `tree`, by path, with its value, as `mapValues` meets them. */
@@ -102,6 +112,7 @@ describe('keys inside values, drawn', () => {
 		it(`${name}: serialises back exactly, maps through a clone and a fresh value, and touches no prototype`, () => {
 			let taken = 0;
 			let remapped = 0;
+			let renames = 0;
 
 			fc.assert(fc.property(arbKeyedValue, arbKeyedValue, (value, fresh) => {
 				const raw = build(value);
@@ -130,10 +141,12 @@ describe('keys inside values, drawn', () => {
 				const expanded = tree.kind === 'filter' ? comparisons(tree, undefined, { expand: within }) : tree.kind === 'update' ? storedValues(tree, { expand: within }) : [];
 
 				for (const { path } of expanded) assert.ok(marksValueKeys(path, 1), path.raw);
-				if (tree.kind !== 'item') {
+				// mapPaths takes no pipeline, and a document has no paths to move.
+				if (tree.kind !== 'item' && !isPipeline) {
 					try {
 						const renamed = mapPaths(tree as never, [{ from: 'a', to: 'b' }]) as Tree;
 
+						renames++;
 						assert.ok(isSameClause(sites(renamed).map(([, each]) => each), sites(tree).map(([, each]) => each)));
 					} catch (error) {
 						if (!isClauseError(error) || error.code !== 'TransformRefused') throw error;
@@ -143,6 +156,8 @@ describe('keys inside values, drawn', () => {
 
 			assert.ok(taken > 20, `${taken} of 120 taken`);
 			assert.ok(remapped > 0, 'no fresh value taken');
+			// A rename is refused only where the tree reads a field it can't follow (a value compared whole, read by key).
+			if (!isPipeline && !name.startsWith('a document')) assert.ok(renames > taken / 4, `${renames} of ${taken} renamed`);
 			assert.deepEqual(Object.getOwnPropertyNames(Object.prototype), prototype);
 			assert.equal(Object.getPrototypeOf({}), Object.prototype);
 		});

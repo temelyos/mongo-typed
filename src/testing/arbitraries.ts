@@ -4,6 +4,8 @@ import type { ClauseErrorCode } from '../clauses/errors.js';
 import type { ArgKind, ExprOperatorSpec } from '../clauses/operators/expression.js';
 import type { PathSpace } from '../clauses/path-space.js';
 
+import { isClauseError } from '../clauses/errors.js';
+import { parseUpdate } from '../clauses/index.js';
 import { EXPR_META_KEYWORDS, EXPR_OPERATORS, ExprOperatorName } from '../clauses/operators/expression.js';
 import { META_KEYWORDS } from '../clauses/operators/projection.js';
 import { defineField } from '../clauses/shared/objects.js';
@@ -352,7 +354,7 @@ export function arbUpdate(options: ArbitraryOptions = {}): fc.Arbitrary<UpdateCa
 	return fc.oneof({ arbitrary: statement, weight: 4 }, { arbitrary: positional, weight: 1 }, { arbitrary: pipeline, weight: 2 }, {
 		arbitrary: fc.constantFrom(...VALID_SEEDS.filter(seed => seed.grammar === 'update').map(seed => ({ arrayFilters: seed.arrayFilters, update: seed.raw }) as UpdateCase)),
 		weight: 1
-	});
+	}).filter(storesAnId);
 }
 
 /**
@@ -419,4 +421,15 @@ function operand(op: ExprOperatorName, inner: fc.Arbitrary<unknown>): fc.Arbitra
 		case 'literal': return op === '$meta' ? fc.constantFrom(...EXPR_META_KEYWORDS) : arbValue;
 		case 'one': return inner;
 	}
+}
+
+/** Whether `given` stores an `_id` mongod takes: none of a list or a regex, and no push onto it, which it refuses. */
+function storesAnId(given: UpdateCase): boolean {
+	try {
+		parseUpdate(given.update, { arrayFilters: given.arrayFilters });
+	} catch (error) {
+		return !(isClauseError(error) && /^The '_id' value cannot be of type|the field '_id' was found to be an array/.test(error.message));
+	}
+
+	return true;
 }

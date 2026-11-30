@@ -78,8 +78,8 @@ const brandless: Record<string, () => unknown> = {
 	'a spread filter': () => ({ ...parseFilter(filterRaw) }),
 	'a spread update': () => ({ ...parseUpdate(updateRaw) }),
 	'a tree\'s shape': () => ({ clauses: [], kind: 'filter' }),
-	'a tree of a kind this copy doesn\'t know': () => branded({ kind: 'stage', op: '$match' }),
 	'a tree of 2.x': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 2 }),
+	'a tree of a kind this copy doesn\'t know': () => branded({ kind: 'stage', op: '$match' }),
 	'a tree of another major': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 4 }),
 	'null': () => null,
 	'undefined': () => undefined

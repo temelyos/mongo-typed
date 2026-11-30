@@ -1,6 +1,6 @@
 /**
- * Sends each probe of cases.ts, more-cases.ts and later-cases.ts to a running mongod, and gives back what mongod
- * answered: accepted (with the row an upsert seeds, or a pipeline leaves), or its error.
+ * Sends each probe of cases.ts, more-cases.ts, later-cases.ts and value-key-cases.ts to a running mongod, and gives
+ * back what mongod answered: accepted (with the row an upsert seeds, or a pipeline leaves), or its error.
  */
 import type { ProbeCase } from './cases.js';
 import type { Mongod } from './mongod.js';
@@ -8,6 +8,7 @@ import type { Mongod } from './mongod.js';
 import { probeCases } from './cases.js';
 import { laterProbes } from './later-cases.js';
 import { moreProbes } from './more-cases.js';
+import { valueKeyProbes } from './value-key-cases.js';
 
 /** A probe as sent, with mongod's answer and whether sending it left its input as built. */
 export interface AskedProbe {
@@ -82,7 +83,7 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 	const info = await db.command({ buildInfo: 1 });
 	const probes: AskedProbe[] = [];
 
-	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson)]) {
+	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson), ...valueKeyProbes()]) {
 		const before = spelled(probe.raw);
 		let outcome: MongodAnswer;
 

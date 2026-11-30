@@ -1,6 +1,7 @@
 /**
- * Each probe of cases.ts, more-cases.ts and later-cases.ts is sent to a mongod started for the run (see mongod.ts), and
- * read as mongod reads it: accepted or refused alike, an upsert seeding the same row, a pipeline leaving the same row.
+ * Each probe of cases.ts, more-cases.ts, later-cases.ts and value-key-cases.ts is sent to a mongod started for the
+ * run (see mongod.ts), and read as mongod reads it: accepted or refused alike, an upsert seeding the same row, a
+ * pipeline leaving the same row.
  * Every other probe falls under a named difference, and a named difference no probe falls under fails, so none
  * outlives its cause. Without a mongod (MONGOD_BIN and MONGODB_DRIVER), the spec is skipped, except under
  * `npm run test:mongod`, which requires one.
@@ -26,8 +27,12 @@ const SKIP = MISSING.length > 0 ? `needs a mongod: set ${MISSING.join(' and ')} 
 
 if (SKIP && process.env['npm_lifecycle_event'] === 'test:mongod') throw new Error(`npm run test:mongod ${SKIP}`);
 
-/** The refusals decided for the parse, beyond mongod's: mixed operator objects, unsafe and `$`-prefixed keys and segments. */
-const DECIDED: readonly ClauseErrorCode[] = ['MixedOperators', 'OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
+/** The refusals decided for the parse, beyond mongod's, of unsafe, `$`-prefixed and positional segments and keys. */
+const DECIDED: readonly ClauseErrorCode[] = ['OperatorSegment', 'PositionalInFilter', 'UnsafeKey'];
+
+/** The words of a decided refusal of a key a value holds: a geospatial operand's, or a document's own field. */
+const geoKey = /^The value at '[^']*' names '|is not valid in a value$/;
+const documentField = /^A document may not name a field '|^The dollar \(\$\) prefixed field '[^.']+' in '[^.']+' is not valid for storage$/;
 
 let cases: Probe[] = [];
 let version = '';
@@ -45,8 +50,12 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
 	// A pipeline's upserted row depth is left to mongod: a later stage or arm may drop what an earlier one built.
 	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
-	// Refused at parse though mongod takes them.
-	'decided refusals: mixed operator objects, unsafe and $-prefixed keys and segments': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code),
+	// Refused at parse though mongod takes them. A key inside any other value is data, as mongod reads it: no
+	// difference explains its refusal.
+	'decided refusals: a geospatial operand naming an unsafe or $-prefixed key': ({ outcome }, next) => 'ok' in outcome && 'code' in next && geoKey.test(next.error),
+	'decided refusals: an unsafe or $-prefixed field of a document': ({ grammar, outcome }, next) => grammar === 'document' && 'ok' in outcome && 'code' in next && documentField.test(next.error),
+	'decided refusals: mixed operator objects': ({ outcome }, next) => 'ok' in outcome && 'code' in next && next.code === 'MixedOperators',
+	'decided refusals: unsafe, $-prefixed and positional segments and field names': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code) && !geoKey.test(next.error) && !/not valid (in a value|for storage)|^A document may not name/.test(next.error),
 	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
 	'needs a context the clause has no part in': ({ input, outcome }, next) => 'error' in outcome && 'ok' in next
 		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input

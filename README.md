@@ -450,7 +450,7 @@ new objects throughout: it carries neither the brand nor the sources, so it is r
 ### Tree brand
 
 Every root a parse makes (a filter, an update, a projection, an expression, a document, and each array filter) carries
-a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `2`: it means "made and checked by this
+a non-enumerable `Symbol.for('mongo-typed.tree')` holding the major version, `3`: it means "made and checked by this
 library", by a parse or by a transform of a tree that carried it. `isClauseTree(value)` checks it, and `isFilterTree`,
 `isUpdateTree`, `isProjectionTree`, `isExpressionTree`, `isDocumentTree` and `isArrayFilterNode` check it with the
 grammar. A tree built by hand, spread from a parsed one, or cloned, carries none, and nor does a plain object of a
@@ -462,7 +462,7 @@ else with a `TypeError`, a programmer's mistake rather than a `ClauseError`: a p
 spread or cloned, a tree of the wrong grammar, or a sub-tree. A node inside a tree carries no brand of its own unless
 it is itself a root the library made: `and()` and `or()` keep their input filters as arms, and an update holds its
 array filters, each branded, the ones a parse passed over too. A branded root of a kind this copy doesn't know (a
-later 2.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
+later 3.x's grammar) is refused the same way, and so is a node of an unknown kind met while writing a tree out. A
 plain filter or projection cast past the types is never written out as `undefined`, which a driver would read as
 every row, or the whole row.
 
@@ -534,9 +534,9 @@ const filter = modelClauses(ticket).parseFilter({ 'ref.id': 'r1', 'ref.name': { 
   and `serialize` writes it.
 - `spare` must be a function returning a boolean. Anything else, either way, is a `TypeError`: a `spare` that isn't a
   function (`null` included) before anything is read, an answer that isn't a boolean when it is given.
-- Every parse handed a `spare` must come from a 2.1 copy or later. The brand is shared by major version, so a tree a
-  2.0 copy parses is a tree here too, and 2.0 ignores `spare`: it defers the clause `spare` would leave. No version
-  is exported, and the brand holds the major alone, so where two copies may meet, ask the copy whose parse you call:
+- Every 3.x copy reads `spare`. A 2.x copy's tree carries the brand `2`, which a 3.x copy refuses, so a 2.0 copy,
+  which ignores `spare` and defers the clause it would leave, never hands this one a tree. Where 2.x copies alone may
+  meet, ask the copy whose parse you call:
 
   ```ts
   // true from 2.1 on; a 2.0 copy defers the clause.
@@ -683,6 +683,13 @@ Migrating from 2.x:
   `mongo-typed/zod`, which no longer resolves.
 - `Filter`, `Update`, `Expr`, the pipeline and find builders, the BSON and JSON Schema types stay in `mongo-typed`.
   `mongo-typed/testing` is unchanged.
+
+#### Tree brand 3
+
+The tree brand holds `3`, and the store of what each node was parsed from moved to `Symbol.for('mongo-typed.3.sources')`.
+A tree a 2.x copy parsed (brand `2`) is refused here with a `TypeError`, as any other major's is, and a 3.x tree there:
+the two read keys inside values, DBRef fields and value paths differently, so neither may read the other's trees.
+Parse again, from the clause, where a 2.x copy's tree would cross.
 
 #### Keys in values
 

@@ -31,12 +31,13 @@ describe('the tree brand', () => {
 		const filter = parseFilter({ a: 1 });
 		const descriptor = Object.getOwnPropertyDescriptor(filter, BRAND)!;
 
-		assert.equal(descriptor.value, 2);
+		assert.equal(descriptor.value, 3);
 		assert.equal(descriptor.enumerable, false);
 		assert.deepEqual(Object.keys(filter), ['clauses', 'kind']);
 		assert.equal(JSON.stringify(filter), JSON.stringify({ clauses: filter.clauses, kind: 'filter' }));
 		assert.ok(!isClauseTree({ ...filter }), 'a spread carries none');
-		assert.ok(!isClauseTree({ [BRAND]: 3, clauses: [], kind: 'filter' }), 'another major\'s tree is not this one\'s');
+		assert.ok(!isClauseTree({ [BRAND]: 4, clauses: [], kind: 'filter' }), 'another major\'s tree is not this one\'s');
+		assert.ok(!isClauseTree({ [BRAND]: 2, clauses: [], kind: 'filter' }), 'nor is a 2.x copy\'s');
 	});
 
 	it('is not a shape: a plain object of a tree\'s fields, or a filter with a kind field, carries none', () => {
@@ -78,14 +79,15 @@ const brandless: Record<string, () => unknown> = {
 	'a spread update': () => ({ ...parseUpdate(updateRaw) }),
 	'a tree\'s shape': () => ({ clauses: [], kind: 'filter' }),
 	'a tree of a kind this copy doesn\'t know': () => branded({ kind: 'stage', op: '$match' }),
-	'a tree of another major': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 3 }),
+	'a tree of 2.x': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 2 }),
+	'a tree of another major': () => Object.defineProperty({ clauses: [], kind: 'filter' }, BRAND, { value: 4 }),
 	'null': () => null,
 	'undefined': () => undefined
 };
 
-/** `node` branded as this major brands a root: what a later 2.x's parse hands this copy. */
+/** `node` branded as this major brands a root: what a later 3.x's parse hands this copy. */
 function branded<T extends object>(node: T): T {
-	return Object.defineProperty(node, BRAND, { value: 2 });
+	return Object.defineProperty(node, BRAND, { value: 3 });
 }
 
 describe('every function taking a tree refuses anything else', () => {
@@ -150,10 +152,11 @@ describe('every function taking a tree refuses anything else', () => {
 		assert.throws(() => serialize({ ...parseProjection({ a: 1 }) }), { message: 'serialize: expected a parsed tree, got an unbranded object (a plain clause, a sub-tree, or a tree built, spread or cloned)' });
 		assert.throws(() => serialize('$a' as never), { message: 'serialize: expected a parsed tree, got a string' });
 		assert.throws(() => serialize([updateRaw] as never), { message: 'serialize: expected a parsed tree, got an array' });
-		assert.throws(() => serialize(brandless['a tree of another major']!() as never), { message: 'serialize: expected a parsed tree, got a tree of mongo-typed 3' });
+		assert.throws(() => serialize(brandless['a tree of another major']!() as never), { message: 'serialize: expected a parsed tree, got a tree of mongo-typed 4' });
+		assert.throws(() => serialize(brandless['a tree of 2.x']!() as never), { message: 'serialize: expected a parsed tree, got a tree of mongo-typed 2' });
 	});
 
-	it('a branded root of a kind this copy doesn\'t know: a later 2.x\'s, never read as an expression', () => {
+	it('a branded root of a kind this copy doesn\'t know: a later 3.x\'s, never read as an expression', () => {
 		const stage = branded({ kind: 'stage', op: '$match' });
 
 		assert.ok(!isClauseTree(stage) && !isExpressionTree(stage));

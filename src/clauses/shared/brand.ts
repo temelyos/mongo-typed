@@ -11,7 +11,7 @@ import type { TreeOptions } from './raw.js';
 import { optionsOf, readWith } from './raw.js';
 
 export const TREE_BRAND: unique symbol = Symbol.for('mongo-typed.tree') as never;
-export const TREE_VERSION = 2;
+export const TREE_VERSION = 3;
 
 /** The grammars a branded root is of, as the refusal of anything else names them. */
 export type TreeGrammar = 'array filter' | 'document' | 'expression' | 'filter' | 'projection' | 'update';
@@ -24,7 +24,7 @@ export class TreeAsClause extends TypeError {
 	override name = 'TypeError';
 }
 
-/** The kinds an expression's root is of: a later 2.x's new kind is none of them, and no tree this one reads. */
+/** The kinds an expression's root is of: a later 3.x's new kind is none of them, and no tree this one reads. */
 const expressionKinds: ReadonlySet<unknown> = new Set(['array', 'document', 'fieldRef', 'operator', 'value', 'variable']);
 
 function arrayFiltersOf(tree: object): readonly ArrayFilterEntry[] {
@@ -88,7 +88,7 @@ export function finished<TTree extends object>(tree: TTree, options: TreeOptions
 
 /**
  * The grammar of the tree `value` is, or `undefined` where it carries no brand of this major, or is of a kind (or an
- * update of a form) this copy doesn't know: a later 2.x's, which it can't read.
+ * update of a form) this copy doesn't know: a later 3.x's, which it can't read.
  */
 export function grammarOf(value: unknown): TreeGrammar | undefined {
 	if (!isBranded(value)) return undefined;
@@ -175,7 +175,7 @@ function sharedOptions(inputs: readonly object[]): TreeOptions {
 	};
 }
 
-/** A branded `node` of a kind this copy doesn't know, named for a refusal: a later 2.x's, never read as another. */
+/** A branded `node` of a kind this copy doesn't know, named for a refusal: a later 3.x's, never read as another. */
 export function unknownKind(node: object): string {
 	const { form, kind } = node as { form?: unknown, kind?: unknown };
 
@@ -186,7 +186,7 @@ export function unknownKind(node: object): string {
 
 /**
  * Refuses a node met inside a tree whose `by` (its `kind`, or the `op` or `form` that tells it apart) this copy doesn't
- * know: a later 2.x's, never written or read as another.
+ * know: a later 3.x's, never written or read as another.
  */
 export function unknownNode(node: unknown, by: 'form' | 'kind' | 'op' = 'kind'): never {
 	throw new TypeError(`unknown tree ${by} '${String((node as Record<string, unknown>)[by])}'`);

@@ -117,7 +117,8 @@ export function mapFilter<TFilter extends FilterTree>(filter: TFilter, space: Sp
 				}
 				if (moved) {
 					if (to && !moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
-					path = to ? space.read(moved.raw.slice(to.raw.length + 1), to) : moved;
+					// A DBRef's own field, a value key below the element, moves with the element: its own path stays.
+					path = clause.path.segments.some(segment => segment.kind === 'valueKey') ? clause.path : to ? space.read(moved.raw.slice(to.raw.length + 1), to) : moved;
 					assertFilterPathLength(path, to ? to.segments.length : 0, path.raw);
 				}
 

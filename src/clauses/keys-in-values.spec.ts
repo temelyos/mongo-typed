@@ -75,7 +75,7 @@ function attempt<T>(read: () => T): T | undefined {
 
 /** Whether `path`'s segments from `base` on mark each key a path can't name as a `valueKey`, and only those. */
 function marksValueKeys(path: FieldPath, base: number): boolean {
-	return path.segments.slice(base).every(({ kind, text }) => kind === 'index' || (kind === 'valueKey') === (text === '' || text.startsWith('$') || text.includes('.') || isUnsafeKey(text)));
+	return path.segments.slice(base).every(({ kind, text }) => (kind !== 'field' && kind !== 'key' && kind !== 'valueKey') || (kind === 'valueKey') === (text === '' || text.startsWith('$') || text.includes('.') || isUnsafeKey(text)));
 }
 
 /** Every value site of `tree`, by path, with its value, as `mapValues` meets them. */
@@ -93,12 +93,15 @@ function sites(tree: Tree): [string, unknown][] {
 describe('keys inside values, drawn', () => {
 	const prototype = Object.getOwnPropertyNames(Object.prototype);
 
+	const within = pathMatcher(['a'], { relation: 'within' });
+
 	for (const [name, { build, parse, seed, write = serialize }] of Object.entries(positions)) {
 		// A pipeline's constant goes back in `$literal` only where it would read as an expression.
 		const isPipeline = name.includes('$literal');
 
 		it(`${name}: serialises back exactly, maps through a clone and a fresh value, and touches no prototype`, () => {
 			let taken = 0;
+			let remapped = 0;
 
 			fc.assert(fc.property(arbKeyedValue, arbKeyedValue, (value, fresh) => {
 				const raw = build(value);
@@ -119,20 +122,33 @@ describe('keys inside values, drawn', () => {
 				if (mapped) {
 					const reread = parse(write(mapped));
 
+					remapped++;
 					assert.ok(isSameClause(write(reread), write(mapped)));
 					if (!isPipeline) assert.ok(isSameClause(sites(reread), sites(mapped)));
+				}
+				// Expanded, a key no path names is a valueKey below the field; renamed, the values stay.
+				const expanded = tree.kind === 'filter' ? comparisons(tree, undefined, { expand: within }) : tree.kind === 'update' ? storedValues(tree, { expand: within }) : [];
+
+				for (const { path } of expanded) assert.ok(marksValueKeys(path, 1), path.raw);
+				if (tree.kind !== 'item') {
+					try {
+						const renamed = mapPaths(tree as never, [{ from: 'a', to: 'b' }]) as Tree;
+
+						assert.ok(isSameClause(sites(renamed).map(([, each]) => each), sites(tree).map(([, each]) => each)));
+					} catch (error) {
+						if (!isClauseError(error) || error.code !== 'TransformRefused') throw error;
+					}
 				}
 			}), { numRuns: 120, seed: 2_211 });
 
 			assert.ok(taken > 20, `${taken} of 120 taken`);
+			assert.ok(remapped > 0, 'no fresh value taken');
 			assert.deepEqual(Object.getOwnPropertyNames(Object.prototype), prototype);
 			assert.equal(Object.getPrototypeOf({}), Object.prototype);
 		});
 	}
 
 	it('expand marks a key no path can name as a valueKey, at every depth, and canonical and mapPaths keep the values', () => {
-		const within = pathMatcher(['a'], { relation: 'within' });
-
 		fc.assert(fc.property(arbKeyedValue, (value) => {
 			const stored = attempt(() => parseUpdate({ $set: { a: value } }));
 

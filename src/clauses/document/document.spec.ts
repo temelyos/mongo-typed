@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isSameClause } from '../../testing/index.js';
+import { bsonStandIn, isSameClause } from '../../testing/index.js';
 import { canonical, documentValues, mapValues, parseDocument, pathMatcher, serialize } from '../index.js';
 
 describe('parseDocument()', () => {
@@ -43,6 +43,20 @@ describe('parseDocument()', () => {
 		assert.ok(Object.hasOwn(mapped.a['__proto__']!['x']!, '__proto__'));
 		assert.equal(Object.getPrototypeOf(mapped.a['__proto__']!['x']), Object.prototype);
 		assert.equal(({} as { y?: unknown }).y, undefined);
+	});
+
+	it('holds an _id a value is mapped into to the parse\'s rules, whole: its kind, and a DBRef\'s keys by their places', () => {
+		const ref = parseDocument({ _id: JSON.parse('{"$ref": "c", "$id": {"k": 1}, "x": 1}') });
+		const at = (raw: string) => (path: { raw: string }) => path.raw === raw;
+
+		assert.throws(() => mapValues(ref, at('_id.$ref'), () => 5), { code: 'OperatorSegment', path: '_id.$ref' });
+		assert.throws(() => mapValues(parseDocument({ _id: JSON.parse('{"$ref": "c", "$id": 1, "$db": "d", "x": 1}') }), at('_id.$db'), () => 5), { code: 'OperatorSegment', path: '_id.$db' }, 'a $db of a number is refused');
+		assert.ok(isSameClause(serialize(mapValues(ref, at('_id.$id'), () => ({ $y: 1 }))), { _id: JSON.parse('{"$ref": "c", "$id": {"$y": 1}, "x": 1}') }), 'an insert stores any $id');
+		assert.throws(() => mapValues(ref, at('_id.x'), () => ({ $y: 1 })), { code: 'OperatorSegment', path: '_id.x.$y' });
+		assert.throws(() => mapValues(parseDocument({ _id: 1 }), pathMatcher(['_id']), () => [1]), { code: 'InvalidClause', message: 'The \'_id\' value cannot be of type array' });
+		assert.throws(() => mapValues(parseDocument({ _id: 1 }), pathMatcher(['_id']), () => /x/), { code: 'InvalidClause', message: 'The \'_id\' value cannot be of type regex' });
+		assert.throws(() => parseDocument({ _id: bsonStandIn('BSONRegExp', 'x') }), { code: 'InvalidClause', message: 'The \'_id\' value cannot be of type regex' });
+		assert.ok(parseDocument({ _id: { a: [1], r: /x/ } }), 'a list or a regex below the _id is stored, as mongod stores it');
 	});
 
 	it('maps values at matched paths, the same tree when none changes', () => {

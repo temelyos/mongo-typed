@@ -10,7 +10,7 @@ import type { Translate } from '../expressions.js';
 import { ClauseError, isClauseError } from '../../errors.js';
 import { assertReferenceLength } from '../../expression/parse.js';
 import { readsWithObjects } from '../../expression/reads.js';
-import { FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
+import { childPath, fieldOfSegments, FieldPath, joinFieldPaths, parsePath, PathGrammar, SegmentResolver } from '../../path.js';
 import { isPlainObject } from '../../shared/objects.js';
 import { isPositionalSegment } from '../../shared/segments.js';
 
@@ -151,14 +151,14 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 	return {
 		read: (raw, base) => parsePath(raw, 'filter', { prefix: [...prefix, ...texts(base)], resolve: mapping.resolve }),
 		rowsOf: path => [joinFieldPaths(from, path)],
-		translate: (path) => {
+		translate: keepingValueKeys((path) => {
 			const moved = translate(joinFieldPaths(from, path));
 
 			if (!moved) return undefined;
 			if (!moved.raw.startsWith(`${to.raw}.`)) throw refused(moved.raw, `'${moved.raw}' leaves '${to.raw}', whose elements the clause reads`);
 
 			return parsePath(moved.raw.slice(to.raw.length + 1), 'filter', { prefix, resolve: mapping.resolve });
-		}
+		})
 	};
 }
 
@@ -213,6 +213,24 @@ function isBelow(path: readonly string[], base: readonly string[]): boolean {
 
 function joined(base: string, below: string): string {
 	return base === '' ? below : `${base}.${below}`;
+}
+
+/**
+ * `translate`, carrying a path's value keys (a DBRef's own fields, below an element), which no path names, after what
+ * holds them: that moves, and they with it. Value keys alone, at an element's own place, move with the element.
+ */
+function keepingValueKeys(translate: Translate): Translate {
+	return (path) => {
+		const cut = path.segments.findIndex(segment => segment.kind === 'valueKey');
+
+		if (cut < 0) return translate(path);
+		if (cut === 0) return undefined;
+
+		const head = path.segments.slice(0, cut);
+		const moved = translate({ field: fieldOfSegments(head), raw: head.map(segment => segment.text).join('.'), segments: head });
+
+		return moved && path.segments.slice(cut).reduce((at, segment) => childPath(at, segment), moved);
+	};
 }
 
 /** The key paths inside `value`, below it: each key of an object, at any depth, through lists (their indexes left out). */
@@ -338,14 +356,14 @@ function renamedIn(path: FieldPath, reading: Reading, renames: readonly PathRena
 export function rootTranslate(mapping: Mapping, grammar: PathGrammar, isSchemaRead = true, check?: (raw: string) => void): Translate {
 	const resolve = isSchemaRead ? mapping.resolve : undefined;
 
-	return (path) => {
+	return keepingValueKeys((path) => {
 		const next = renamed(path, mapping.renames);
 
 		if (next === undefined || next === path.raw) return undefined;
 		check?.(next);
 
 		return parsePath(next, grammar, { resolve });
-	};
+	});
 }
 
 function split(raw: string): string[] {

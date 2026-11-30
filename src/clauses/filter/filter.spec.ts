@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
+import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
 import { serializeFilter } from './serialize.js';
 
 function refuses(filter: unknown, code: ClauseErrorCode): void {
@@ -95,7 +95,19 @@ describe('parseFilter()', () => {
 		const [entry] = pull.form === 'operators' ? pull.clauses[0]!.entries : [];
 
 		assert.equal(entry?.op === '$pull' && entry.match.kind, 'filter', 'mongod pulls every element of those fields');
-		assert.ok(isSameClause(serialize(pull), { $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } }));
+		assert.ok(isSameClause(serialize(canonical(pull)), { $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } }), 'rebuilt from its parts');
+		assert.throws(() => parseFilter({ xs: { $elemMatch: JSON.parse('{"$ref": "c", "$and": [{"$id": 1}]}') } }), { code: 'UnknownOperator', message: 'unknown top level operator: $id' }, 'only at the element filter\'s top');
+	});
+
+	it('holds a DBRef\'s own field at a valueKey segment, which moves with the element and no path names', () => {
+		const filter = parseFilter({ a: { $elemMatch: JSON.parse('{"$id": {"$x": 1}, "x": 1}') } });
+		const within = pathMatcher(['a'], { relation: 'within' });
+
+		assert.deepEqual(comparisons(filter, undefined, { expand: within }).map(({ path }) => [path.raw, path.segments.map(({ kind }) => kind).join(',')]), [['a.$id', 'field,valueKey'], ['a.$id.$x', 'field,valueKey,valueKey'], ['a.x', 'field,field']]);
+		assert.ok(isSameClause(serialize(mapPaths(filter, [{ from: 'a', to: 'b' }])), { b: { $elemMatch: JSON.parse('{"$id": {"$x": 1}, "x": 1}') } }));
+		assert.ok(isSameClause(serialize(mapPaths(filter, [{ from: 'a.x', to: 'a.y' }])), { a: { $elemMatch: JSON.parse('{"$id": {"$x": 1}, "y": 1}') } }));
+		assert.ok(isSameClause(serialize(mapPaths(parseUpdate({ $pull: { xs: JSON.parse('{"$ref": "c", "$id": 1}') } }), [{ from: 'xs', to: 'ys' }])), { $pull: { ys: JSON.parse('{"$ref": "c", "$id": 1}') } }));
+		assert.equal(mapValues(parseUpdate({ $pull: { a: JSON.parse('{"$ref": "c", "$id": 1}') } }), pathMatcher(['a']), () => 'x').kind, 'update', 'a reaches no value: the DBRef is fields of the element');
 	});
 
 	it('compares a document holding $ref and $id whole, beside any keys, as mongod does', () => {

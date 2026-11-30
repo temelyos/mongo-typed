@@ -2,14 +2,14 @@ import type { ArrayFilterEntry, ArrayFilterNode, OperatorUpdateTree, UpdateClaus
 
 import { ClauseError } from '../errors.js';
 import { variablesInScope } from '../expression/parse.js';
-import { parseElementMatch, parseFilterTree } from '../filter/parse.js';
+import { elementScope, isPathKeyword, parseElementMatch, parseFilterTree } from '../filter/parse.js';
 import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
 import { FieldPath, IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
 import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertRowValue, bsonClass, integerValue, isDbRef, numericValue } from '../shared/values.js';
+import { assertRowValue, bsonClass, DbRefKeys, integerValue, isDbRef, numericValue } from '../shared/values.js';
 
 export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
@@ -214,7 +214,7 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 				if ((name === '$position' || name === '$slice') && integerValue(modifier) === undefined) throw invalid(`The value for ${name} must be an integer value but was given type: ${bsonType(modifier)}`);
 				if (name === '$sort') assertPushSort(modifier, invalid);
 			}
-			assertRowValue(path, each, joinPath(at, '$each'));
+			for (const [index, item] of each.entries()) assertRowValue(path, item, joinPath(at, `$each.${index}`));
 
 			return parsedFrom({ each, form: 'each', modifiers, op, path }, value);
 		}
@@ -268,8 +268,17 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
 		case '$pull': {
 			const scope = { at, grammar: 'filter' as const, prefix: [], pull: 'top' as const, resolve: options.resolve, variables: variablesInScope(options.variables) };
 
-			// An object is a condition on the element, a DBRef's fields a filter on its own: mongod pulls each element that matches it.
-			if (isPlainObject(value)) return { match: parseElementMatch(value, at, scope, path), op, path };
+			if (isPlainObject(value)) {
+				const keys = Object.keys(value);
+
+				// mongod reads the object as a condition on the element only led by one (`$gt`, not `$not`), and never
+				// one holding a DBRef's keys: otherwise a filter on the element's fields, which it pulls each element by.
+				if (keys[0]?.startsWith('$') && !isPathKeyword(keys[0]) && !keys.some(key => DbRefKeys.has(key))) {
+					return { match: { filter: parseFilterTree(value, elementScope(scope, at, path)), kind: 'filter' }, op, path };
+				}
+
+				return { match: parseElementMatch(value, at, scope, path), op, path };
+			}
 
 			return { match: { condition: { kind: 'equals', value }, kind: 'condition' }, op, path };
 		}

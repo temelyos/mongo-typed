@@ -4,24 +4,16 @@ import { ClauseError } from '../errors.js';
 import { childPath, FieldPath, Segment, SegmentResolver, valueKeySegment } from '../path.js';
 import { bsonType, isPlainObject, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
-import { assertRowFields, assertRowValue, valueKind } from '../shared/values.js';
+import { assertRowFields, valueKind } from '../shared/values.js';
 import { copyChecked } from '../shared/walk.js';
-
-/** Refuses an `_id` mongod refuses: a list or a regex. */
-function assertIdKind(id: unknown): void {
-	if (Array.isArray(id)) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type array');
-	if (id instanceof RegExp) throw new ClauseError('InvalidClause', '_id', 'The \'_id\' value cannot be of type regex');
-}
 
 /**
  * Refuses a key a stored document may not hold, in `value` at `path`: at its top, a field of the row, an unsafe one or a
  * `$`-prefixed one (which a replacement may not hold); in its `_id`, a `$`-prefixed one outside a DBRef. Every other
- * key is data, as mongod stores it.
+ * key is data, as mongod stores it. A value mapped below the top is checked where it lands, by `mapDocumentTree`.
  */
 function assertStorable(value: unknown, path: FieldPath): void {
-	if (path.raw === '_id') assertIdKind(value);
-	if (path.segments.length > 0) assertRowValue(path, value, path.raw, false);
-	else if (valueKind(value) === 'object') assertRowFields(value as object, '', false);
+	if (path.segments.length === 0 && valueKind(value) === 'object') assertRowFields(value as object, '', false);
 }
 
 /** `node` with `key` built by `build` the first time it is read. */
@@ -55,8 +47,6 @@ export function parseDocumentTree(given: unknown, options: { resolve?: SegmentRe
 
 	// The document read is a copy: its values are the tree's own.
 	const raw = copyChecked(given, '', 'document') as Record<string, unknown>;
-
-	assertIdKind(raw['_id']);
 
 	const root: FieldPath = options.resolve ? { field: '', isDeclared: true, raw: '', segments: [] } : { field: '', raw: '', segments: [] };
 

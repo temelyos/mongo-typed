@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { ClauseErrorCode } from '../errors.js';
 
 import { isSameClause } from '../../testing/index.js';
-import { canonical, comparisons, documentValues, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
+import { canonical, comparisons, documentValues, equalityPins, mapValues, parseDocument, parseFilter, parseUpdate, pathMatcher, serialize, serializeArrayFilters, storedValues, writes } from '../index.js';
 
 function refuses(update: unknown, code: ClauseErrorCode, message?: string, arrayFilters?: readonly unknown[]): void {
 	assert.throws(() => parseUpdate(update, { arrayFilters }), { code, ...(message !== undefined && { message }) }, JSON.stringify(update));
@@ -60,6 +60,25 @@ describe('parseUpdate()', () => {
 });
 
 describe('the row an update stores', () => {
+	it('holds a value mapped into the _id whole to the parse\'s rules, a pipeline\'s constants too', () => {
+		const update = parseUpdate({ $set: { _id: JSON.parse('{"x": 1, "$ref": "c", "$id": 1}') } });
+
+		assert.throws(() => mapValues(update, path => path.raw === '_id.$ref', () => 5), { code: 'OperatorSegment', path: '_id.$ref' });
+		assert.throws(() => mapValues(update, path => path.raw === '_id.$id', () => ({ $y: 1 })), { code: 'OperatorSegment', path: '_id.$id.$y' }, 'an update holds the $id to the rule');
+		assert.throws(() => mapValues(parseUpdate([{ $set: { _id: { $literal: JSON.parse('{"$ref": "c", "$id": 1, "x": 1}') } } }]), path => path.raw === '_id.$ref', () => 5), { code: 'OperatorSegment' });
+		refuses({ $setOnInsert: { _id: [1] } }, 'InvalidClause', 'The \'_id\' value cannot be of type array');
+		assert.throws(() => parseUpdate([{ $set: { _id: { $literal: /x/ } } }]), { code: 'InvalidClause' });
+		assert.throws(() => equalityPins(parseFilter({ _id: { $eq: [1] } }), 'mongoSeed'), { code: 'InvalidClause' });
+	});
+
+	it('reads a $pull object as a condition on the element only when led by one, as mongod does', () => {
+		refuses({ $pull: { a: { $not: { $gt: 1 } } } }, 'UnknownOperator', 'unknown top level operator: $not');
+		refuses({ $pull: { a: { $maxDistance: 1 } } }, 'UnknownOperator', 'unknown top level operator: $maxDistance');
+		refuses({ $pull: { a: { $where: 'true' } } }, 'InvalidClause', '$where is not allowed in this context');
+		assert.ok(parseUpdate({ $pull: { a: { $gt: 1, $not: { $gt: 5 } } } }), 'led by $gt, $not is its condition');
+		assert.ok(parseUpdate({ $pull: { a: { $sampleRate: 0.5 } } }));
+	});
+
 	it('holds no $ key in its _id, a DBRef there as mongod stores one: $ref, then $id, then $db, strings', () => {
 		for (const value of [JSON.parse('{"$id": 1, "$ref": "c"}'), JSON.parse('{"$ref": 1, "$id": 1}'), JSON.parse('{"$ref": "c", "$id": 1, "$db": 5}'), JSON.parse('{"$ref": "c", "$id": {"$x": 1}}'), JSON.parse('{"$ref": "c", "$id": 1, "$x": 1}')]) {
 			assert.throws(() => parseUpdate({ $set: { _id: value } }), { code: 'OperatorSegment' }, JSON.stringify(value));

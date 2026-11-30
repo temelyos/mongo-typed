@@ -9,7 +9,8 @@ import { sparseList } from './walk.js';
 export type ValueKind = 'array' | 'leaf' | 'object';
 
 const numericTypes: ReadonlySet<string> = new Set(['Decimal128', 'Double', 'Int32', 'Long']);
-const dbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
+/** A DBRef's keys: `$ref`, `$id` and `$db`. */
+export const DbRefKeys: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
 
 /** A number exactly, as a fraction, or one of the values no fraction is. */
 type ExactNumber = '-infinity' | 'infinity' | 'nan' | { denominator: bigint, numerator: bigint };
@@ -39,7 +40,7 @@ export function assertGeoLiteral(value: unknown, path: string, operatorKeys: Rea
 			const at = joinPath(path, key);
 
 			if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', at, `The value at '${path}' names '${key}', which no field may be named`);
-			if (key.startsWith('$') && !(isRef && dbRefKeys.has(key)) && !operatorKeys.has(key)) {
+			if (key.startsWith('$') && !(isRef && DbRefKeys.has(key)) && !operatorKeys.has(key)) {
 				throw new ClauseError('OperatorSegment', at, `The dollar ($) prefixed field '${key}' in '${at}' is not valid in a value`);
 			}
 
@@ -49,6 +50,12 @@ export function assertGeoLiteral(value: unknown, path: string, operatorKeys: Rea
 
 	seen.pop();
 	checked.add(value as object);
+}
+
+/** Refuses a row's `_id` at `path` that mongod refuses whole: a list or a regex (a BSON one too). */
+export function assertIdKind(id: unknown, path = '_id'): void {
+	if (Array.isArray(id)) throw new ClauseError('InvalidClause', path, "The '_id' value cannot be of type array");
+	if (isRegex(id)) throw new ClauseError('InvalidClause', path, "The '_id' value cannot be of type regex");
 }
 
 /**
@@ -97,13 +104,21 @@ export function assertRowFields(row: object, at: string, asUpdate: boolean): voi
 
 		if (isUnsafeKey(key)) throw new ClauseError('UnsafeKey', path, `A document may not name a field '${key}'`);
 		if (key.startsWith('$')) throw new ClauseError('OperatorSegment', path, `The dollar ($) prefixed field '${key}' in '${key}' is not valid for storage`);
-		if (key === '_id') assertIdValue(item, path, asUpdate);
+		if (key === '_id') {
+			assertIdKind(item, path);
+			assertIdValue(item, path, asUpdate);
+		}
 	}
 }
 
-/** Refuses `value`, stored at `path` of a row, where the path lies in the row's `_id` (see {@link assertIdValue}). */
+/**
+ * Refuses `value`, stored at `path` of a row, where the path lies in the row's `_id`: a list or a regex as the `_id`
+ * itself (see {@link assertIdKind}), a `$` key anywhere in it (see {@link assertIdValue}).
+ */
 export function assertRowValue(path: FieldPath, value: unknown, at = path.raw, asUpdate = true): void {
-	if (path.segments[0]?.text === '_id') assertIdValue(value, at, asUpdate);
+	if (path.segments[0]?.text !== '_id') return;
+	if (path.segments.length === 1) assertIdKind(value, at);
+	assertIdValue(value, at, asUpdate);
 }
 
 /** The name of a BSON class's instance (`Long`, `ObjectId`, ...), which it carries from its prototype. */
@@ -197,7 +212,7 @@ export function isBsonValue(value: object): boolean {
 export function isDbRef(value: object): boolean {
 	const keys = Object.keys(value);
 
-	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => dbRefKeys.has(key));
+	return Object.hasOwn(value, '$ref') && Object.hasOwn(value, '$id') && keys.length <= 3 && keys.every(key => DbRefKeys.has(key));
 }
 
 /** Whether `keys[index]` of `value`, in a row's `_id`, is a DBRef's key in its place: see {@link assertIdValue}. */

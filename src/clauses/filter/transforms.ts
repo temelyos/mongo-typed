@@ -11,7 +11,7 @@ import { isPlainObject } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { assertInValue, holdsDbRefKeys } from '../shared/values.js';
 import { mapList, takeValue } from '../shared/walk.js';
-import { assertAllValue, DbRefFields } from './parse.js';
+import { assertAllValue } from './parse.js';
 
 /** What a transform of filter values reaches: `expr` adds the constants an `$expr` compares a matched field with. */
 export interface FilterValueOptions {
@@ -78,7 +78,8 @@ function mapCondition(condition: ConditionNode, path: FieldPath, match: PathMatc
 		const value = takeValue(take, { context, op: '$eq', path, role: 'operand', value: condition.value });
 
 		if (Object.is(value, condition.value)) return condition;
-		if (DbRefFields.has(path.segments.at(-1)?.text ?? '')) return { kind: 'equals', value };
+		// A clause ends at a value key only where it is a DBRef's own field: it compares its value whole, whatever it is.
+		if (path.segments.at(-1)?.kind === 'valueKey') return { kind: 'equals', value };
 
 		return (isPattern(value) && !isPattern(condition.value)) || (isElement ? isPlainObject(value) : readsAsOperators(value)) ? { kind: 'operators', ops: [{ op: '$eq', value }] } : { kind: 'equals', value };
 	}

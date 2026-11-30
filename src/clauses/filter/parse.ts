@@ -4,11 +4,11 @@ import { ClauseError, isClauseError } from '../errors.js';
 import { parseExpression } from '../expression/parse.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FILTER_OPERATORS, FilterOperatorName, isFieldOperator, isTopOperator } from '../operators/filter.js';
-import { FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
+import { childPath, FieldPath, parsePath, PathGrammar, SegmentResolver } from '../path.js';
 import { bsonType, isPlainObject, joinPath, kindOf, ownEntries } from '../shared/objects.js';
 import { parsedFrom } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { holdsDbRefKeys, isRegex } from '../shared/values.js';
+import { DbRefKeys, holdsDbRefKeys, isRegex } from '../shared/values.js';
 import { assertConditionShape, assertFieldOperand, assertTopOperand } from './operands.js';
 
 /**
@@ -52,17 +52,14 @@ export interface FilterScope {
 
 const logical = new Set(['$and', '$nor', '$or']);
 
-/** The fields of a DBRef, which an element filter reads as fields. */
-export const DbRefFields: ReadonlySet<string> = new Set(['$db', '$id', '$ref']);
-
 /** The most segments mongod 8.0.17 takes in a filter's path (its probes: 180 taken, 181 refused). */
 const MAX_FILTER_PATH = 180;
 
 /**
- * The first keys an `$all` element may not have, as mongod 8.0.17 reads one (its probes): the operators it would read
- * the element as, its internal ones among them. Others, `$not` and `$maxDistance` among them, lead a value.
+ * The keys mongod 8.0.17 reads an object led by as a condition on a value (its probes of `$all` and `$pull`), its
+ * internal ones among them. Others, `$not` and `$maxDistance` among them, lead a value, or in a `$pull` a filter.
  */
-const allRefusedKeys: ReadonlySet<string> = new Set([
+const pathKeywords: ReadonlySet<string> = new Set([
 	'$_internalEqHash', '$_internalExprEq', '$_internalExprGt', '$_internalExprGte', '$_internalExprLt',
 	'$_internalExprLte', '$_internalSchemaAllElemMatchFromIndex', '$_internalSchemaBinDataEncryptedType',
 	'$_internalSchemaBinDataSubType', '$_internalSchemaEq', '$_internalSchemaFmod', '$_internalSchemaMatchArrayIndex',
@@ -79,7 +76,7 @@ export function assertAllValue(value: unknown, at: string): void {
 
 	const [first] = Object.keys(value);
 
-	if (first !== undefined && allRefusedKeys.has(first)) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
+	if (first !== undefined && isPathKeyword(first)) throw new ClauseError('InvalidOperand', at, 'no $ expressions in $all');
 }
 
 /** Refuses `path`, read below `prefix` segments, where it is longer than mongod takes in a filter. */
@@ -112,13 +109,21 @@ function copiedPath(path: FieldPath): FieldPath {
 }
 
 /**
- * An element filter holding `$ref`, `$id` or `$db`, as mongod reads one: each of those a field of the element (a
- * DBRef's), compared whole; its other keys clauses of the element, `$`-prefixed ones refused as top-level operators.
+ * An element filter holding `$ref`, `$id` or `$db` at its top, as mongod reads one: each of those a field of the
+ * element (a DBRef's), compared whole, at a `valueKey` segment, which no path names; its other keys clauses of the
+ * element, `$`-prefixed ones refused as top-level operators.
  */
 function dbRefMatch(value: Record<string, unknown>, at: string, scope: FilterScope, path: FieldPath): ElementMatchNode {
-	const clauses: FilterClause[] = ownEntries(value).map(([key, item]): FilterClause => (DbRefFields.has(key)
-		? { condition: { kind: 'equals', value: item }, kind: 'field', path: { field: key, raw: key, segments: [{ kind: 'field', text: key }] } }
-		: parseClause(key, item, elementScope(scope, at, path))));
+	const inner = elementScope(scope, at, path);
+	const clauses: FilterClause[] = ownEntries(value).map(([key, item]): FilterClause => {
+		if (!DbRefKeys.has(key)) return parseClause(key, item, inner);
+
+		const field = childPath({ field: '', raw: '', segments: [] }, { kind: 'valueKey', text: key }, inner.resolve?.(inner.prefix, key).isDeclared);
+
+		assertFilterPathLength(field, inner.prefix.length, joinPath(at, key));
+
+		return { condition: { kind: 'equals', value: item }, kind: 'field', path: field };
+	});
 
 	return { filter: parsedFrom({ clauses, kind: 'filter' }, value), kind: 'filter' };
 }
@@ -155,6 +160,14 @@ export function elementScope(scope: FilterScope, at: string, path: FieldPath): F
 	const pull = scope.pull === 'top' && scope.prefix.length === 0 ? 'top' : scope.pull && 'below';
 
 	return { ...scope, at, defer: undefined, prefix: [...scope.prefix, ...path.segments.filter(segment => !isPositionalSegment(segment)).map(segment => segment.text)], pull };
+}
+
+/**
+ * Whether `key` leads an object mongod reads as a condition on a value, by its first key: what `$all` refuses as an
+ * element, what makes a `$pull`'s object a condition on the element rather than a filter on its fields.
+ */
+export function isPathKeyword(key: string): boolean {
+	return pathKeywords.has(key);
 }
 
 /** `spare`'s answer, asked of copies: the paths it is about become the deferred clause's own. */
@@ -229,6 +242,7 @@ function parseClause(key: string, value: unknown, scope: FilterScope): FilterCla
 
 		const spec = FILTER_OPERATORS[key];
 
+		if (key === '$where' && scope.pull === 'top') throw new ClauseError('InvalidClause', at, '$where is not allowed in this context');
 		if (scope.prefix.length > 0 && 'isTopLevelOnly' in spec && !(key === '$sampleRate' && scope.pull === 'top')) {
 			throw new ClauseError('InvalidClause', at, `${key} can only be applied to the top-level document`);
 		}
@@ -281,7 +295,7 @@ export function parseElementMatch(value: unknown, at: string, scope: FilterScope
 
 	const keys = Object.keys(value);
 
-	if (keys.some(key => DbRefFields.has(key))) return dbRefMatch(value, at, scope, path);
+	if (keys.some(key => DbRefKeys.has(key))) return dbRefMatch(value, at, scope, path);
 
 	const fieldOperators = keys.filter(isFieldOperator).length;
 

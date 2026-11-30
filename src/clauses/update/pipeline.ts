@@ -18,7 +18,7 @@ import { stageConstants } from './constants.js';
  * constant replaces the row, a field of the row named `__proto__`, `constructor` or `prototype` or with a leading `$`,
  * as `parseDocument` refuses them.
  */
-function assertStoredConstants(stage: StageNode): void {
+export function assertStoredConstants(stage: StageNode): void {
 	for (const { path, value } of stageConstants(stage)) assertRowValue(path, value);
 
 	if (stage.op !== '$replaceRoot' && stage.op !== '$replaceWith') return;

@@ -233,9 +233,15 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   no filter defines, or a filter no path uses, needs the statement: `parseUpdate` refuses those.
 
 A parse refuses what mongod refuses, and more by decision: an object mixing operators with fields, `__proto__`,
-`constructor` and `prototype` keys and segments, `$`-prefixed segments and value keys outside a DBRef, positional
-segments outside an update, and unknown operators. `canonical(tree)` rebuilds a tree from its parts; `and()` and `or()`
-fold filters, refusing a fold mongod's planner would refuse.
+`constructor` and `prototype` segments, `$`-prefixed segments, positional segments outside an update, a document's own
+fields of those names, keys of those names in a geospatial operand, and unknown operators. A value a clause stores or
+compares whole (a `$set`'s, a `$push`'s element, an inserted document's below its fields, an `$eq`'s or `$in`'s
+operand, a document compared whole, a `$literal`'s) is data: it may hold any key, `$`-prefixed or unsafe, as mongod
+stores and compares it, kept as its own data property through every parse, transform, copy and `serialize`. Where
+mongod reads a value's keys, the parse does too: a `$in` or `$nin` element led by a `$` key is an operator object
+(refused), an `$all` element led by `$elemMatch` is a match, and a row's `_id` holds no `$`-prefixed key.
+`canonical(tree)` rebuilds a tree from its parts; `and()` and `or()` fold filters, refusing a fold mongod's planner
+would refuse.
 
 ### Queries
 
@@ -265,8 +271,11 @@ fold filters, refusing a fold mongod's planner would refuse.
 `mapValues(tree, match, map, options?)` and `mapValuesAsync(...)` replace each value at a path `match` matches: a
 filter's operands (its `$expr` constants with `{ expr: true }`), an update's stored values and every constant a pipeline
 stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
-expression; a mapping that would change an operator's meaning (a value turned into a pattern) is refused. A transform
-matches by `exact` or `within` only, and visits a node a value shares once per place it sits.
+expression; a filter's value compared whole that would read as operators (a document with a `$` key) goes back under
+`$eq`, a `$push` value holding `$each` as the one element of `$each`; a mapping that would change an operator's
+meaning (a value turned into a pattern, a `$in` element led by a `$` key, an `$all` element led by `$elemMatch`) or
+put a `$`-prefixed key in a row's `_id` is refused. A transform matches by `exact` or `within` only, and visits a node
+a value shares once per place it sits.
 
 ### Structural transforms
 
@@ -461,8 +470,8 @@ for (const { prefix, raw: part } of deferredParts(matched)) modelClauses(account
 - Only where every row must satisfy it: the filter's top and its `$and` arms (`through: 'and'`, the default), or the
   top alone (`through: 'top'`). Never inside `$or`, `$nor`, `$not` or `$elemMatch`: those read as ever.
 - The key itself is checked (unsafe and `$`-prefixed segments, its length), and the value as plain data of no
-  grammar: no unsafe key, no hole, nothing holding itself, within the filter's depth; its operators are the later
-  parse's to check.
+  grammar: no hole, nothing holding itself, within the filter's depth; its operators and the keys it holds are the
+  later parse's to check.
 - A deferred clause is unread, so it is no clause to send: `serialize` refuses a filter still holding one
   (`TransformRefused`). Split the deferred part off (or parse it, and rejoin it through `and()`) before the filter
   reaches a driver. A deferred clause handed to `replaceClauses` inside a clause stays deferred.
@@ -494,12 +503,12 @@ const filter = modelClauses(ticket).parseFilter({ 'ref.id': 'r1', 'ref.name': { 
   handed the prefix itself: it is read-only.)
 - It is asked once the clause's key is checked (unsafe and `$`-prefixed segments), and before the checks a deferred
   clause gets after that, of its length and its value. So it may be asked about a clause the parse then refuses: a
-  key too long, or a value holding an unsafe key, a hole or itself. Nor does an answer mean the parse took the
-  filter: a later clause may still be refused.
+  key too long, or a value holding a hole or itself. Nor does an answer mean the parse took the filter: a later
+  clause may still be refused.
 - A spared clause is a field clause, parsed as though no deferral were given: by the schema's resolver (its record
   keys, indexes and declared paths, a zero-led index refused), its operators, operands and `$not` checked as any
   field's, an `$elemMatch` read as an element filter (inside which nothing defers, as ever), and a document compared
-  whole held to a value's rules (no `$`-prefixed key, which a deferred value may hold).
+  whole read as any value (any key below its own, none of those `$`-prefixed beside a field).
 - A spared clause is never deferred below a longer prefix `match` matches: a `within` matcher matches every path below
   its own, so `ref.seen.2024` spared below `ref` is read as ever, not deferred below `ref.seen`.
 - It is a field clause in every way after: `split` on `kind === 'deferred'` leaves it in `rest`, the queries read it,
@@ -567,7 +576,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `MixedOperators` | an object mixing operators with fields |
 | `NestingDepth` | nesting past `MAX_DEPTH` |
 | `NotPlainData` | a value holding itself, or one that isn't plain data |
-| `OperatorSegment` | a `$`-prefixed segment or value key |
+| `OperatorSegment` | a `$`-prefixed segment, a document's `$`-prefixed field, a `$`-prefixed key in a row's `_id` or a geospatial operand |
 | `PathConflict` | two update paths that conflict |
 | `PipelineField`, `PipelineStage` | a pipeline field or stage an update refuses |
 | `PositionalCount` | more than one `$` in an update path |
@@ -578,7 +587,7 @@ mongod's words where mongod refuses it too. The codes (`CLAUSE_ERROR_CODES`):
 | `TransformRefused` | a transform's result the library won't give, though mongod might take it: one wider than asked (an `$or` arm emptied), one no clause can say (a projection's), an update emptied, a path moved where the tree reads fields no path names |
 | `UndefinedVariable` | a variable no scope defines |
 | `UnknownOperator` | an operator MongoDB 8.0 doesn't document |
-| `UnsafeKey` | `__proto__`, `constructor` or `prototype` |
+| `UnsafeKey` | `__proto__`, `constructor` or `prototype` as a segment, a document's field, a field an expression's document computes, or a key of a geospatial operand |
 
 `MAX_DEPTH` holds the depth each grammar may nest to, each object and list a level, as mongod 8.0.17 takes it: a filter
 or projection 200, an update document 198, an array filter 197, a document 180, an expression 200 (each operator two
@@ -631,6 +640,35 @@ Needs `fast-check` (an optional peer).
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
   `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 2.1.1
+
+A value a clause stores or compares whole may hold `$`-prefixed keys and keys named `__proto__`, `constructor` or
+`prototype`, as mongod 8.0 stores and compares them: `$set: { typeData: { constructor: 'Acme', $budget: '50000' } }`
+parses. 2.1.0 refused them (`UnsafeKey`, `OperatorSegment`) as a decided refusal; this narrows it to where such a key is
+a path or a field, not data.
+
+- Taken now, at any depth: the values of `$set`, `$setOnInsert`, `$max`, `$min`, `$unset`; a `$push`'s or
+  `$addToSet`'s element and those of `$each`; `$pullAll`'s elements and a `$pull`'s value; an inserted document's
+  values below its fields (its `_id`'s too, but for `$` keys); the operands of `$eq`, `$ne`, `$gt`, `$gte`, `$lt`,
+  `$lte`, `$in`, `$nin`, `$all`, `$exists` and `$comment`; a document or list compared whole, below its own keys; a
+  DBRef holding keys beside `$ref`, `$id` and `$db`; a deferred clause's value.
+- Still refused, as before: an unsafe or `$`-prefixed path segment (a filter's, an update's, a projection's, an
+  `$elemMatch` field's, a `$pull` condition's); a field of those names an expression's document computes (a pipeline's
+  `$set`, `$replaceWith`, an object in an expression: write it in `$literal`); a document's own field of those names
+  (mongod inserts one, but refuses a `$`-prefixed one in a replacement); a geospatial operand's keys; a document
+  compared whole whose own keys mix `$` keys with fields (`MixedOperators`).
+- Refused as mongod refuses them, now with its words: a `$`-prefixed key anywhere in a row's `_id` (in a document, or
+  stored there by an update; `OperatorSegment`); a `$in` or `$nin` element led by a `$` key unless it holds `$ref` and
+  `$id` (`InvalidOperand`, "cannot nest $ under $in"); an `$all` element led by `$elemMatch` beside values
+  (`InvalidOperand`) or beside other keys (`MixedOperators`, which mongod reads as a match dropping them).
+- Such a key is kept as its own data property, never set through an object's prototype: a parse, `serialize`,
+  `canonical`, `mapValues`, the queries and `cloneClause` give back `JSON.parse('{"__proto__": {"x": 1}}')` with
+  `__proto__` an own key, and no object's prototype changes.
+- `mapValues` keeps a mapped value a value: a filter's value compared whole that would read as operators goes back
+  under `$eq`, a `$push` one holding `$each` as `{ $each: [value] }`, and a pipeline constant holding an unsafe key in
+  `$literal`.
+- Typing is unchanged. A parse of a typical update costs about a fifth less: a stored value's keys are no longer walked.
 
 ### Changes in 2.1.0
 

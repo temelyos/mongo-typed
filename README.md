@@ -773,7 +773,8 @@ Needs `fast-check` (an optional peer).
   too: `{ $eq: ['$flag', { $eq: ['$account', id] }] }` with both fields matched. Still out of reach: a constant bound
   to a variable and compared later (`$let: { vars: { x: id }, in: { $eq: ['$account', '$$x'] } }`), one compared
   through a computed value (`{ $eq: ['$account', { $cond: [c, id, other] }] }`), and a field read through a variable
-  (`'$$this.account'`). The same tree still comes back when nothing changes.
+  (`'$$this.account'`), or under any rebinding of `CURRENT`, even `vars: { CURRENT: '$$ROOT' }`, which pairs nothing
+  there rather than guess. The same tree still comes back when nothing changes.
 
 ### Changes in 3.3.0
 

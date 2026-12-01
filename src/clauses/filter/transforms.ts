@@ -4,7 +4,7 @@ import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, Filter
 
 import { Context, RootContext, within } from '../context.js';
 import { ClauseError } from '../errors.js';
-import { constantNode } from '../expression/constant.js';
+import { constantNode, constantOf } from '../expression/constant.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
 import { isPlainObject } from '../shared/objects.js';
@@ -131,9 +131,10 @@ function mapExprArg(arg: ArgNode<any>, match: PathMatch, take: ValueTake, contex
 
 /**
  * An `$expr`'s constants compared with a field `match` matches: `[$path, value]` in a comparison, the list of `$in`, at
- * any depth, through list and named arguments alike, each offered as it would be at the top. `isCurrentRow`: `CURRENT`
- * is still the row; below a `$let`, `$map` or `$filter` rebinding it, a `'$path'` reads the bound value, so only
- * `'$$ROOT.path'` pairs there.
+ * any depth, through list and named arguments alike, each offered as it would be at the top. A constant is a value, a
+ * `$literal`, or a list or document of nothing but constants, offered whole (`constantOf`); a list or document holding
+ * anything else is walked. `isCurrentRow`: `CURRENT` is still the row; below a `$let`, `$map` or `$filter` rebinding
+ * it, a `'$path'` reads the bound value, so only `'$$ROOT.path'` pairs there.
  */
 function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake, context: Context, isCurrentRow = true): ExpressionNode {
 	switch (node.kind) {
@@ -163,9 +164,11 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 
 							return items === side.items ? side : { items, kind: 'array' };
 						}
-						const given = side.kind === 'value' || (side.kind === 'operator' && side.op === '$literal') ? side.value : undefined;
+						const constant = constantOf(side);
 
-						if (given === undefined && side.kind !== 'value') return mapExprLiterals(side, match, take, context, isCurrentRow);
+						if (!constant) return mapExprLiterals(side, match, take, context, isCurrentRow);
+
+						const given = constant.value;
 
 						// A list `$in` takes as a constant ($literal's, or one a mapping put back): each item is a value.
 						if (node.op === '$in' && side === right && Array.isArray(given)) {
@@ -176,7 +179,8 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 
 						const value = takeValue(take, { context, op: node.op, path: field, role: 'operand', value: given });
 
-						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression.
+						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression; a list or
+						// document left as offered (the value constantOf built) keeps its node.
 						return Object.is(value, given) ? side : constantNode(value);
 					};
 					const args = mapList(node.args, side => (rowFieldRef(side, isCurrentRow) ? side : mapLiteral(side)));

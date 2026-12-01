@@ -344,7 +344,8 @@ would refuse.
 
 `mapValues(tree, match, map, options?)` and `mapValuesAsync(...)` replace each value at a path `match` matches: a
 filter's operands (with `{ expr: true }`, its `$expr` constants compared with a matched field, at any depth of the
-expression, list and named arguments alike), an update's stored values and every constant a pipeline
+expression, list and named arguments alike, a list or document of constants offered whole), an update's stored values
+and every constant a pipeline
 stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
 expression; a filter's value compared whole that would read as operators (a document with a `$` key) goes back under
 `$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` or `$addToSet` value that would
@@ -775,6 +776,15 @@ Needs `fast-check` (an optional peer).
   through a computed value (`{ $eq: ['$account', { $cond: [c, id, other] }] }`), and a field read through a variable
   (`'$$this.account'`), or under any rebinding of `CURRENT`, even `vars: { CURRENT: '$$ROOT' }`, which pairs nothing
   there rather than guess. The same tree still comes back when nothing changes.
+- Fix: `mapValues` with `{ expr: true }` offered a constant only from a value or a `$literal`, and walked only `$in`'s
+  right-hand list item by item, so a bare list or document of constants compared with a matched field was never
+  offered: `{ $eq: ['$accounts', [x, y]] }`, `{ $ne: ['$subject', { id, namespace: 'n' }] }`,
+  `{ $in: ['$subject', [{ id, namespace: 'n' }]] }`, `{ $in: [{ product, qty: 1 }, '$lines'] }`. A list or document
+  of nothing but constants, at any depth, is now offered whole, at the paired path, as its `$literal` would be (a
+  document as a plain object); `$in`'s right-hand list is still offered item by item, each item whole. One holding
+  anything else is walked as before. A mapped value is written back as any mapped constant is: bare, re-read as a
+  list or document of constants, or in `$literal` where it would read as an expression (a `$`-string, a key starting
+  with `$` or holding a dot). The node is kept where the value comes back unchanged.
 
 ### Changes in 3.3.0
 

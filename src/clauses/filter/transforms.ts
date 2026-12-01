@@ -1,4 +1,4 @@
-import type { ExpressionNode } from '../expression/nodes.js';
+import type { ArgNode, ExpressionNode } from '../expression/nodes.js';
 import type { ValueTake } from '../sites.js';
 import type { AllItemNode, ConditionNode, ElementMatchNode, FilterClause, FilterOperatorNode, FilterTree } from './nodes.js';
 
@@ -102,17 +102,49 @@ export function mapElementMatch(node: ElementMatchNode, path: FieldPath, match: 
 	return condition === node.condition ? node : { condition, kind: 'condition' };
 }
 
-/** An `$expr`'s constants compared with a field `match` matches: `[$path, value]` in a comparison, the list of `$in`. */
-function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake, context: Context): ExpressionNode {
+/** A named argument mapped by {@link mapExprLiterals}; one that isn't evaluated (`kind: 'literal'`) is kept. */
+function mapExprArg(arg: ArgNode<any>, match: PathMatch, take: ValueTake, context: Context, isCurrentRow: boolean): ArgNode<any> {
+	switch (arg.kind) {
+		case 'branches': {
+			const branches = mapList(arg.branches, (branch) => {
+				const caseNode = mapExprLiterals(branch.args.case, match, take, context, isCurrentRow);
+				const thenNode = mapExprLiterals(branch.args.then, match, take, context, isCurrentRow);
+
+				return caseNode === branch.args.case && thenNode === branch.args.then ? branch : { args: { case: caseNode, then: thenNode } };
+			});
+
+			return branches === arg.branches ? arg : { branches, kind: 'branches' };
+		}
+		case 'literal': return arg;
+		case 'vars': {
+			const vars = mapList(arg.vars, (each) => {
+				const value = mapExprLiterals(each.value, match, take, context, isCurrentRow);
+
+				return value === each.value ? each : { name: each.name, value };
+			});
+
+			return vars === arg.vars ? arg : { kind: 'vars', vars };
+		}
+		default: return mapExprLiterals(arg, match, take, context, isCurrentRow);
+	}
+}
+
+/**
+ * An `$expr`'s constants compared with a field `match` matches: `[$path, value]` in a comparison, the list of `$in`, at
+ * any depth, through list and named arguments alike, each offered as it would be at the top. `isCurrentRow`: `CURRENT`
+ * is still the row; below a `$let`, `$map` or `$filter` rebinding it, a `'$path'` reads the bound value, so only
+ * `'$$ROOT.path'` pairs there.
+ */
+function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake, context: Context, isCurrentRow = true): ExpressionNode {
 	switch (node.kind) {
 		case 'array': {
-			const items = mapList(node.items, item => mapExprLiterals(item, match, take, context));
+			const items = mapList(node.items, item => mapExprLiterals(item, match, take, context, isCurrentRow));
 
 			return items === node.items ? node : { items, kind: 'array' };
 		}
 		case 'document': {
 			const entries = mapList(node.entries, (entry) => {
-				const value = mapExprLiterals(entry.value, match, take, context);
+				const value = mapExprLiterals(entry.value, match, take, context, isCurrentRow);
 
 				return value === entry.value ? entry : { key: entry.key, value };
 			});
@@ -122,7 +154,7 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 		case 'operator': {
 			if (node.form === 'list' && (exprComparisons.has(node.op) || node.op === '$in') && node.args.length === 2) {
 				const [left, right] = node.args as [ExpressionNode, ExpressionNode];
-				const field = rowFieldRef(left) ?? rowFieldRef(right);
+				const field = rowFieldRef(left, isCurrentRow) ?? rowFieldRef(right, isCurrentRow);
 
 				if (field && matches(match, field)) {
 					const mapLiteral = (side: ExpressionNode): ExpressionNode => {
@@ -147,16 +179,30 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 						// A mapped value goes back as a constant, wrapped in $literal where it would read as an expression.
 						return Object.is(value, given) ? side : constantNode(value);
 					};
-					const args = mapList(node.args, side => (rowFieldRef(side) ? side : mapLiteral(side)));
+					const args = mapList(node.args, side => (rowFieldRef(side, isCurrentRow) ? side : mapLiteral(side)));
 
 					return args === node.args ? node : parsedFrom({ ...node, args }, undefined) as ExpressionNode;
 				}
 			}
 
 			if (node.form === 'list' || node.form === 'single') {
-				const args = mapList(node.args, arg => mapExprLiterals(arg, match, take, context));
+				const args = mapList(node.args, arg => mapExprLiterals(arg, match, take, context, isCurrentRow));
 
 				return args === node.args ? node : parsedFrom({ ...node, args }, undefined) as ExpressionNode;
+			}
+
+			if (node.form === 'named') {
+				const named = node.args as Record<string, ArgNode<any> | undefined>;
+				const rebound = rebindsCurrent(node.op, named);
+				const args: Record<string, ArgNode<any> | undefined> = {};
+				let isChanged = false;
+
+				for (const [name, arg] of Object.entries(named)) {
+					args[name] = arg && mapExprArg(arg, match, take, context, isCurrentRow && name !== rebound);
+					if (args[name] !== arg) isChanged = true;
+				}
+
+				return isChanged ? { ...node, args } as ExpressionNode : node;
 			}
 
 			return node;
@@ -220,10 +266,26 @@ function readsAsOperators(value: unknown): boolean {
 	return isPlainObject(value) && !holdsDbRefKeys(value) && Object.keys(value).some(key => key.startsWith('$'));
 }
 
-/** `node` as the path of the row it reads, when it is `'$path'` or `'$$ROOT.path'`/`'$$CURRENT.path'`. */
-function rowFieldRef(node: ExpressionNode): FieldPath | undefined {
-	if (node.kind === 'fieldRef') return node.path;
-	if (node.kind === 'variable' && (node.name === 'ROOT' || node.name === 'CURRENT') && node.path) return parsePath(node.path.raw, 'expression');
+/** The argument of `op` read with `CURRENT` rebound by its own `vars` or `as`, if any. */
+function rebindsCurrent(op: string, args: Record<string, ArgNode<any> | undefined>): string | undefined {
+	const as = args['as'];
+	const vars = args['vars'];
+
+	switch (op) {
+		case '$filter': return as?.kind === 'literal' && as.value === 'CURRENT' ? 'cond' : undefined;
+		case '$let': return vars?.kind === 'vars' && vars.vars.some(({ name }) => name === 'CURRENT') ? 'in' : undefined;
+		case '$map': return as?.kind === 'literal' && as.value === 'CURRENT' ? 'in' : undefined;
+		default: return undefined;
+	}
+}
+
+/**
+ * `node` as the path of the row it reads, when it is `'$$ROOT.path'`, or, while `CURRENT` is the row (`isCurrentRow`),
+ * `'$path'` or `'$$CURRENT.path'`.
+ */
+function rowFieldRef(node: ExpressionNode, isCurrentRow: boolean): FieldPath | undefined {
+	if (node.kind === 'fieldRef') return isCurrentRow ? node.path : undefined;
+	if (node.kind === 'variable' && (node.name === 'ROOT' || (node.name === 'CURRENT' && isCurrentRow)) && node.path) return parsePath(node.path.raw, 'expression');
 
 	return undefined;
 }

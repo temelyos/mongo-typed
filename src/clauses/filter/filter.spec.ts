@@ -1,10 +1,12 @@
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../errors.js';
+import type { ValueSite } from '../sites.js';
 
-import { isSameClause } from '../../testing/index.js';
-import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
+import { arbExpression, cloneClause, isSameClause } from '../../testing/index.js';
+import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, isFilterTree, mapPaths, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
 import { serializeFilter } from './serialize.js';
 
 function refuses(filter: unknown, code: ClauseErrorCode): void {
@@ -260,6 +262,148 @@ describe('mapValues() on a filter', () => {
 
 		assert.ok(Object.hasOwn(mapped.name.$in[0]!, '__proto__'));
 		assert.equal(Object.getPrototypeOf(mapped.name.$in[0]), Object.prototype);
+	});
+});
+
+describe('mapValues() on an $expr\'s named arguments', () => {
+	/** Each site offered, as `[op, path, logical steps, value]`, and the filter mapped by `upper`. */
+	function offered(raw: object, paths: readonly string[] = ['account', 'owner']): { mapped: unknown, sites: [string, string, string, unknown][] } {
+		const sites: [string, string, string, unknown][] = [];
+		const mapped = mapValues(parseFilter(raw), pathMatcher(paths), (site: ValueSite) => {
+			sites.push([site.op, site.path.raw, site.context.logical.join('/'), site.value]);
+			return upper(site);
+		}, { expr: true });
+
+		return { mapped: serialize(mapped), sites };
+	}
+
+	it('reaches $cond\'s if, then and else, as its list form does', () => {
+		const comparison = { $eq: ['$account', 'a'] };
+		const then = { $in: ['$owner', ['b', 'c']] };
+		const otherwise = { $lt: ['$$ROOT.account', 'd'] };
+		const named = offered({ $or: [{ $expr: { $cond: { else: otherwise, if: comparison, then } } }, { x: 1 }] });
+		const list = offered({ $or: [{ $expr: { $cond: [comparison, then, otherwise] } }, { x: 1 }] });
+
+		assert.deepEqual(named.sites, [['$lt', 'account', 'or', 'd'], ['$eq', 'account', 'or', 'a'], ['$in', 'owner', 'or', 'b'], ['$in', 'owner', 'or', 'c']]);
+		assert.deepEqual(named.sites.toSorted(), list.sites.toSorted());
+		assert.deepEqual(named.mapped, { $or: [{ $expr: { $cond: { else: { $lt: ['$$ROOT.account', 'D'] }, if: { $eq: ['$account', 'A'] }, then: { $in: ['$owner', ['B', 'C']] } } } }, { x: 1 }] });
+	});
+
+	it('reaches $switch\'s branches, case and then, and its default', () => {
+		const { mapped, sites } = offered({ $expr: { $switch: { branches: [{ case: { $eq: ['$account', 'a'] }, then: { $gt: ['$owner', 'b'] } }, { case: false, then: 'kept' }], default: { $ne: ['c', '$account'] } } } });
+
+		assert.deepEqual(sites, [['$eq', 'account', '', 'a'], ['$gt', 'owner', '', 'b'], ['$ne', 'account', '', 'c']]);
+		assert.deepEqual(mapped, { $expr: { $switch: { branches: [{ case: { $eq: ['$account', 'A'] }, then: { $gt: ['$owner', 'B'] } }, { case: false, then: 'kept' }], default: { $ne: ['C', '$account'] } } } });
+	});
+
+	it('reaches $let\'s vars and in, but not a constant a variable binds', () => {
+		const { mapped, sites } = offered({ $expr: { $let: { in: { $and: ['$$isMine', { $ne: ['$owner', 'b'] }, { $eq: ['$account', '$$bound'] }] }, vars: { bound: 'k', isMine: { $eq: ['$account', 'a'] } } } } });
+
+		assert.deepEqual(sites, [['$ne', 'owner', '', 'b'], ['$eq', 'account', '', 'a']]);
+		assert.deepEqual(mapped, { $expr: { $let: { in: { $and: ['$$isMine', { $ne: ['$owner', 'B'] }, { $eq: ['$account', '$$bound'] }] }, vars: { bound: 'k', isMine: { $eq: ['$account', 'A'] } } } } });
+	});
+
+	it('reaches $filter\'s input, cond and limit, and $map\'s input and in', () => {
+		const filter = offered({ $expr: { $filter: { cond: { $and: [{ $eq: ['$$this.qty', 'q'] }, { $eq: ['$owner', 'b'] }] }, input: { $concatArrays: ['$lines', [{ $eq: ['$account', 'a'] }]] }, limit: { $cond: [{ $eq: ['$account', 'c'] }, 1, 2] } } } });
+
+		assert.deepEqual(filter.sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a'], ['$eq', 'account', '', 'c']]);
+
+		const map = offered({ $expr: { $anyElementTrue: [{ $map: { as: 'line', in: { $eq: ['$owner', 'b'] }, input: { $cond: { else: [], if: { $eq: ['$account', 'a'] }, then: '$lines' } } } }] } });
+
+		assert.deepEqual(map.sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a']]);
+		assert.deepEqual(map.mapped, { $expr: { $anyElementTrue: [{ $map: { as: 'line', in: { $eq: ['$owner', 'B'] }, input: { $cond: { else: [], if: { $eq: ['$account', 'A'] }, then: '$lines' } } } }] } });
+	});
+
+	it('reaches $reduce\'s input, initialValue and in', () => {
+		const { mapped, sites } = offered({ $expr: { $reduce: { in: { $or: ['$$value', { $eq: ['$owner', 'b'] }] }, initialValue: { $eq: ['$account', 'a'] }, input: { $ifNull: ['$lines', [{ $gte: ['$account', 'c'] }]] } } } });
+
+		assert.deepEqual(sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a'], ['$gte', 'account', '', 'c']]);
+		assert.deepEqual(mapped, { $expr: { $reduce: { in: { $or: ['$$value', { $eq: ['$owner', 'B'] }] }, initialValue: { $eq: ['$account', 'A'] }, input: { $ifNull: ['$lines', [{ $gte: ['$account', 'C'] }]] } } } });
+	});
+
+	it('reaches every other operator\'s named arguments, a list among them, and keeps those not evaluated', () => {
+		const body = 'function (x) { return x; }';
+		const { mapped, sites } = offered({ $expr: { $and: [
+			{ $convert: { input: { $eq: ['$account', 'a'] }, onNull: { $eq: ['$owner', 'b'] }, to: 'bool' } },
+			{ $function: { args: [{ $eq: ['$account', 'c'] }], body, lang: 'js' } },
+			{ $getField: { field: 'x', input: { $cond: { else: {}, if: { $eq: ['$owner', 'd'] }, then: { x: true } } } } },
+			{ $anyElementTrue: { $zip: { inputs: [[{ $eq: ['$account', 'e'] }]] } } },
+			{ $first: { $sortArray: { input: [{ $eq: ['$owner', 'f'] }], sortBy: 1 } } }
+		] } });
+
+		assert.deepEqual(sites.map(([, , , value]) => value), ['a', 'b', 'c', 'd', 'e', 'f']);
+		assert.deepEqual((mapped as { $expr: { $and: { $function?: { body: string } }[] } }).$expr.$and[1]!.$function!.body, body);
+	});
+
+	it('pairs no $path where $let, $map or $filter rebinds CURRENT; $$ROOT still pairs', () => {
+		const rebound = [
+			{ $let: { in: { $and: [{ $eq: ['$account', 'x'] }, { $eq: ['$$CURRENT.account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, vars: { CURRENT: '$sub' } } },
+			{ $anyElementTrue: { $map: { as: 'CURRENT', in: { $or: [{ $eq: ['$account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, input: '$lines' } } },
+			{ $size: { $filter: { as: 'CURRENT', cond: { $or: [{ $eq: ['$account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, input: '$lines' } } }
+		];
+
+		for (const expression of rebound) {
+			assert.deepEqual(offered({ $expr: expression }).sites, [['$eq', 'account', '', 'a']], JSON.stringify(expression));
+		}
+
+		const outside = offered({ $expr: { $let: { in: true, vars: { CURRENT: { $eq: ['$account', 'a'] } } } } });
+
+		assert.deepEqual(outside.sites, [['$eq', 'account', '', 'a']], 'a binding reads the scope outside');
+	});
+
+	it('returns the same tree, branded, and leaves the input as it was, when nothing changes', () => {
+		const raw = { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'b'] }, then: true }], default: false } }] } };
+		const copy = cloneClause(raw);
+		const filter = parseFilter(raw);
+
+		assert.equal(mapValues(filter, () => true, ({ value }) => value, { expr: true }), filter);
+		assert.equal(mapValues(filter, pathMatcher(['other']), upper, { expr: true }), filter);
+
+		const mapped = mapValues(filter, pathMatcher(['owner']), upper, { expr: true });
+
+		assert.ok(isFilterTree(mapped));
+		assert.deepEqual(raw, copy);
+		assert.deepEqual(serialize(filter), copy);
+		assert.deepEqual(serialize(mapped), { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'B'] }, then: true }], default: false } }] } });
+	});
+
+	it('offers $cond\'s object form the sites its list form offers, in any logical', () => {
+		const paths = ['account', 'owner', 'total'];
+		const comparison = fc.tuple(fc.constantFrom('$eq', '$ne', '$gt', '$gte', '$lt', '$lte', '$cmp'), fc.constantFrom('$account', '$owner.name', '$$ROOT.total', '$$CURRENT.account'), fc.oneof(fc.string({ maxLength: 3 }).filter(text => !text.startsWith('$')), fc.integer()), fc.boolean())
+			.map(([op, ref, value, isLeft]) => ({ [op]: isLeft ? [ref, value] : [value, ref] }));
+		const argument = fc.oneof(comparison, arbExpression({ maxDepth: 2 }), fc.tuple(comparison, arbExpression({ maxDepth: 1 })).map(([left, right]) => ({ $and: [left, right] })));
+
+		fc.assert(fc.property(argument, argument, argument, fc.constantFrom('$and', '$or', '$nor'), (condition, then, otherwise, op) => {
+			const run = (expression: object) => {
+				const sites: [string, string, string, unknown][] = [];
+
+				try {
+					const mapped = mapValues(parseFilter({ [op]: [{ $expr: expression }] }), pathMatcher(paths), (site: ValueSite) => {
+						sites.push([site.op, site.path.raw, site.context.logical.join('/'), site.value]);
+						return typeof site.value === 'string' ? `${site.value}!` : site.value;
+					}, { expr: true });
+
+					return { mapped: serialize(mapped) as Record<string, { $expr: { $cond: unknown } }[]>, sites };
+				} catch (error) {
+					return { error: (error as { code?: unknown }).code };
+				}
+			};
+			const list = run({ $cond: [condition, then, otherwise] });
+			// eslint-disable-next-line perfectionist/sort-objects -- The list form's order, so the sites come in the same order.
+			const named = run({ $cond: { if: condition, then, else: otherwise } });
+
+			if ('error' in list || 'error' in named) {
+				assert.deepEqual('error' in named && named.error, 'error' in list && list.error);
+				return;
+			}
+
+			assert.deepEqual(named.sites, list.sites);
+
+			const [ifNode, thenNode, elseNode] = list.mapped[op]![0]!.$expr.$cond as unknown[];
+
+			// eslint-disable-next-line perfectionist/sort-objects -- The order given is what is kept.
+			assert.deepEqual(named.mapped[op]![0]!.$expr.$cond, { if: ifNode, then: thenNode, else: elseNode });
+		}));
 	});
 });
 

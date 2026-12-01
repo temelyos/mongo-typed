@@ -93,6 +93,16 @@ function oracleEntry(entry: UpdateEntry, take: Take): unknown {
  * Takes out one value below `held`, at `field` and `raw`, that `take` claims, the first met children first, as it is
  * then: whether one was. `isEach`: a list of the items `$each` adds, each at the list's own path.
  */
+function parses(read: () => unknown): boolean {
+	try {
+		read();
+
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function removeOne(held: Held, field: string, raw: string, take: Take, isEach = false): boolean {
 	if (held.kind === 'list') {
 		for (const [at, { held: item, index }] of held.items.entries()) {
@@ -266,7 +276,12 @@ describe('removeValues()', () => {
 		// A DBRef is a value of its own, never taken apart (pinned above): the oracle doesn't know one.
 		fc.assert(fc.property(statements.filter(({ update }) => !JSON.stringify(update).includes('"$ref"')), fc.integer(), fc.boolean(), ({ arrayFilters, isModel, update }, seed, ignoreUndefined) => {
 			const given = cloneClause(update);
-			const tree = isModel ? model.parseUpdate(update, { arrayFilters, ignoreUndefined }) : parseUpdate(update, { arrayFilters, ignoreUndefined });
+			const parse = (ignore: boolean) => isModel ? model.parseUpdate(update, { arrayFilters, ignoreUndefined: ignore }) : parseUpdate(update, { arrayFilters, ignoreUndefined: ignore });
+
+			// A drawn statement can parse only with its undefined entries kept: dropped, they leave an array filter unused.
+			fc.pre(!ignoreUndefined || parses(() => parse(true)));
+
+			const tree = parse(ignoreUndefined);
 			const written = serialize(tree);
 			const take = testOf(seed);
 			const isMatched = (field: string) => !isPicked(field, seed + 1) || isPicked(field, seed + 2);

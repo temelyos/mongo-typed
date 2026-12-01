@@ -29,9 +29,10 @@ export interface BuiltCase {
 	readonly expected: Raw,
 	readonly given: Raw,
 	/**
-	 * What the emptied-arm rule does where the object sits in `$or` or `$nor`: an arm left empty, or a `{}` beside the
-	 * one changed (3.1.0 counts it as emptied too), drops the `$or` (`drops`), which then matches every row, and refuses
-	 * the `$nor` (`refuses`); otherwise `none`.
+	 * What the emptied-arm rule does where the object, or an arm holding it, sits in `$or` or `$nor` and the walk left it
+	 * matching every row (no clause, or only `$and`s and `$or`s of such arms): it drops the `$or` (`drops`), which then
+	 * matches every row, and refuses the `$nor` (`refuses`); otherwise `none`. A `{}` beside it, which the walk took
+	 * nothing from, stays as it was.
 	 */
 	readonly guard: 'drops' | 'none' | 'refuses',
 	readonly paths: readonly string[],
@@ -40,6 +41,8 @@ export interface BuiltCase {
 
 /** Where the object sits: the filter holding it there, and what its clauses' paths start with. */
 export interface Place {
+	/** What the emptied-arm rule does there, the object emptied or not, beside `other`, an arm the walk took nothing from. */
+	guard(isEmptied: boolean, other: Raw): BuiltCase['guard'],
 	readonly name: string,
 	/** What a clause's path from the root starts with: the array an element filter reads, or nothing. */
 	readonly prefix: string,
@@ -58,14 +61,21 @@ const MARKER = 'zM';
 const DROPPED = 'zDropped';
 const KEPT = 'zKept';
 
+const otherArm = { zOther: 1 };
+const never = (): BuiltCase['guard'] => 'none';
+
 export const PLACES: readonly Place[] = [
-	{ name: 'the root', prefix: '', wrap: object => object },
-	{ name: 'an $or arm', prefix: '', wrap: (object, other) => ({ $or: [object, other] }) },
-	{ name: 'a $nor arm', prefix: '', wrap: (object, other) => ({ $nor: [object, other] }) },
-	{ name: 'an $and arm', prefix: '', wrap: (object, other) => ({ $and: [object, other] }) },
-	{ name: 'an $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $elemMatch: object } }) },
-	{ name: '$not of an $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $not: { $elemMatch: object } } }) },
-	{ name: 'an $all of $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $all: [{ $elemMatch: object }] } }) }
+	{ guard: never, name: 'the root', prefix: '', wrap: object => object },
+	{ guard: isEmptied => (isEmptied ? 'drops' : 'none'), name: 'an $or arm', prefix: '', wrap: (object, other) => ({ $or: [object, other] }) },
+	{ guard: isEmptied => (isEmptied ? 'refuses' : 'none'), name: 'a $nor arm', prefix: '', wrap: (object, other) => ({ $nor: [object, other] }) },
+	{ guard: never, name: 'an $and arm', prefix: '', wrap: (object, other) => ({ $and: [object, other] }) },
+	// Nested: the $or dropped empties the $nor's arm; the $and left holding only `other` empties the $or's where `other` matches every row.
+	{ guard: isEmptied => (isEmptied ? 'refuses' : 'none'), name: 'an $or arm in a $nor arm', prefix: '', wrap: (object, other) => ({ $nor: [{ $or: [object, other] }] }) },
+	{ guard: (isEmptied, other) => (isEmptied && isVacuous(other) ? 'drops' : 'none'), name: 'an $and arm in an $or arm', prefix: '', wrap: (object, other) => ({ $or: [{ $and: [object, other] }, otherArm] }) },
+	{ guard: isEmptied => (isEmptied ? 'refuses' : 'none'), name: 'a $nor arm in an $and arm', prefix: '', wrap: (object, other) => ({ $and: [{ $nor: [object, other] }, otherArm] }) },
+	{ guard: never, name: 'an $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $elemMatch: object } }) },
+	{ guard: never, name: '$not of an $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $not: { $elemMatch: object } } }) },
+	{ guard: never, name: 'an $all of $elemMatch', prefix: 'lines.', wrap: object => ({ lines: { $all: [{ $elemMatch: object }] } }) }
 ];
 
 /** `run()`, or `undefined` where it refuses (with a ClauseError, never anything else). */
@@ -84,8 +94,9 @@ export function accepted<T>(run: () => T): T | undefined {
  */
 export function arbAndCase(options: Parameters<typeof arbFilter>[0] = {}, canEmpty = false): fc.Arbitrary<AndCase> {
 	const drawn = arbFilter(options).filter(raw => !JSON.stringify(raw).includes('"zM') && accepted(() => parseFilter(raw)) !== undefined);
-	// Half of them hold an $and, beside whatever else they hold: $or, $nor, $expr, the operators.
-	const filters = fc.tuple(drawn, fc.array(drawn, { maxLength: 2, minLength: 1 }), fc.boolean())
+	// Half of them hold an $and, beside whatever else they hold: $or, $nor, $expr, the operators; its arms {} too, which
+	// a walk taking the arm dropped beside them leaves as they were.
+	const filters = fc.tuple(drawn, fc.array(fc.oneof({ arbitrary: drawn, weight: 3 }, { arbitrary: fc.constant<Raw>({}), weight: 1 }), { maxLength: 2, minLength: 1 }), fc.boolean())
 		.map(([raw, arms, hasAnd]): Raw => (hasAnd ? { ...raw, $and: arms } : raw))
 		.filter(raw => accepted(() => parseFilter(raw)) !== undefined);
 	const translations = fc.array(fc.oneof(
@@ -149,19 +160,18 @@ export function built({ dropInAnd, keep, other, place, raw, returns }: AndCase):
 	if (dropInAnd) object['$and'] = [...own, { [DROPPED]: 1 }];
 
 	const left: Raw = { ...raw, ...(keep && { [KEPT]: 1 }) };
-	// What the object holds after: its own keys, its $and unless the walk empties it, what replaced its clauses.
-	const holds = Object.keys(raw).filter(key => key !== '$and').length + Object.keys(clauses).length + (keep ? 1 : 0)
-		+ (raw['$and'] !== undefined && (!dropInAnd || own.some(arm => Object.keys(arm).length > 0)) ? 1 : 0)
-		+ (added.some(filter => Object.keys(filter).length > 0) ? 1 : 0);
-	const isLogical = place.name === 'an $or arm' || place.name === 'a $nor arm';
-	const isEmptied = isLogical && (holds === 0 || Object.keys(other).length === 0);
+	// What the object holds after: its own keys and $and arms, the one dropped from it gone, what replaced its clauses
+	// and the filters ANDed in. It always held a clause the walk took: matching every row after, it is emptied.
+	const keys = Object.fromEntries(Object.entries(left).filter(([key]) => key !== '$and'));
+	const andArms = [...own, ...added.filter(filter => Object.keys(filter).length > 0)];
+	const after: Raw = { ...keys, ...clauses, ...(andArms.length > 0 && { $and: andArms }) };
 	const inner = { $and: [left, ...added, ...(Object.keys(clauses).length > 0 ? [clauses] : [])] };
 	const paths = [...byKey.keys(), ...(dropInAnd ? [DROPPED] : [])].map(key => `${place.prefix}${key}`);
 
 	return {
 		expected: place.wrap(inner, other),
 		given: place.wrap(object, other),
-		guard: !isEmptied ? 'none' : place.name === 'an $or arm' ? 'drops' : 'refuses',
+		guard: place.guard(isVacuous(after), other),
 		paths,
 		replace: (path) => {
 			const key = path.slice(place.prefix.length);
@@ -220,6 +230,11 @@ export function isRefusedCase(each: BuiltCase): boolean {
 /** Whether `a` and `b` match the same rows by their canonical forms. */
 export function isSameMeaning(a: unknown, b: unknown): boolean {
 	return isSameClause(canonical(a), canonical(b));
+}
+
+/** Whether `raw` matches every row by its shape: no key, or only `$and`s and `$or`s whose every arm does. */
+export function isVacuous(raw: Raw): boolean {
+	return Object.entries(raw).every(([key, value]) => (key === '$and' || key === '$or') && Array.isArray(value) && (value as Raw[]).every(isVacuous));
 }
 
 function textOf(value: unknown): string {

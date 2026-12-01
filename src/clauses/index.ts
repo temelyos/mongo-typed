@@ -497,7 +497,8 @@ function unread(caller: string, tree: unknown): never {
  * `tree` without the clauses of the operators `op` names:
  * - a filter's top-level operators (`$comment`, `$text`, `$where`, `$jsonSchema`, `$sampleRate`, `$expr`), through
  *   logical arms: an `$and` arm left empty drops out; an `$or` arm left empty would widen the filter to every row, and a
- *   `$nor` arm would match none, so either is refused (`TransformRefused`). `replaceClauses` drops clauses by a test;
+ *   `$nor` arm would match none, so either is refused (`TransformRefused`). An arm left holding only `$and`s and `$or`s
+ *   of empty arms is left empty too; an arm it takes nothing from stays as it was, `{}` included. `replaceClauses` drops clauses by a test;
  * - an update's operators (`$set`, `$unset`, …), or a pipeline's stages (`$set`, `$unset`, …). An array filter no
  *   path names any longer is dropped, as mongod refuses an unused one; an update of operators left with none comes
  *   back `undefined`, since `{}` would replace the row: the caller skips the write. A pipeline left empty changes

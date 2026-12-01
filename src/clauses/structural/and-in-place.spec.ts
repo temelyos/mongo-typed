@@ -80,7 +80,7 @@ describe('replaceClauses: { and } ANDs filters into the object holding the claus
 		}
 	});
 
-	it("keeps 3.1.0's emptied-arm rule: an arm left with no clause widens an $or (dropped, or refused), and a $nor (refused)", () => {
+	it('keeps the emptied-arm rule: an arm the walk left matching every row widens an $or (dropped, or refused), and a $nor (refused)', () => {
 		const expr = { $gt: ['$a', 1] };
 
 		assert.throws(() => withoutOperator(parseFilter({ $or: [{ $and: [{}, { $expr: expr }] }, { b: 1 }] }), '$expr'), { code: 'TransformRefused' });
@@ -92,8 +92,9 @@ describe('replaceClauses: { and } ANDs filters into the object holding the claus
 
 		assert.deepEqual(serialize(built), { $or: [{ $and: [{ $expr: expr }] }, { b: 1 }] });
 		assert.throws(() => withoutOperator(built, '$expr'), { code: 'TransformRefused' });
-		// A {} beside the arm changed counts as emptied, as in 3.1.0.
-		assert.deepEqual(serialize(replaceClauses(parseFilter({ $or: [{ a: 1, b: 1 }, {}] }), pathMatcher(['a']), () => null)), {});
+		// An arm left holding only an $and of {} is emptied too: it matches every row.
+		assert.throws(() => replaceClauses(parseFilter({ $nor: [{ a: 1, $and: [{}] }] }), pathMatcher(['a']), () => null), { code: 'TransformRefused' });
+		assert.throws(() => withoutOperator(parseFilter({ $or: [{ $expr: expr, $or: [{}, { $and: [{}] }] }, { b: 1 }] }), '$expr'), { code: 'TransformRefused' });
 
 		// The same in one call or several, in either order.
 		const raw = { $nor: [{ zA: 1, $and: [{ a: 1 }] }] };
@@ -102,6 +103,26 @@ describe('replaceClauses: { and } ANDs filters into the object holding the claus
 		assert.throws(() => replaceClauses(parseFilter(raw), pathMatcher(['zA', 'a']), into), { code: 'TransformRefused' });
 		assert.throws(() => replaceClauses(replaceClauses(parseFilter(raw), pathMatcher(['zA']), into), pathMatcher(['a']), into), { code: 'TransformRefused' });
 		assert.throws(() => replaceClauses(replaceClauses(parseFilter(raw), pathMatcher(['a']), into), pathMatcher(['zA']), into), { code: 'TransformRefused' });
+	});
+
+	it('keeps an arm the walk took nothing from as it was, {} too: only an arm it took a clause from is emptied', () => {
+		const total = parseFilter({ total: 1 });
+		const full = (raw: Raw) => serialize(replaceClauses(parseFilter(raw), pathMatcher(['isFull']), () => ({ and: [total] })));
+
+		// 3.1.0 and 3.2.0 refused the first two, a $nor arm emptied, and dropped the $or of the third: the {} was counted.
+		assert.deepEqual(full({ $nor: [{}, { isFull: true }] }), { $nor: [{}, { $and: [{ total: 1 }] }] });
+		assert.deepEqual(full({ $nor: [{ $or: [{}, { isFull: true }] }] }), { $nor: [{ $or: [{}, { $and: [{ total: 1 }] }] }] });
+		assert.deepEqual(full({ $or: [{}, { isFull: true }] }), { $or: [{}, { $and: [{ total: 1 }] }] });
+		assert.deepEqual(full({ $and: [{}, { isFull: true }] }), { $and: [{}, { $and: [{ total: 1 }] }] });
+		// The one shape change: the same rows, the {} kept where 3.1.0 dropped the $or.
+		assert.deepEqual(serialize(replaceClauses(parseFilter({ $or: [{ a: 1, b: 1 }, {}] }), pathMatcher(['a']), () => null)), { $or: [{ b: 1 }, {}] });
+		assert.deepEqual(serialize(withoutOperator(parseFilter({ $or: [{ $comment: 'c', b: 1 }, {}] }), '$comment')), { $or: [{ b: 1 }, {}] });
+		// An arm emptied beside the {} is emptied still: the $or drops, the $nor is refused.
+		assert.deepEqual(serialize(replaceClauses(parseFilter({ $or: [{ a: 1 }, {}] }), pathMatcher(['a']), () => null)), {});
+		assert.throws(() => replaceClauses(parseFilter({ $nor: [{ a: 1 }, {}] }), pathMatcher(['a']), () => null), { code: 'TransformRefused' });
+		// In an $and, the emptied arm goes and the {} stays; an $and the walk left holding only {} empties the arm holding it.
+		assert.deepEqual(serialize(replaceClauses(parseFilter({ $and: [{}, { a: 1 }], b: 1 }), pathMatcher(['a']), () => null)), { $and: [{}], b: 1 });
+		assert.throws(() => replaceClauses(parseFilter({ $nor: [{ $and: [{}, { a: 1 }] }] }), pathMatcher(['a']), () => null), { code: 'TransformRefused' });
 	});
 
 	it("parses each arm where it lands: the tree's depth, and the planner's rules", () => {

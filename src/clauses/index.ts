@@ -26,14 +26,16 @@ import { parseProjectionTree } from './projection/parse.js';
 import { serializeProjection } from './projection/serialize.js';
 import { asCaller, assertTree, described, finished, grammarOf, isSkippedEntry, kept } from './shared/brand.js';
 import { bsonType, isPlainObject, kindOf } from './shared/objects.js';
-import { sourceOf, TreeOptions } from './shared/raw.js';
-import { assertList, copyChecked, copyOut, optionalList } from './shared/walk.js';
+import { optionsOf, sourceOf, TreeOptions } from './shared/raw.js';
+import { assertList, copyChecked, copyOut, optionalList, UndefinedKeys } from './shared/walk.js';
 import { holdsDeferred as clauseHoldsDeferred, withoutFilterOperator } from './structural/filters.js';
 import { projectionOfPaths } from './structural/projections.js';
+import { removeDocumentValues, RemoveTest, removeUpdateValues } from './structural/remove-values.js';
 import { withoutUpdateOperator } from './structural/updates.js';
 import { parseOperatorUpdate, readArrayFilters } from './update/operators.js';
 import { parsePipelineUpdate } from './update/pipeline.js';
 import { serializeUpdate } from './update/serialize.js';
+import { FlattenTest, UpdateUndefinedKeys } from './update/shaping.js';
 import { mapUpdateTree } from './update/transforms.js';
 import { assertUpsertDepth } from './update/upsert.js';
 
@@ -81,18 +83,29 @@ export type { AndedFilters, ClauseSite, DeferredPart, DeferredPartsOptions, Fiel
 export { mapPaths } from './structural/paths/index.js';
 export type { MapPathsOptions, PathRename } from './structural/paths/index.js';
 export { mergeProjections, narrowProjection, removeFromProjection } from './structural/projections.js';
+export type { RemoveTest } from './structural/remove-values.js';
 export { moveEntry, removeEntries, setEntry } from './structural/updates.js';
 export type { EntryTest, NewEntry } from './structural/updates.js';
 export { UNSAFE_KEYS } from './unsafe-keys.js';
 export type * from './update/nodes.js';
 export { storedValues, writes } from './update/queries.js';
 export type { StoredExpression, StoredGiven, StoredMove, StoredValue, UpdateWrite } from './update/queries.js';
+export type { FlattenTest } from './update/shaping.js';
 
 export { valuesAt } from './values-at.js';
 export type { ValueAt } from './values-at.js';
 
 /** The tree of every grammar. */
 export type ClauseTree = ArrayFilterNode | DocumentTree | ExpressionNode | FilterTree | ProjectionTree | UpdateTree;
+
+/**
+ * How a document to insert is read: with `ignoreUndefined`, a key holding `undefined` at any depth is left out, a
+ * `Map`'s too, as the driver's `ignoreUndefined` writes it; a list keeps its elements. The tree keeps it: a field
+ * `mapValues` maps to `undefined` is left out, but the row's `_id`, which is refused.
+ */
+export interface DocumentParseOptions extends ParseOptions {
+	ignoreUndefined?: boolean
+}
 
 /** How a clause is read: by a schema's resolver for its paths (what `mongo-typed/clauses/zod` passes), or without one. */
 /** How an expression is read: `outerDepth`, how many levels sit above it (see `parseExpression`). */
@@ -130,6 +143,28 @@ export interface ProjectionParseOptions extends ParseOptions {
  */
 export interface UpdateParseOptions extends ParseOptions {
 	arrayFilters?: readonly unknown[],
+	/**
+	 * Which objects `$set` and `$setOnInsert` write are read as the fields they hold, in the object's place and order,
+	 * recursively: `{ $set: { name: { first: 'a' } } }` taken at `name` reads as `{ $set: { 'name.first': 'a' } }`,
+	 * merged into the row's `name` rather than written over it. Asked of each entry, and each object below one it took,
+	 * whose value is a plain object (not a list, a DBRef or a BSON value), before the paths are checked against one
+	 * another, so `{ name: { first: 'a' }, 'name.last': 'b' }` reads as two paths that don't conflict. `{}` taken reads
+	 * as no entry. An object holding a key no path can name (empty, `$`-prefixed, dotted, `__proto__`, `constructor`,
+	 * `prototype`), or digits a path would read as a list's position rather than a record's key or a declared field (by
+	 * the schema, where there is one), is refused where it is taken (`TransformRefused`). An update of operators only;
+	 * the tree doesn't keep it: an entry a transform adds is written as given.
+	 */
+	flatten?: FlattenTest,
+	/**
+	 * Read a key holding `undefined` as absent, as the driver's `ignoreUndefined` writes the statement: a clause, an
+	 * entry of any operator, and a key at any depth of what an entry holds, but in a condition (`$pull`'s and
+	 * `$pullAll`'s), where leaving a key out would widen what it matches, and in the array filters. A `Map`'s keys too, as
+	 * the driver writes a `Map` as a document. A list keeps its elements, `undefined` ones too (BSON writes them as
+	 * `null`). Read as the statement is copied, a node shared once. `{ $set: { a: undefined } }` reads as
+	 * `{ $set: {} }`. The tree keeps it: what `setEntry` adds and `mapValues` returns is read the same way. An update of
+	 * operators only: a pipeline's stages are read as given.
+	 */
+	ignoreUndefined?: boolean,
 	upsert?: boolean
 }
 
@@ -232,17 +267,20 @@ export function mapValues<TTree extends DocumentTree | FilterTree | UpdateTree>(
 	assertTree('mapValues', tree, 'document', 'filter', 'update');
 	assertTransformMatch(match);
 
-	// What `map` gives is copied, as a parse copies its input; the value it is handed is the tree's own, read-only.
+	// What `map` gives is copied, as a parse copies its input, and read as the tree was; the value it is handed is the tree's own, read-only.
+	// A pipeline's constants are read as given, as its parse reads them.
+	const isReadSo = tree.kind === 'item' || (tree.kind === 'update' && tree.form === 'operators');
+	const undefinedKeys: undefined | UndefinedKeys = isReadSo && optionsOf(tree).ignoreUndefined ? { from: 'value' } : undefined;
 	const own = (site: ValueSite) => {
 		const value = map(site);
 
-		return Object.is(value, site.value) ? value : asCaller('mapValues', () => copyChecked(value, site.path.raw, 'filter'));
+		return Object.is(value, site.value) ? value : asCaller('mapValues', () => copyChecked(value, site.path.raw, 'filter', undefined, site.role === 'stored' ? undefinedKeys : undefined));
 	};
 
 	switch (tree.kind) {
 		case 'filter': return kept(mapFilterTree(tree, match, own, options), tree) as TTree;
-		case 'item': return kept(mapDocumentTree(tree, match, own), tree) as TTree;
-		case 'update': return kept(mapUpdateTree(tree, match, own), tree) as TTree;
+		case 'item': return kept(mapDocumentTree(tree, match, own, optionsOf(tree).ignoreUndefined), tree) as TTree;
+		case 'update': return kept(mapUpdateTree(tree, match, own, optionsOf(tree).ignoreUndefined), tree) as TTree;
 		default: return unread('mapValues', tree);
 	}
 }
@@ -287,7 +325,7 @@ export function parseArrayFilters(raw: unknown): ArrayFilterEntry[] {
 }
 
 /** `raw` read as a document to insert: the fourth grammar, every value at its path. */
-export function parseDocument<TSchema extends object = any>(raw: unknown, options: ParseOptions = {}): DocumentTree<TSchema> {
+export function parseDocument<TSchema extends object = any>(raw: unknown, options: DocumentParseOptions = {}): DocumentTree<TSchema> {
 	const readAs = treeOptions('parseDocument', options);
 
 	return asCaller('parseDocument', () => finished(parseDocumentTree(raw, options) as DocumentTree<TSchema>, readAs));
@@ -325,8 +363,11 @@ export function parseProjection(raw: unknown, options: ProjectionParseOptions = 
 }
 /** `raw` read as an update, operators or a pipeline, with the `arrayFilters` it is sent with: a list, `null` read as none, as mongod reads it. */
 export function parseUpdate<TSchema extends object = any>(raw: unknown | Update<TSchema>, options: UpdateParseOptions = {}): UpdateTree<TSchema> {
+	if (options.flatten !== undefined && typeof options.flatten !== 'function') throw new TypeError(`parseUpdate: expected flatten to be a function, got ${kindOf(options.flatten)}`);
+
 	const readAs = treeOptions('parseUpdate', options);
-	const copy = asCaller('parseUpdate', () => copyChecked(raw, '', 'update'));
+	// A pipeline's stages are read as given: `ignoreUndefined` reads an update of operators.
+	const copy = asCaller('parseUpdate', () => copyChecked(raw, '', 'update', undefined, options.ignoreUndefined && !Array.isArray(raw) ? UpdateUndefinedKeys : undefined));
 
 	// The statement's shape, then the array filters (a list, `null` taken as none), then the rest: mongod checks an
 	// update's fields in the order the command lists them, and the driver writes `u` before `arrayFilters`.
@@ -360,6 +401,37 @@ function readArrayFilterList(raw: unknown): ArrayFilterEntry[] {
 	const copied = raw.map((filter, index) => copyChecked(filter, `arrayFilters.${index}`, 'arrayFilter'));
 
 	return readArrayFilters(copied).map(entry => finished(entry, {}));
+}
+
+/**
+ * `tree` without the values at a path `match` matches that `test` takes: a key out of its object, an element out of
+ * its list, the elements after it moving up. Asked of what lies below an update's entries (what `$set`, `$setOnInsert`,
+ * `$max`, `$min`, `$push` and `$addToSet` store, and each item `$each` adds), or of a document's values, its fields
+ * among them; never of a condition (`$pull`'s, `$pullAll`'s, an array filter), nor of an entry's own value, which
+ * `removeEntries`, `moveEntry` and `setEntry` change. Each value is asked once what it holds has been, without what
+ * was taken from it, so one pass leaves nothing `test` would take: a value a removal leaves empty is asked as empty.
+ * An element's path holds its index as read. The same tree comes back when nothing goes; an entry left empty stays. An
+ * object it changes is written back as a plain one, as `mapValues` writes one; a node a value shares is visited once
+ * per place it sits, as there.
+ * A matcher acts by `exact` or `within` (`assertTransformMatch`). A pipeline is refused (`TransformRefused`), and so is
+ * a filter (a `TypeError`): taking an operand out would change what it matches; and a document's `_id`, which the row
+ * keeps (`TransformRefused`).
+ *
+ * The value `test` is handed is the tree's own, read-only. `test` must return a boolean.
+ */
+export function removeValues<TTree extends DocumentTree | UpdateTree>(tree: TTree, match: PathMatch, test: RemoveTest): TTree {
+	assertTree('removeValues', tree, 'document', 'update');
+	assertTransformMatch(match);
+
+	if (typeof test !== 'function') throw new TypeError(`removeValues: expected test to be a function, got ${kindOf(test)}`);
+
+	const removal = { match, test };
+
+	switch (tree.kind) {
+		case 'item': return kept(removeDocumentValues(tree, removal), tree) as TTree;
+		case 'update': return kept(removeUpdateValues(tree, removal), tree) as TTree;
+		default: return unread('removeValues', tree);
+	}
 }
 
 /**
@@ -401,10 +473,13 @@ export function serializeArrayFilters(entries: readonly ArrayFilterEntry[]): unk
  * How a tree was read, as a transform reads what it adds: the options a parse was given that say how. `variables`
  * that is no list is `caller`'s `TypeError`, before anything in the clause.
  */
-function treeOptions(caller: string, options: FilterParseOptions & UpdateParseOptions): TreeOptions {
+function treeOptions(caller: string, options: DocumentParseOptions & FilterParseOptions & UpdateParseOptions): TreeOptions {
 	const variables = optionalList(options.variables, { caller, name: 'variables' });
 
+	if (options.ignoreUndefined !== undefined && typeof options.ignoreUndefined !== 'boolean') throw new TypeError(`${caller}: expected ignoreUndefined to be a boolean, got ${kindOf(options.ignoreUndefined)}`);
+
 	return {
+		...(options.ignoreUndefined && (caller === 'parseDocument' || caller === 'parseUpdate') && { ignoreUndefined: true }),
 		...(options.outerDepth !== undefined && { outerDepth: options.outerDepth }),
 		...(options.resolve && { resolve: options.resolve }),
 		...(options.upsert && { upsert: true }),

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { DocumentTree } from '../clauses/document/nodes.js';
 import type { ExpressionNode } from '../clauses/expression/nodes.js';
 import type { FilterTree } from '../clauses/filter/nodes.js';
-import type { ExpressionParseOptions, FilterParseOptions, ParseOptions, ProjectionParseOptions, UpdateParseOptions } from '../clauses/index.js';
+import type { DocumentParseOptions, ExpressionParseOptions, FilterParseOptions, ProjectionParseOptions, UpdateParseOptions } from '../clauses/index.js';
 import type { PathSpace, PathSpaceEntry } from '../clauses/path-space.js';
 import type { ProjectionTree } from '../clauses/projection/nodes.js';
 import type { ArrayFilterEntry, UpdateTree } from '../clauses/update/nodes.js';
@@ -20,7 +20,7 @@ export interface ModelClauses<TModel extends z.ZodType<object>> {
 	fieldOf(path: FieldPath | string): string,
 	/** `parseArrayFilters`, by the model: an identifier's fields read without the schema, as no statement places them. */
 	parseArrayFilters(raw: unknown): ArrayFilterEntry[],
-	parseDocument(raw: unknown, options?: Omit<ParseOptions, 'resolve'>): DocumentTree<z.output<TModel>>,
+	parseDocument(raw: unknown, options?: Omit<DocumentParseOptions, 'resolve'>): DocumentTree<z.output<TModel>>,
 	parseExpression(raw: unknown, options?: Omit<ExpressionParseOptions, 'resolve'>): ExpressionNode,
 	parseFilter(raw: unknown, options?: Omit<FilterParseOptions, 'resolve'>): FilterTree<z.output<TModel>>,
 	parseProjection(raw: unknown, options?: Omit<ProjectionParseOptions, 'resolve'>): ProjectionTree,

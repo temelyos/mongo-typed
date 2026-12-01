@@ -4,6 +4,7 @@ import type { ValueTake } from '../sites.js';
 import type { ArrayFilterEntry, StageField, StageNode, UpdateClause, UpdateEntry, UpdateTree } from './nodes.js';
 
 import { RootContext } from '../context.js';
+import { ClauseError } from '../errors.js';
 import { constantNode, constantOf } from '../expression/constant.js';
 import { mapElementMatch, mapFilterTree } from '../filter/transforms.js';
 import { matches, PathMatch } from '../matcher.js';
@@ -51,8 +52,8 @@ function mapArrayFilter(node: ArrayFilterEntry, clauses: readonly UpdateClause[]
 	return filter === node.filter ? node : { filter, identifier: node.identifier };
 }
 
-function mapClause(clause: UpdateClause, match: PathMatch, take: ValueTake): UpdateClause {
-	const entries = mapList(clause.entries, entry => mapEntry(entry, match, take));
+function mapClause(clause: UpdateClause, match: PathMatch, take: ValueTake, ignoreUndefined: boolean): UpdateClause {
+	const entries = mapList(clause.entries, entry => mapEntry(entry, match, take, ignoreUndefined));
 
 	return entries === clause.entries ? clause : { entries, op: clause.op };
 }
@@ -89,12 +90,19 @@ function mapConstants(node: ExpressionNode, path: FieldPath, op: string, match: 
 	return node;
 }
 
-function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): UpdateEntry {
+function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake, ignoreUndefined: boolean): UpdateEntry {
+	// On a tree read with `ignoreUndefined`, an entry's own value mapped to `undefined` would be no entry.
+	const stored = (value: unknown, given: unknown): unknown => {
+		if (ignoreUndefined && value === undefined && given !== undefined) throw new ClauseError('TransformRefused', entry.path.raw, `The ${entry.op} entry at '${entry.path.raw}' is mapped to undefined, which this tree reads as no entry: removeEntries removes one`);
+
+		return value;
+	};
+
 	switch (entry.op) {
 		case '$addToSet':
 		case '$push': {
 			if (entry.form === 'one') {
-				const value = mapStoredValue(entry.value, entry.path, entry.op, match, take);
+				const value = stored(mapStoredValue(entry.value, entry.path, entry.op, match, take, ignoreUndefined), entry.value);
 
 				if (Object.is(value, entry.value)) return entry;
 
@@ -106,7 +114,8 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 					: { ...entry, value };
 			}
 
-			const each = mapList(entry.each, item => mapStoredValue(item, entry.path, entry.op, match, take));
+			// An element is kept, an undefined one too, as a list keeps it.
+			const each = mapList(entry.each, item => mapStoredValue(item, entry.path, entry.op, match, take, ignoreUndefined));
 
 			if (each === entry.each) return entry;
 			for (const item of each) assertPushedValue(entry.path, item);
@@ -117,7 +126,7 @@ function mapEntry(entry: UpdateEntry, match: PathMatch, take: ValueTake): Update
 		case '$min':
 		case '$set':
 		case '$setOnInsert': {
-			const value = mapStoredValue(entry.value, entry.path, entry.op, match, take);
+			const value = stored(mapStoredValue(entry.value, entry.path, entry.op, match, take, ignoreUndefined), entry.value);
 
 			if (Object.is(value, entry.value)) return entry;
 			assertRowValue(entry.path, value);
@@ -199,14 +208,15 @@ function mapStage(stage: StageNode, match: PathMatch, take: ValueTake): StageNod
 /**
  * `value`, stored at `path`, with each matched value replaced: the value whole where `path` matches, otherwise each
  * key of an object and element of a list below it. A DBRef, a date and a BSON value are values of their own. What it
- * gives back is its caller's to check where it lands, whole: a DBRef's keys in an `_id` go by their places there.
+ * gives back is its caller's to check where it lands, whole: a DBRef's keys in an `_id` go by their places there. With
+ * `ignoreUndefined`, a key of an object mapped to `undefined` is left out; a list keeps its elements.
  */
-export function mapStoredValue(value: unknown, path: FieldPath, op: string, match: PathMatch, take: ValueTake): unknown {
+export function mapStoredValue(value: unknown, path: FieldPath, op: string, match: PathMatch, take: ValueTake, ignoreUndefined = false): unknown {
 	if (matches(match, path)) return takeValue(take, { context: RootContext, op, path, role: 'stored', value });
 
 	switch (valueKind(value)) {
 		case 'array': {
-			const items = mapList(value as unknown[], (item, index) => mapStoredValue(item, childPath(path, { index, kind: 'index', text: String(index) }), op, match, take));
+			const items = mapList(value as unknown[], (item, index) => mapStoredValue(item, childPath(path, { index, kind: 'index', text: String(index) }), op, match, take, ignoreUndefined));
 
 			return items === value ? value : items;
 		}
@@ -215,11 +225,12 @@ export function mapStoredValue(value: unknown, path: FieldPath, op: string, matc
 			let result: Plain | undefined;
 
 			for (const [key, item] of ownEntries(value as object)) {
-				const mapped = mapStoredValue(item, keyPath(path, key), op, match, take);
+				const mapped = mapStoredValue(item, keyPath(path, key), op, match, take, ignoreUndefined);
 
 				if (!Object.is(mapped, item)) {
 					result ??= { ...(value as Plain) };
-					defineField(result, key, mapped);
+					if (ignoreUndefined && mapped === undefined) delete result[key];
+					else defineField(result, key, mapped);
 				}
 			}
 
@@ -228,8 +239,11 @@ export function mapStoredValue(value: unknown, path: FieldPath, op: string, matc
 	}
 }
 
-/** `update` with each matched value replaced by `take`'s result; the same tree when none changes. */
-export function mapUpdateTree<TSchema>(update: UpdateTree<TSchema>, match: PathMatch, take: ValueTake): UpdateTree<TSchema> {
+/**
+ * `update` with each matched value replaced by `take`'s result; the same tree when none changes. With `ignoreUndefined`
+ * (the tree was read so), a stored value mapped is read so too.
+ */
+export function mapUpdateTree<TSchema>(update: UpdateTree<TSchema>, match: PathMatch, take: ValueTake, ignoreUndefined = false): UpdateTree<TSchema> {
 	if (update.form === 'pipeline') {
 		const stages = mapList(update.stages, (stage) => {
 			const mapped = mapStage(stage, match, take);
@@ -242,7 +256,7 @@ export function mapUpdateTree<TSchema>(update: UpdateTree<TSchema>, match: PathM
 		return stages === update.stages ? update : { form: 'pipeline', kind: 'update', stages };
 	}
 
-	const clauses = mapList(update.clauses, clause => mapClause(clause, match, take));
+	const clauses = mapList(update.clauses, clause => mapClause(clause, match, take, ignoreUndefined));
 	const arrayFilters = mapList(update.arrayFilters, node => mapArrayFilter(node, update.clauses, match, take));
 
 	return clauses === update.clauses && arrayFilters === update.arrayFilters ? update : { arrayFilters, clauses, form: 'operators', kind: 'update' };

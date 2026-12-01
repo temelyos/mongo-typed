@@ -5,14 +5,18 @@ import { variablesInScope } from '../expression/parse.js';
 import { elementScope, isPathKeyword, parseElementMatch, parseFilterTree } from '../filter/parse.js';
 import { isUpdateOperator, PUSH_MODIFIERS } from '../operators/update.js';
 import { FieldPath, IdentifierPattern, parsePath, SegmentResolver } from '../path.js';
-import { bsonText, bsonType, isPlainObject, joinPath, ownEntries, pathsOverlap } from '../shared/objects.js';
+import { bsonText, bsonType, defineField, isPlainObject, joinPath, ownEntries, pathsOverlap, Plain } from '../shared/objects.js';
 import { PathTrie } from '../shared/path-trie.js';
-import { parsedFrom } from '../shared/raw.js';
+import { parsedFrom, sourceOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
 import { assertPushedValue, assertRowValue, bsonClass, DbRefKeys, integerValue, isDbRef, numericValue } from '../shared/values.js';
+import { emptyLike } from '../shared/walk.js';
+import { FlattenTest, shapedEntries } from './shaping.js';
 
 export interface OperatorParseOptions {
 	arrayFilters?: readonly unknown[],
+	/** The objects `$set` and `$setOnInsert` write that are read as the fields they hold (see `shaping.ts`). */
+	flatten?: FlattenTest,
 	resolve?: SegmentResolver,
 	/** The update upserts: the row it may insert is held to a document's depth (`MAX_DEPTH.document`). */
 	upsert?: boolean,
@@ -181,11 +185,33 @@ function parseClause(op: string, clause: unknown, options: OperatorParseOptions)
 		throw new ClauseError('InvalidClause', op, `Modifiers operate on fields but we found type ${bsonType(clause)} instead. For example: {$mod: {<field>: ...}} not {${op}: ${bsonText(clause)}}`);
 	}
 
-	return parsedFrom({ entries: ownEntries(clause).map(([key, value]) => parseEntry(op, key, value, options)), op }, clause);
+	// Read as given, nothing to shape: each entry as it is.
+	if (!options.flatten) return parsedFrom({ entries: ownEntries(clause).map(([key, value]) => parseEntry(op, key, value, options)), op }, clause);
+
+	const given = ownEntries(clause);
+	const entries: UpdateEntry[] = [];
+	// The clause as read, where its entries were read as others: what it writes back as.
+	let read: Plain | undefined;
+
+	for (const [index, [key, value]] of given.entries()) {
+		const shaped = shapedEntries(op, key, value, options);
+
+		if (!read && (shaped.length !== 1 || shaped[0]![0] !== key || !Object.is(shaped[0]![1], value))) {
+			read = emptyLike(clause);
+			for (const [before, held] of given.slice(0, index)) defineField(read, before, held);
+		}
+
+		for (const [path, item, readPath] of shaped) {
+			if (read) defineField(read, path, item);
+			entries.push(parseEntry(op, path, item, options, readPath));
+		}
+	}
+
+	return parsedFrom({ entries, op }, read ?? clause);
 }
 
-function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options: OperatorParseOptions): UpdateEntry {
-	const path = parsePath(key, 'update', { resolve: options.resolve });
+function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options: OperatorParseOptions, read?: FieldPath): UpdateEntry {
+	const path = read ?? parsePath(key, 'update', { resolve: options.resolve });
 	const at = key;
 	const invalid = (detail: string) => new ClauseError('InvalidOperand', at, detail);
 
@@ -305,7 +331,8 @@ function parseEntry(op: UpdateClause['op'], key: string, value: unknown, options
  * `raw`, an object of operators, read as an update as mongod 8.0 reads one: refuses an operator outside
  * `UPDATE_OPERATORS` or beside a field, a clause that isn't an object, operands of the wrong shape, two paths that
  * conflict, a `$rename` to no string or along its own path, and array filters that are missing, unused, given twice
- * or misnamed. `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
+ * or misnamed. `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one. With `flatten`,
+ * each entry is read as `shapedEntries` reads it, and the statement writes back as read.
  */
 export function parseOperatorUpdate(raw: Record<string, unknown>, options: OperatorParseOptions): OperatorUpdateTree {
 	// mongod reads the array filters before the statement: their own refusals come first.
@@ -325,7 +352,7 @@ export function parseOperatorUpdate(raw: Record<string, unknown>, options: Opera
 
 	assertNoConflicts(clauses);
 
-	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options, arrayFilters), clauses, form: 'operators', kind: 'update' }, raw);
+	return parsedFrom({ arrayFilters: parseArrayFilters(clauses, raw, options, arrayFilters), clauses, form: 'operators', kind: 'update' }, options.flatten ? readStatement(raw, clauses) : raw);
 }
 
 /**
@@ -371,4 +398,17 @@ export function readsAsModifiers(op: '$addToSet' | '$push', value: unknown): val
 	if (!isPlainObject(value) || isDbRef(value)) return false;
 
 	return op === '$push' ? Object.hasOwn(value, '$each') : Object.keys(value)[0] === '$each';
+}
+
+/** `raw` as its clauses were read: itself, or a copy holding each clause read otherwise as it was read. */
+function readStatement(raw: Record<string, unknown>, clauses: readonly UpdateClause[]): Record<string, unknown> {
+	const entries = ownEntries(raw);
+
+	if (entries.every(([, clause], index) => sourceOf(clauses[index]!) === clause)) return raw;
+
+	const read = emptyLike(raw);
+
+	for (const [index, [op]] of entries.entries()) defineField(read, op, sourceOf(clauses[index]!));
+
+	return read;
 }

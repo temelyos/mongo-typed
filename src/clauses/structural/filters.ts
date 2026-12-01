@@ -368,6 +368,11 @@ function isAnded(replaced: AndedFilters | FilterClause | readonly FilterClause[]
 	return !Array.isArray(replaced) && (replaced as { kind?: unknown }).kind === undefined && 'and' in replaced;
 }
 
+/** Whether `filter` matches every row by its shape: it holds no clause, or only `$and`s and `$or`s whose every arm does. */
+function isVacuous(filter: FilterTree): boolean {
+	return filter.clauses.every(clause => clause.kind === 'logical' && clause.op !== '$nor' && clause.arms.every(isVacuous));
+}
+
 function mapCondition(condition: ConditionNode, path: FieldPath, walk: Walk, context: Context, depth: number): ConditionNode {
 	if (condition.kind === 'equals') return condition;
 
@@ -454,7 +459,8 @@ function rawOf(clause: FilterClause): Plain {
  * and element filters, each clause read with its site: its path from the root, and the operators and element filters
  * above it. Each clause returned is parsed where it lands, as the tree was read. Dropping the last clause of an arm
  * drops the arm from `$and`, and the whole `$or` (an empty arm matches every row); a `$nor` arm left empty would match
- * no row, which is refused (`TransformRefused`).
+ * no row, which is refused (`TransformRefused`). An arm left holding only `$and`s and `$or`s of such arms is emptied
+ * too; one it takes nothing from stays as it was, `{}` included.
  *
  * `{ and: filters }` ANDs `filters` into the object holding the clause, in its place: the object then matches what it
  * matched without the clause, and each of `filters`. Each goes whole as an arm of the object's `$and`: appended to the
@@ -581,9 +587,10 @@ function splitTree<TFilter extends FilterTree>(filter: TFilter, predicate: (clau
 
 /**
  * `filter` with each clause `walk.visit` returns clauses for put in its place (none drops it), through logical arms and
- * element filters, each read with the depth of the filter object it sits in. An arm left empty is dropped from `$and`;
+ * element filters, each read with the depth of the filter object it sits in. An arm the walk emptied (took a clause
+ * from, leaving it matching every row: no clause, or only `$and`s and `$or`s of such arms) is dropped from `$and`;
  * it matches every row in `$or`, so the `$or` is dropped or refused as `walk` says; in `$nor` it would match none,
- * which is refused. An element filter left empty stays, as `{}`. Arms `walk.visit` returns to AND in go to the
+ * which is refused. An arm the walk took nothing from stays as it was, `{}` too. An element filter left empty stays, as `{}`. Arms `walk.visit` returns to AND in go to the
  * object's `$and`, after its own arms; where it holds none, in one where the first clause they replace sat.
  */
 function walkFilter<TFilter extends FilterTree>(filter: TFilter, walk: Walk, context: Context, base: FieldPath | undefined, depth: number): TFilter {
@@ -643,13 +650,16 @@ function walkInner(clause: FilterClause, walk: Walk, context: Context, base: Fie
 
 	if (arms === clause.arms) return clause;
 
-	const left = arms.filter(arm => arm.clauses.length > 0);
+	// Emptied: an arm the walk took a clause from that now matches every row. One it took nothing from stays as it was, `{}` too.
+	const isEmptied = arms.map((arm, index) => arm !== clause.arms[index] && isVacuous(arm));
 
-	if (left.length < arms.length) {
+	if (isEmptied.includes(true)) {
 		if (clause.op === '$nor') throw new ClauseError('TransformRefused', clause.op, 'A $nor arm left with no clause would match no row');
 		if (clause.op === '$or' && walk.emptiedOr === 'refuse') throw new ClauseError('TransformRefused', clause.op, 'An $or arm left with no clause would match every row, widening the filter');
 		if (clause.op === '$or') return undefined;
 	}
+
+	const left = arms.filter((_, index) => !isEmptied[index]);
 
 	return left.length === 0 ? undefined : { arms: left, kind: 'logical', op: clause.op };
 }

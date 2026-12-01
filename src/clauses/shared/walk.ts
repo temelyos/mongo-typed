@@ -21,6 +21,23 @@ const rawHeights = new WeakMap<object, number>();
 /** Where a list is read: in a clause, at `at`; or as a caller's option or argument, `name` of `caller`. See {@link assertList}. */
 export type ListSite = { at: string } | { caller: string, name: string };
 
+/** What a walk read of a container, once: a list's items, an object's or a `Map`'s entries. */
+type Read = readonly (readonly [unknown, unknown])[] | readonly unknown[];
+
+/**
+ * How a copy reads a container's keys holding `undefined`: kept; left out, and below too; left out at an update's top, a
+ * clause or a condition's clause, each saying how what it holds is read.
+ */
+type Reading = 'clause' | 'condition' | 'keep' | 'leave' | 'update';
+
+/**
+ * The keys holding `undefined` a copy leaves out, as the driver's `ignoreUndefined` writes them: an object's and a
+ * `Map`'s, never a list's elements, which BSON writes as `null`. `value`: every one, at any depth. `update`: an update
+ * of operators', a clause's and an entry's too, and every one below an entry but those of the clauses `conditions`
+ * names, whose values are conditions: a key left out of one would widen what it matches.
+ */
+export type UndefinedKeys = { readonly conditions: ReadonlySet<string>, readonly from: 'update' } | { readonly from: 'value' };
+
 /**
  * Refuses `raw`, sitting `outerDepth` levels down, where its objects and lists nest past `grammar`'s {@link MAX_DEPTH}, or where one holds itself. The walk
  * stops at the limit, so its stack stays shallow, and remembers how deep each finished node goes, so a node shared
@@ -71,10 +88,10 @@ export function assertRowLevels(path: FieldPath, levels: number): void {
  * copied; bytes (a `Buffer`, a typed array, an `ArrayBuffer`, a `DataView`) and every other value of a class (a BSON
  * value, read as one whole) are kept by identity, for the caller to treat as immutable.
  */
-export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): unknown {
-	const copies = new Map<object, unknown>();
+export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0, undefinedKeys?: UndefinedKeys): unknown {
+	const copies = new Copies(undefinedKeys);
 	const height = walkDepth(raw, at, grammar, outerDepth, copies);
-	const copy = copyOf(raw, copies);
+	const copy = copies.of(raw, copies.start);
 
 	// The walk measured the copy as {@link rawHeight} does: a tree parsed from it knows its height without a walk.
 	if (grammar !== 'document' && grammar !== 'expression' && isContainer(copy)) rawHeights.set(copy, height);
@@ -88,10 +105,6 @@ function copyLeaf(value: unknown): unknown {
 	if (value instanceof RegExp) return new RegExp(value.source, value.flags);
 
 	return value;
-}
-
-function copyOf(value: unknown, copies: ReadonlyMap<object, unknown>): unknown {
-	return isContainer(value) ? copies.get(value) : copyLeaf(value);
 }
 
 /**
@@ -136,7 +149,7 @@ export function copyOut<TValue>(value: TValue): TValue {
 }
 
 /** An empty object of `value`'s prototype. */
-function emptyLike(value: object): Plain {
+export function emptyLike(value: object): Plain {
 	const prototype = Object.getPrototypeOf(value) as null | object;
 
 	return (prototype === Object.prototype ? {} : Object.create(prototype)) as Plain;
@@ -230,19 +243,20 @@ export function valueDepth(value: unknown, known = new Map<object, number>()): n
 	return depth + 1;
 }
 
-/** {@link assertDepth}'s walk, giving `raw`'s height as it counts it. */
-function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): number {
+/** {@link assertDepth}'s walk, giving `raw`'s height as it counts it; with `copies`, copying it as it goes. */
+function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Copies): number {
 	const limit = MAX_DEPTH[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
 	const heights = new Map<object, number>();
+	const tells = copies?.tells ?? false;
 	const refuse = () => new ClauseError('NestingDepth', at, `The clause nests more than ${limit} levels deep`);
-	const visit = (value: unknown, depth: number): number => {
+	const visit = (value: unknown, depth: number, reading: Reading): number => {
 		if (!isContainer(value)) return 0;
 		if (holdsBrand(value)) throw new TreeAsClause(`expected a plain clause, got ${value === raw ? '' : 'one holding '}${described(value)}`);
 		// A stored document's limit counts the levels its values sit at: an empty object or list holds none.
 		if (grammar === 'document' && isEmpty(value)) {
-			if (copies && !copies.has(value)) copies.set(value, Array.isArray(value) ? [] : value instanceof Map ? new Map() : emptyLike(value));
+			copies?.putEmpty(value);
 			return 0;
 		}
 
@@ -250,6 +264,8 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 
 		if (known !== undefined) {
 			if (depth + known - 1 > limit) throw refuse();
+			// Read before, perhaps another way: its copy this way is made from what was read of it, not read again.
+			if (copies && !copies.has(value, reading)) copies.of(value, reading);
 			return known;
 		}
 		if (depth > limit) throw refuse();
@@ -258,10 +274,12 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 		open.add(value);
 
 		let height = 1;
+		let isHolding = false;
 
 		if (Array.isArray(value)) {
 			// Each item read once: the copy holds what was checked.
 			const items: unknown[] = [];
+			const below = tells ? copies!.below(reading, undefined) : reading;
 
 			for (let index = 0; index < value.length; index++) {
 				if (!Object.hasOwn(value, index)) throw sparseList(at, index);
@@ -269,30 +287,27 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 				const item: unknown = value[index];
 
 				items.push(item);
-				height = Math.max(height, 1 + visit(item, depth + 1));
+				height = Math.max(height, 1 + visit(item, depth + 1, below));
+				if (tells && !isHolding) isHolding = copies!.holds(item);
 			}
-			copies?.set(value, items.map(item => copyOf(item, copies)));
+			copies?.put(value, items, reading, isHolding);
 		} else {
 			const entries: [unknown, unknown][] = value instanceof Map ? [...value.entries()] : Object.entries(value);
 
 			for (const [key, item] of entries) {
+				const below = tells && reading !== 'keep' && reading !== 'leave' ? copies!.below(reading, key) : reading;
+
 				// An operator's argument is a list to mongod, written as one or not: a level of its own.
 				if (isExpression && typeof key === 'string' && key.startsWith('$') && !Array.isArray(item)) {
 					if (depth + 1 > limit) throw refuse();
-					height = Math.max(height, 2 + visit(item, depth + 2));
+					height = Math.max(height, 2 + visit(item, depth + 2, below));
 				} else {
-					height = Math.max(height, 1 + visit(item, depth + 1));
+					height = Math.max(height, 1 + visit(item, depth + 1, below));
 				}
+				if (tells && !isHolding) isHolding = item === undefined || copies!.holds(item);
 			}
 
-			if (copies && value instanceof Map) {
-				copies.set(value, new Map(entries.map(([key, item]) => [key, copyOf(item, copies)])));
-			} else if (copies) {
-				const copy = emptyLike(value);
-
-				for (const [key, item] of entries) setField(copy, key as string, copyOf(item, copies));
-				copies.set(value, copy);
-			}
+			copies?.put(value, entries, reading, isHolding);
 		}
 		open.delete(value);
 		heights.set(value, height);
@@ -301,5 +316,107 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 	};
 
 	// An expression computes a field: it starts a level down, or as many as sit above it.
-	return visit(raw, 1 + outerDepth);
+	return visit(raw, 1 + outerDepth, copies?.start ?? 'keep');
+}
+
+/**
+ * The copies a walk makes. A container holding no key with `undefined`, at any depth, reads alike every way: it is
+ * copied once, and its copy shared wherever it sits. One holding such a key is copied once for each way it is read,
+ * from what the walk read of it, so a node shared stays shared within a reading, and is never read twice.
+ */
+class Copies {
+	/** The containers holding a key with `undefined`, below them too: read with `undefinedKeys` only. */
+	private holding?: Set<object>;
+	private perReading?: Map<Reading, Map<object, unknown>>;
+	private read?: Map<object, Read>;
+	/** Copies of containers that read alike every way. */
+	private readonly shared = new Map<object, unknown>();
+	readonly start: Reading;
+
+	constructor(private readonly undefinedKeys: undefined | UndefinedKeys) {
+		this.start = !undefinedKeys ? 'keep' : undefinedKeys.from === 'value' ? 'leave' : 'update';
+	}
+
+	/** How what `key` holds is read, in a container read by `reading`; a list's elements by `undefined`. */
+	below(reading: Reading, key: unknown): Reading {
+		switch (reading) {
+			case 'clause': return 'leave';
+			case 'condition': return 'keep';
+			case 'update': return key === undefined || this.undefinedKeys?.from !== 'update' ? 'keep' : this.undefinedKeys.conditions.has(String(key)) ? 'condition' : 'clause';
+			default: return reading;
+		}
+	}
+
+	private copyOf(value: object, read: Read, reading: Reading): unknown {
+		if (Array.isArray(value)) {
+			const below = this.below(reading, undefined);
+
+			return (read as readonly unknown[]).map(item => this.of(item, below));
+		}
+
+		const entries = read as readonly (readonly [unknown, unknown])[];
+		const kept = reading === 'keep' || !this.holding!.has(value) ? entries : entries.filter(([, item]) => item !== undefined);
+
+		if (value instanceof Map) return new Map(kept.map(([key, item]) => [key, this.of(item, this.below(reading, key))]));
+
+		const copy = emptyLike(value);
+
+		for (const [key, item] of kept) setField(copy, key as string, this.of(item, this.below(reading, key)));
+
+		return copy;
+	}
+
+	/** Whether `value` has its copy as `reading` reads it. */
+	has(value: object, reading: Reading): boolean {
+		return this.shared.has(value) || !!this.perReading?.get(reading)?.has(value);
+	}
+
+	/** Whether the walk found a key holding `undefined` in `value`, at any depth. */
+	holds(value: unknown): boolean {
+		return this.holding !== undefined && isContainer(value) && this.holding.has(value);
+	}
+
+	/** `value`'s copy as `reading` reads it: a container's, made from what the walk read of it where it is first read so. */
+	of(value: unknown, reading: Reading): unknown {
+		if (!isContainer(value)) return copyLeaf(value);
+
+		const shared = this.shared.get(value);
+
+		if (shared !== undefined) return shared;
+
+		this.perReading ??= new Map();
+
+		let copies = this.perReading.get(reading);
+
+		if (!copies) this.perReading.set(reading, copies = new Map());
+		if (!copies.has(value)) copies.set(value, this.copyOf(value, this.read!.get(value)!, reading));
+
+		return copies.get(value);
+	}
+
+	/**
+	 * `value`, whose contents the walk read as `read`, copied as `reading` reads it, once its contents are copied: once
+	 * for every reading, where it holds no key with `undefined`; otherwise for `reading`, kept for another.
+	 */
+	put(value: object, read: Read, reading: Reading, isHolding: boolean): void {
+		if (!isHolding) {
+			this.shared.set(value, this.copyOf(value, read, 'keep'));
+			return;
+		}
+
+		// Kept only once a container holds a key with `undefined`: a walk without one keeps none of it.
+		(this.holding ??= new Set()).add(value);
+		(this.read ??= new Map()).set(value, read);
+		this.of(value, reading);
+	}
+
+	/** An empty `value`'s copy, alike every way. */
+	putEmpty(value: object): void {
+		if (!this.shared.has(value)) this.shared.set(value, Array.isArray(value) ? [] : value instanceof Map ? new Map() : emptyLike(value));
+	}
+
+	/** Whether a key holding `undefined` is told from the rest: only with `undefinedKeys`. */
+	get tells(): boolean {
+		return this.undefinedKeys !== undefined;
+	}
 }

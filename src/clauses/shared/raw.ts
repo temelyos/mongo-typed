@@ -16,6 +16,8 @@ interface Store {
 
 /** How a tree was read: what a transform reads the clauses and paths it adds by. */
 export interface TreeOptions {
+	/** A key holding `undefined` is read as absent, outside a condition (`UpdateParseOptions.ignoreUndefined`). */
+	readonly ignoreUndefined?: boolean,
 	/** How many levels sit above the tree (`parseFilter`'s `outerDepth`). */
 	readonly outerDepth?: number,
 	readonly resolve?: SegmentResolver,

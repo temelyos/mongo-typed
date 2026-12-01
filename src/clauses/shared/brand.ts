@@ -158,7 +158,7 @@ function sharedOptions(inputs: readonly object[]): TreeOptions {
 
 	if (!first) return {};
 
-	const isSame = (a: TreeOptions, b: TreeOptions) => a.resolve === b.resolve && a.outerDepth === b.outerDepth && a.upsert === b.upsert
+	const isSame = (a: TreeOptions, b: TreeOptions) => a.resolve === b.resolve && a.outerDepth === b.outerDepth && a.upsert === b.upsert && a.ignoreUndefined === b.ignoreUndefined
 		&& (a.variables ?? []).length === (b.variables ?? []).length && (a.variables ?? []).every(name => b.variables?.includes(name));
 
 	if (others.every(each => isSame(first, each))) return first;
@@ -171,6 +171,7 @@ function sharedOptions(inputs: readonly object[]): TreeOptions {
 		...(outerDepth > 0 && { outerDepth }),
 		...(all.every(each => each.resolve === first.resolve) && first.resolve && { resolve: first.resolve }),
 		...(all.some(each => each.upsert) && { upsert: true }),
+		...(all.every(each => each.ignoreUndefined) && { ignoreUndefined: true }),
 		...(variables.length > 0 && { variables })
 	};
 }

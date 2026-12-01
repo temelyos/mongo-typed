@@ -40,13 +40,14 @@ function lazily<TNode extends object>(node: TNode, key: keyof TNode & string, bu
  * `raw` read as a document to insert. Refuses anything but a plain object at its root, an `_id` that is a list or a
  * regex or holds a `$`-prefixed key outside a DBRef, a field of the row named `__proto__`, `constructor`, `prototype` or
  * with a leading `$`, and nesting past 180 levels. Below its fields, a value may hold any key, kept as its own data.
- * Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key).
+ * Every key is one segment, dots and all; `resolve` reads a key as a schema names it (a field or a record key). With
+ * `ignoreUndefined`, a key holding `undefined` is left out at any depth.
  */
-export function parseDocumentTree(given: unknown, options: { resolve?: SegmentResolver } = {}): DocumentTree {
+export function parseDocumentTree(given: unknown, options: { ignoreUndefined?: boolean, resolve?: SegmentResolver } = {}): DocumentTree {
 	if (!isPlainObject(given)) throw new ClauseError('InvalidClause', '', `A document must be an object, got ${bsonType(given)}`);
 
 	// The document read is a copy: its values are the tree's own.
-	const raw = copyChecked(given, '', 'document') as Record<string, unknown>;
+	const raw = copyChecked(given, '', 'document', undefined, options.ignoreUndefined ? { from: 'value' } : undefined) as Record<string, unknown>;
 
 	const root: FieldPath = options.resolve ? { field: '', isDeclared: true, raw: '', segments: [] } : { field: '', raw: '', segments: [] };
 

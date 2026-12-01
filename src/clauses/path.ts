@@ -55,7 +55,7 @@ export function childPath(parent: FieldPath, segment: Segment, isDeclared?: bool
 	const segments = [...parent.segments, segment];
 	const declared = isDeclared === undefined ? parent.isDeclared : (parent.isDeclared ?? true) && isDeclared;
 
-	return withDeclared({ field: fieldOfSegments(segments), raw: parent.raw ? `${parent.raw}.${segment.text}` : segment.text, segments }, declared);
+	return withDeclared({ field: fieldOfSegments(segments), raw: parent.segments.length > 0 ? `${parent.raw}.${segment.text}` : segment.text, segments }, declared);
 }
 
 function emptySegmentRefusal(raw: string, grammar: PathGrammar): string {
@@ -72,8 +72,9 @@ export function fieldOfSegments(segments: readonly Segment[]): string {
 
 /** `path` read below `base`, as `$elemMatch` and `$pull` read their element paths. */
 export function joinFieldPaths(base: FieldPath | undefined, path: FieldPath): FieldPath {
-	if (!base || base.raw === '') return path;
-	if (path.raw === '') return base;
+	// The row's root has no segment; a field named '' has one, spelled ''.
+	if (!base || base.segments.length === 0) return path;
+	if (path.segments.length === 0) return base;
 
 	const segments = [...base.segments, ...path.segments];
 	const isDeclared = base.isDeclared === undefined || path.isDeclared === undefined ? undefined : base.isDeclared && path.isDeclared;

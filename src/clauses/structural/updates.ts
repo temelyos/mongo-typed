@@ -16,6 +16,7 @@ import { optionsOf } from '../shared/raw.js';
 import { assertDepth, copyChecked } from '../shared/walk.js';
 import { assertArrayFilterUse, assertNoConflicts, parseOperatorUpdate } from '../update/operators.js';
 import { serializeUpdate } from '../update/serialize.js';
+import { UpdateUndefinedKeys } from '../update/shaping.js';
 import { assertUpsertDepth } from '../update/upsert.js';
 
 /**
@@ -105,7 +106,9 @@ export function removeEntries<TUpdate extends UpdateTree>(update: TUpdate, test:
  * `update` with the entry `entry.op` has at `entry.path` set to `entry.value`, as `{ [op]: { [path]: value } }` reads:
  * replacing the entry `op` has there, or added after `op`'s others (a clause of `op` added last when it has none). The
  * same tree comes back where that entry is there already. Refused where mongod would refuse the result: a conflict with
- * another path, an array filter `path` names that `update` lacks, a depth past an update's.
+ * another path, an array filter `path` names that `update` lacks, a depth past an update's. On a tree read with
+ * `ignoreUndefined`, the value is read so too, and an `undefined` one, which reads as no entry, is refused
+ * (`TransformRefused`).
  */
 export function setEntry<TUpdate extends UpdateTree>(update: TUpdate, entry: NewEntry): TUpdate {
 	assertTree('setEntry', update, 'update');
@@ -152,12 +155,14 @@ function withEntry(tree: OperatorUpdateTree, clauses: readonly UpdateClause[], e
 	const filters = tree.arrayFilters.filter(each => !('kind' in each) && identifiers.has(each.identifier));
 	const given = { [entry.op]: { [raw]: entry.value } };
 	// Every entry sits two levels down, under its operator: alone, it nests as deep as among the others.
-	const statement = isOwn ? given : copyChecked(given, '', 'update') as typeof given;
+	const statement = isOwn ? given : copyChecked(given, '', 'update', undefined, options.ignoreUndefined ? UpdateUndefinedKeys : undefined) as typeof given;
 
 	if (isOwn) assertDepth(given, '', 'update');
 
 	const parsed = parseOperatorUpdate(statement, { arrayFilters: filters.map(each => ('kind' in each ? each.value : serializeFilter(each.filter))), resolve: options.resolve, variables: options.variables });
 	const [added] = parsed.clauses[0]!.entries;
+
+	if (!added) throw new ClauseError('TransformRefused', raw, `The entry's value is undefined, which this tree reads as no entry: removeEntries removes one`);
 	const at = clauses.findIndex(clause => clause.op === entry.op);
 	let next: UpdateClause[];
 

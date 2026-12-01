@@ -351,6 +351,14 @@ describe('mapValues() on an $expr\'s named arguments', () => {
 		assert.deepEqual(outside.sites, [['$eq', 'account', '', 'a']], 'a binding reads the scope outside');
 	});
 
+	it('reaches a comparison on the other side of a matched one', () => {
+		const { mapped, sites } = offered({ $expr: { $eq: ['$account', { $cond: { else: 'a', if: { $eq: ['$owner', 'b'] }, then: 'c' } }] } });
+
+		assert.deepEqual(sites, [['$eq', 'owner', '', 'b']]);
+		assert.deepEqual(mapped, { $expr: { $eq: ['$account', { $cond: { else: 'a', if: { $eq: ['$owner', 'B'] }, then: 'c' } }] } });
+		assert.deepEqual(offered({ $expr: { $in: ['$account', [{ $cond: [{ $eq: ['$owner', 'b'] }, 'c', 'd'] }]] } }).sites, [['$eq', 'owner', '', 'b']]);
+	});
+
 	it('returns the same tree, branded, and leaves the input as it was, when nothing changes', () => {
 		const raw = { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'b'] }, then: true }], default: false } }] } };
 		const copy = cloneClause(raw);

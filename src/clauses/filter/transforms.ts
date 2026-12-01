@@ -165,7 +165,7 @@ function mapExprLiterals(node: ExpressionNode, match: PathMatch, take: ValueTake
 						}
 						const given = side.kind === 'value' || (side.kind === 'operator' && side.op === '$literal') ? side.value : undefined;
 
-						if (given === undefined && side.kind !== 'value') return side;
+						if (given === undefined && side.kind !== 'value') return mapExprLiterals(side, match, take, context, isCurrentRow);
 
 						// A list `$in` takes as a constant ($literal's, or one a mapping put back): each item is a value.
 						if (node.op === '$in' && side === right && Array.isArray(given)) {

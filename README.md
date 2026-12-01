@@ -345,6 +345,10 @@ serialize(mapPaths(filter, [{ from: '', to: 'doc' }])); // { $and: [{ 'doc.owner
 // whole $or (an empty arm matches every row), and is refused in $nor.
 serialize(replaceClauses(filter, pathMatcher(['status']), () => null)); // { $and: [{ owner: 'u1' }], $or: […] }
 
+// Or put filters in a clause's place, ANDed with the object holding it: each an arm of that object's $and.
+const late = parseFilter({ $expr: { $gt: ['$total', 10] } });
+serialize(replaceClauses(parseFilter({ status: 'open', $and: [{ owner: 'u1' }] }), pathMatcher(['status']), () => ({ and: [late] }))); // { $and: [{ owner: 'u1' }, { $expr: … }] }
+
 // Split in two: only top-level and $and clauses move; an $or or $nor naming a claimed clause stays whole in rest, in held.
 const { held, matched, rest } = split(filter, clause => clause.kind === 'field' && clause.path.raw === 'owner');
 // matched: { owner: 'u1' }; rest: { $and: [{ status: 'open' }], $or: [{ owner: 'u2' }, { total: 1 }] }; held: [the $or]
@@ -365,6 +369,14 @@ serialize(removeFromProjection(parseProjection({ a: 1, b: 1 }), ['b', '_id'])); 
 serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
 ```
 
+- `replaceClauses(filter, match, replace)`: `replace` returns a clause, a list of them, `null` to drop it, or
+  `{ and: filters }` to drop it and AND `filters` into the object holding it (the root, a logical arm, an element
+  filter). Each filter goes whole as an arm of that object's `$and`: appended to the one it holds, or, where it holds
+  none, one put where the first such clause sat. So the filters may hold any key (`$and`, `$or`, `$expr`, a field the
+  object names) without meeting the object's keys or one another's, and the object matches what it matched without
+  the clause, and each filter. Each filter must be a tree a parse or transform made, as `and()` takes. An empty filter
+  (`{}`) adds nothing to the AND and is dropped, so `{ and: [{}] }`, `{ and: [] }` and `null` are one: the clause
+  drops out, and an arm that leaves empty drops out of `$and`, drops the `$or`, or is refused in `$nor`, as above.
 - `split(filter, predicate, { through })` reaches `$and` arms (`through: 'and'`, the default) or the top alone
   (`'top'`); `matched` and `rest` together match what `filter` matched. A clause the predicate claims inside an `$or`
   or `$nor` (or, with `'top'`, an `$and`) can't move: `held` lists the clauses that keep one, so a caller that must
@@ -687,6 +699,42 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.2.0
+
+Additive: no existing signature or behaviour changes but `and()`'s and `or()`'s speed. Without `{ and }`,
+`replaceClauses` and `withoutOperator` give exactly what 3.1.0 gave, refusals and result shapes alike.
+
+- `replaceClauses`' `replace` may return `{ and: filters }` (its type `AndedFilters`, new): the clause drops out and
+  `filters` are ANDed into the object holding it, each whole as an arm of the object's `$and` (appended to the one it
+  holds, or one put where the first such clause sat). The object then matches what it matched without the clause, and
+  each filter. A filter holding `$and`, `$or`, `$expr` or a field the object names lands in an arm of its own, so no
+  key meets another (where a list of clauses returned in its place is refused, `PathConflict`, for naming one key
+  twice). Each arm is parsed where it lands, as a returned clause is: read as the tree was, held to its depth and the
+  planner's rules. An empty filter adds nothing to the AND and is dropped: `{ and: [{}] }` and `{ and: [] }` drop the
+  clause as `null` does (an `$or` arm left empty drops the `$or`, a `$nor` arm is refused).
+  - `and` that is no list, or lists anything but a filter tree a parse or transform made (one spread, built or cloned,
+    or of another major), is a `TypeError`, with the words `and()` refuses one in.
+  - A `replace` returning anything but a clause, a list of clauses, `{ and }`, `null` or `undefined` is a
+    `replaceClauses:` `TypeError` naming what it got: a string, a number, a boolean, an object with neither `kind` nor
+    `and`. A filter tree returned bare is told it goes in `{ and: [filter] }`, and `{ and }` inside a list that it
+    goes alone.
+  - `AndedFilters` holds no `kind`: a value with one is a clause, by its type and at run time.
+- A filter on a field that may be missing takes `null`, as Mongo matches a missing field by `null`: the shorthand
+  `{ x: null }`, `$eq: null`, `$ne: null`, and `null` in `$in` and `$nin` type-check where a row may hold no value at
+  the path. That is where a key on the way, the last included, is optional or nullable (`x?: T`, or `'a.b'` with
+  `a?: { b: T }`), a key of a record or index signature (`'rec.k'` with `rec: Record<string, number>`), a key some
+  member of a union lacks, or an array position (`'lines.5.qty'`, `'tags.0'`), which may lie past the end; a tuple of
+  fixed length (`loc: [number, number]`) has each of its positions. A path through required keys alone takes no `null`
+  it didn't; only `null` is added (no `undefined`), and no other operator changes. Paths name a tuple's positions as
+  `${number}`, and a key declared beside a string index signature by the signature's `${string}`, so a tuple with an
+  optional or rest part takes `null` at every position, and a declared key beside an index signature takes it too. `Condition` and `FilterOperators` take an optional third and second type parameter, `TNull`, the `null` they
+  take (by default where `T` holds `undefined`). Types only: the parse always took these.
+- `and()` and `or()` read each filter's height from its tree rather than writing the filter out and walking it: a
+  parse keeps the height its depth check measured, and a node a transform rebuilt is measured from its parts, each
+  measured once. The refusals are 3.1.0's, at the same depths, with the same `NestingDepth` error. On a 2,000-value
+  `$in`, `and()` falls from about 30 µs to 2 µs; on an `$or` five levels deep with four arms in each (1,024 leaves), from
+  about 450 µs to 30 µs, what is left being the planner's check (`scripts/bench-and.ts`).
 
 ### Changes in 3.1.0
 

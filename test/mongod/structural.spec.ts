@@ -1,7 +1,9 @@
 /**
  * What the structural transforms mean, asked of a mongod started for the run (see mongod.ts): a filter split in two
- * matches, as `{ $and: [matched, rest] }`, the rows the filter matched; a merged projection shows what either shows,
- * a narrowed one what both show. Skipped without a mongod, except under `npm run test:mongod`.
+ * matches, as `{ $and: [matched, rest] }`, the rows the filter matched; clauses replaced (filters ANDed in, clauses, or
+ * nothing) match what the object without them, ANDed with what replaced them, matches, and are refused where that is;
+ * a merged projection shows what either shows, a narrowed one what both show. Skipped without a mongod, except under
+ * `npm run test:mongod`.
  */
 import fc from 'fast-check';
 import assert from 'node:assert/strict';
@@ -12,6 +14,7 @@ import type { Mongod } from './mongod.js';
 
 import { deferredParts, isClauseError, mapPaths, mergeProjections, narrowProjection, parseFilter, parseProjection, serialize, split } from '../../src/clauses/index.js';
 import { arbDocument, arbFilter } from '../../src/testing/index.js';
+import { arbAndCase, built, changed, isRefusedCase, PLACES } from '../and-in-place-cases.js';
 import { startMongod } from './mongod.js';
 
 const MISSING = ['MONGOD_BIN', 'MONGODB_DRIVER'].filter(name => !process.env[name]);
@@ -150,6 +153,52 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 
 		assert.ok(compared > 200, `${compared} filters compared`);
 		assert.ok(moved > 100, `${moved} with a clause moved`);
+	});
+
+	it('replaceClauses: { and }, lists, clauses and null in every place a filter object sits, objects left empty too, match what { $and: [object, ...filters, clauses] } there matches, refused exactly where that or the emptied-arm rule is', async (context) => {
+		const rows = mongod.db.collection('and_rows');
+		const fields = fc.record({ code: values, name: values, qty: values, zKept: fc.constantFrom(1, 2), zM0r0: values, zM0r1: values, zM1r0: values, zM2r0: values }, { requiredKeys: [] });
+
+		await rows.insertMany(fc.sample(fc.tuple(arbDocument({ values }), fields, fc.array(fields, { maxLength: 3 })), { numRuns: 80, seed: SEED })
+			.map(([document, own, lines], index) => ({ ...document, ...own, _id: index, lines })));
+
+		const counts: Record<string, number> = {};
+		let refused = 0;
+		// Refused by the emptied-arm rule: a $nor arm left empty, or beside a {}.
+		let guarded = 0;
+		// Rows some but not all of which match: a comparison that tells filters apart.
+		let telling = 0;
+
+		for (const drawn of fc.sample(arbAndCase({ values }, true), { numRuns: 1000, seed: SEED })) {
+			const each = built(drawn);
+
+			// $sampleRate draws rows at random: no two finds agree.
+			if (JSON.stringify([each.given, each.expected]).includes('$sampleRate')) continue;
+
+			const result = changed(each);
+			// Refused where the $and of them is, and where the emptied-arm rule refuses a $nor: one that would match no row.
+			const isExpected = !isRefusedCase(each);
+
+			assert.equal(result !== undefined, isExpected, `refused where the $and of them is, or the emptied-arm rule: ${JSON.stringify(each.given)}`);
+			if (!result) {
+				refused++;
+				if (each.guard === 'refuses') guarded++;
+				continue;
+			}
+
+			// Where the rule drops the $or, which matched every row, the filter matches every row.
+			const expected = await idsOf(rows, each.guard === 'drops' ? {} : each.expected);
+
+			assert.deepEqual(await idsOf(rows, result), expected, `${JSON.stringify(each.given)} changed to ${JSON.stringify(result)}, for ${JSON.stringify(each.expected)}`);
+			if (expected) counts[drawn.place.name] = (counts[drawn.place.name] ?? 0) + 1;
+			if (expected && expected.length > 0 && expected.length < 80) telling++;
+		}
+
+		context.diagnostic(`${JSON.stringify(counts)} compared, ${telling} matching some rows but not all, ${refused} refused (${guarded} by the emptied-arm rule)`);
+		assert.ok(guarded > 20, `${guarded} refused by the emptied-arm rule`);
+		assert.ok(telling > 60, `${telling} matching some rows but not all`);
+		for (const place of PLACES) assert.ok((counts[place.name] ?? 0) > 30, `${counts[place.name] ?? 0} compared in ${place.name}`);
+		assert.ok(refused > 20, `${refused} refused, each where the $and of them is`);
 	});
 
 	it('defer, spare and deferredParts: rest and each part, read back below its prefix, match the rows the filter matched', async (context) => {

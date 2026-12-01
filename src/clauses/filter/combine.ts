@@ -2,9 +2,9 @@ import type { FilterTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { optionsOf } from '../shared/raw.js';
-import { assertDepth } from '../shared/walk.js';
+import { MAX_DEPTH } from '../shared/walk.js';
+import { filterHeight } from './height.js';
 import { assertQueryPlan } from './plan.js';
-import { serializeFilter } from './serialize.js';
 
 /**
  * `filters` folded into one that matches what each matches: an empty one drops out, a lone one comes back as it is,
@@ -30,11 +30,14 @@ export function andFilters<TSchema>(...filters: readonly FilterTree<TSchema>[]):
 /**
  * Refuses `filters` where, each an arm of a logical operator two levels down, one would nest past a filter's depth:
  * each counted as deep as the fold sits, the deepest of theirs, so no arm passes here and fails on a parse of the fold.
+ * Each arm's height is read from its tree, never written out.
  */
 function assertArmDepth(filters: readonly FilterTree[]): void {
 	const outer = Math.max(0, ...filters.map(filter => optionsOf(filter).outerDepth ?? 0));
 
-	for (const filter of filters) assertDepth(serializeFilter(filter), '', 'filter', outer + 2);
+	for (const filter of filters) {
+		if (outer + 2 + filterHeight(filter) > MAX_DEPTH.filter) throw new ClauseError('NestingDepth', '', `The clause nests more than ${MAX_DEPTH.filter} levels deep`);
+	}
 }
 
 /**

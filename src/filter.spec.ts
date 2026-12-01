@@ -975,8 +975,8 @@ describe('Filter', () => {
 			type T4 = Assert<Includes<Filter<Order>['lines.item.tags'], { $all: string[] }>>;
 		});
 
-		it('should match an indexed path the same way', () => {
-			type T1 = Assert<Equals<Filter<Order>['lines.0.item.sku'], Condition<string, true> | undefined>>;
+		it('should match an indexed path the same way, null besides: the position may lie past the end', () => {
+			type T1 = Assert<Equals<Filter<Order>['lines.0.item.sku'], Condition<string, true, null> | undefined>>;
 		});
 	});
 
@@ -1031,6 +1031,131 @@ describe('Filter', () => {
 			function applyFilter<T extends Identifiable>(where?: ObjFilter<Identifiable>): undefined | void {
 				return undefined;
 			}
+		});
+	});
+
+	describe('null where a field may be missing', () => {
+		interface Invoice {
+			_id: string,
+			contact: null | { city: string },
+			customer?: { name: string, tags: string[] },
+			lines: { note?: string, qty: number }[],
+			paymentState?: 'paid' | 'unpaid',
+			tags?: string[],
+			total: number
+		}
+
+		it('takes null on an optional field: the shorthand, $eq, $ne, $in and $nin', () => {
+			const filters: Filter<Invoice>[] = [
+				{ paymentState: null },
+				{ paymentState: { $eq: null } },
+				{ paymentState: { $ne: null } },
+				{ paymentState: { $in: [null, 'paid'] } },
+				{ paymentState: { $nin: [null] } },
+				{ paymentState: { $not: { $eq: null } } },
+				{ tags: null },
+				{ tags: { $in: [null, 'a'] } },
+				{ 'lines.note': null }
+			];
+		});
+
+		it('takes null on a path through an optional or nullable parent, which leaves it missing', () => {
+			const filters: Filter<Invoice>[] = [
+				{ 'customer.name': null },
+				{ 'customer.name': { $ne: null } },
+				{ 'customer.name': { $in: [null, 'x'] } },
+				{ 'customer.tags': null },
+				{ 'contact.city': { $eq: null } }
+			];
+
+			type T1 = Assert<Includes<Exclude<Filter<Invoice>['customer.name'], undefined>, null>>;
+			type T2 = Assert<Includes<Exclude<Filter<Invoice>['contact.city'], undefined>, null>>;
+		});
+
+		it('takes null on a record or index-signature key, a key some member of a union lacks, and an array position', () => {
+			interface Shapes {
+				lines: { note?: string, qty: number }[],
+				rec: Record<string, number>,
+				recObj: Record<string, { x: number }>,
+				tags: string[],
+				u: { type: 'a', x: { y: number } } | { type: 'b' }
+			}
+
+			const filters: Filter<Shapes>[] = [
+				{ 'rec.k': null },
+				{ 'rec.k': { $in: [null, 1] } },
+				{ 'recObj.k.x': null },
+				{ 'u.x.y': null },
+				{ 'u.x': { $ne: null } },
+				{ 'lines.5.qty': null },
+				{ 'tags.0': null },
+				{ 'tags.0': { $nin: [null] } },
+				{ lines: { $elemMatch: { note: null } } }
+			];
+			const indexed: Filter<{ [key: string]: number }> = { x: null };
+			const loose: Filter<{ anything: any, unknown: unknown }>[] = [{ anything: null }, { unknown: null }, { 'anything.x': null }];
+
+			// @ts-expect-error every member holds type
+			const type: Filter<Shapes> = { 'u.type': null };
+			// @ts-expect-error qty is required in each element, and lines is required
+			const element: Filter<Shapes> = { 'lines.qty': null };
+			// @ts-expect-error tags is required
+			const tags: Filter<Shapes> = { tags: null };
+			// @ts-expect-error nor in an element filter
+			const elementFilter: Filter<Shapes> = { lines: { $elemMatch: { qty: null } } };
+			// @ts-expect-error a record's key takes null, not undefined
+			const recordUndefined: Filter<Shapes> = { 'rec.k': { $in: [undefined] } };
+		});
+
+		it('takes no null on a fixed tuple position, which is always there; an optional or rest one may be missing', () => {
+			interface Points {
+				loc: [number, number],
+				open: [number, number?],
+				pairs: [{ x: number }, { x: number }],
+				rest: [string, ...number[]],
+				rloc: readonly [string, number]
+			}
+
+			const filters: Filter<Points>[] = [{ 'open.1': null }, { 'rest.1': null }, { 'rest.5': { $in: [null, 1] } }];
+
+			// @ts-expect-error a fixed tuple has each position
+			const first: Filter<Points> = { 'loc.0': null };
+			// @ts-expect-error a readonly one too
+			const second: Filter<Points> = { 'rloc.1': null };
+			// @ts-expect-error nor in $in
+			const within: Filter<Points> = { 'loc.1': { $in: [null, 1] } };
+			// @ts-expect-error below a fixed position, by what lies there
+			const below: Filter<Points> = { 'pairs.0.x': null };
+		});
+
+		it('takes null on a key declared beside an index signature: DotNotation names it by the signature, as one path', () => {
+			interface Mixed { mixed: { [key: string]: string, id: string } }
+
+			type T1 = Assert<Includes<Exclude<Filter<Mixed>['mixed.id'], undefined>, null>>;
+			type T2 = Assert<Equals<Filter<Mixed>['mixed.id'], Filter<Mixed>['mixed.other']>>;
+		});
+
+		it('takes no null on a required, non-nullable field, at the top or through required parents', () => {
+			// @ts-expect-error total can't be missing
+			const shorthand: Filter<Invoice> = { total: null };
+			// @ts-expect-error total can't be missing
+			const equals: Filter<Invoice> = { total: { $eq: null } };
+			// @ts-expect-error total can't be missing
+			const notEquals: Filter<Invoice> = { total: { $ne: null } };
+			// @ts-expect-error total can't be missing
+			const within: Filter<Invoice> = { total: { $in: [null, 1] } };
+			// @ts-expect-error total can't be missing
+			const without: Filter<Invoice> = { total: { $nin: [null] } };
+			// @ts-expect-error qty can't be missing, nor can lines
+			const element: Filter<Invoice> = { 'lines.qty': null };
+			// @ts-expect-error $gt takes no null it didn't take before
+			const greater: Filter<Invoice> = { paymentState: { $gt: null } };
+			// @ts-expect-error a path through an optional parent takes null, not undefined
+			const undefinedIn: Filter<Invoice> = { 'customer.name': { $in: [undefined] } };
+			// @ts-expect-error nor in $nin
+			const undefinedNotIn: Filter<Invoice> = { 'customer.name': { $nin: [undefined] } };
+
+			type T1 = Assert<Not<Includes<Exclude<Filter<Invoice>['total'], undefined>, null>>>;
 		});
 	});
 });

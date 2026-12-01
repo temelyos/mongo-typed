@@ -16,11 +16,21 @@ import { assertQueryPlan } from '../filter/plan.js';
 import { clauseKey, serializeClause } from '../filter/serialize.js';
 import { matches, PathMatch } from '../matcher.js';
 import { FieldPath, joinFieldPaths, parsePath } from '../path.js';
-import { asCaller, assertTree, kept } from '../shared/brand.js';
+import { asCaller, assertTree, described, kept } from '../shared/brand.js';
 import { defineField, kindOf, Plain } from '../shared/objects.js';
 import { optionsOf } from '../shared/raw.js';
 import { isPositionalSegment } from '../shared/segments.js';
-import { assertDepth, copyChecked, mapList } from '../shared/walk.js';
+import { assertDepth, assertList, copyChecked, mapList } from '../shared/walk.js';
+
+/**
+ * What `replaceClauses`' `replace` returns to put filters in a clause's place, ANDed with the object holding it: the
+ * clause drops out and the object matches what it matched, without the clause, and each of `and` besides.
+ */
+export interface AndedFilters {
+	readonly and: readonly FilterTree[],
+	/** None: a value with a `kind` is a clause. */
+	readonly kind?: never
+}
 
 /** Where a clause sits: the logical operators and element filters above it, and the array path it is read below. */
 export interface ClauseSite {
@@ -67,11 +77,35 @@ export interface SplitOptions {
 	readonly through?: 'and' | 'top'
 }
 
-/** What a walk does with each clause: clauses to put in its place, or `undefined` to walk into it. */
+/** The kinds of a filter's clauses. */
+const clauseKinds: ReadonlySet<unknown> = new Set<FilterClause['kind']>(['deferred', 'expr', 'field', 'logical', 'operator']);
+
+/**
+ * What a walk does with each clause: clauses to put in its place, arms (parsed where they land) to drop it for and add
+ * to its object's `$and`, or `undefined` to walk into it.
+ */
 interface Walk {
 	/** An `$or` arm left empty: drop the `$or`, which then matches every row, or refuse. */
 	readonly emptiedOr: 'drop' | 'refuse',
-	visit(clause: FilterClause, site: ClauseSite, depth: number): readonly FilterClause[] | undefined
+	visit(clause: FilterClause, site: ClauseSite, depth: number): AndedFilters | readonly FilterClause[] | undefined
+}
+
+/**
+ * `anded`'s filters but the empty ones, which add nothing to the AND, parsed where they land: as arms of an `$and` in
+ * the object `depth` levels down, appended to the arms it holds already or alone.
+ */
+function andedAt(anded: AndedFilters, site: ClauseSite, depth: number, options: TreeOptions): AndedFilters {
+	assertList(anded.and, { caller: 'replaceClauses', name: 'and' });
+
+	for (const each of anded.and as readonly unknown[]) assertTree('replaceClauses', each, 'filter');
+
+	const arms = anded.and.filter(each => each.clauses.length > 0);
+
+	if (arms.length === 0) return { and: [] };
+
+	const parsed = parsedAt({ arms, kind: 'logical', op: '$and' }, site, depth, options) as Extract<FilterClause, { kind: 'logical' }>;
+
+	return { and: parsed.arms };
 }
 
 /** A part's clauses, plain where no key repeats, otherwise each in an arm of one `$and`. */
@@ -108,6 +142,33 @@ export function assertDistinct(filter: FilterTree): void {
 		if (keys.has(key)) throw new ClauseError('PathConflict', key, `The filter would name '${key}' twice`);
 		keys.add(key);
 	}
+}
+
+/**
+ * Refuses what `replace` returned past the types where it is none of a clause, a list of clauses, or filters to AND in
+ * (an object with `and` and no `kind`): a caller's mistake, a `TypeError` naming the form meant where it can tell.
+ */
+function assertReplacement(replaced: unknown): void {
+	const refuse = (got: string, hint = '') => new TypeError(`replaceClauses: expected replace to return a clause, a list of clauses, { and: filters }, null or undefined, got ${got}${hint}`);
+	const named = (value: unknown) => (typeof value === 'object' && value !== null ? described(value) : kindOf(value));
+	const isClause = (value: unknown) => typeof value === 'object' && value !== null && clauseKinds.has((value as { kind?: unknown }).kind);
+
+	if (Array.isArray(replaced)) {
+		// By index: a hole, or an undefined item, is no clause either.
+		for (let index = 0; index < replaced.length; index++) {
+			if (!Object.hasOwn(replaced, index)) throw refuse(`a list with a hole at ${index}`);
+
+			const item: unknown = replaced[index];
+
+			if (!isClause(item)) throw refuse(`a list holding ${named(item)}`, item !== null && typeof item === 'object' && 'and' in item ? ': { and: filters } goes alone, not in a list' : '');
+		}
+
+		return;
+	}
+	if (isClause(replaced)) return;
+	if (typeof replaced === 'object' && replaced !== null && (replaced as { kind?: unknown }).kind === undefined && 'and' in replaced) return;
+
+	throw refuse(named(replaced), (replaced as null | { kind?: unknown })?.kind === 'filter' ? ': a filter goes in { and: [filter] }' : '');
 }
 
 /** Whether `predicate` claims a clause anywhere in `clause`'s arms. */
@@ -302,6 +363,11 @@ export function holdsDeferred(clause: FilterClause, check?: { isReached: boolean
 	}
 }
 
+/** Whether `replaced` is filters to AND in, not a clause (each has its `kind`) or a list of them. */
+function isAnded(replaced: AndedFilters | FilterClause | readonly FilterClause[]): replaced is AndedFilters {
+	return !Array.isArray(replaced) && (replaced as { kind?: unknown }).kind === undefined && 'and' in replaced;
+}
+
 function mapCondition(condition: ConditionNode, path: FieldPath, walk: Walk, context: Context, depth: number): ConditionNode {
 	if (condition.kind === 'equals') return condition;
 
@@ -390,9 +456,16 @@ function rawOf(clause: FilterClause): Plain {
  * drops the arm from `$and`, and the whole `$or` (an empty arm matches every row); a `$nor` arm left empty would match
  * no row, which is refused (`TransformRefused`).
  *
+ * `{ and: filters }` ANDs `filters` into the object holding the clause, in its place: the object then matches what it
+ * matched without the clause, and each of `filters`. Each goes whole as an arm of the object's `$and`: appended to the
+ * one it holds, or, where it holds none, one put where the first such clause sat; so no key of theirs meets one of the
+ * object's, or another's. Each must be a filter tree a parse or transform made. An empty filter adds nothing to the
+ * AND, and is dropped: with none left, the clause drops as by `null`, and an arm it leaves empty is dropped or refused
+ * as above. The arms are parsed where they land, as a clause returned is.
+ *
  * The clause and site `replace` is handed are the tree's own, by identity, read-only: editing them is unsupported.
  */
-export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, match: PathMatch, replace: (clause: FieldClause, site: ClauseSite) => FilterClause | null | readonly FilterClause[] | undefined): TFilter {
+export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, match: PathMatch, replace: (clause: FieldClause, site: ClauseSite) => AndedFilters | FilterClause | null | readonly FilterClause[] | undefined): TFilter {
 	assertTree('replaceClauses', filter, 'filter');
 
 	const options = optionsOf(filter);
@@ -404,6 +477,8 @@ export function replaceClauses<TFilter extends FilterTree>(filter: TFilter, matc
 			const replaced = replace(clause, site);
 
 			if (replaced === undefined || replaced === clause) return undefined;
+			if (replaced !== null) assertReplacement(replaced);
+			if (replaced !== null && isAnded(replaced)) return asCaller('replaceClauses', () => andedAt(replaced, site, depth, options));
 
 			const list: readonly FilterClause[] = replaced === null ? [] : Array.isArray(replaced) ? replaced as readonly FilterClause[] : [replaced as FilterClause];
 
@@ -508,11 +583,14 @@ function splitTree<TFilter extends FilterTree>(filter: TFilter, predicate: (clau
  * `filter` with each clause `walk.visit` returns clauses for put in its place (none drops it), through logical arms and
  * element filters, each read with the depth of the filter object it sits in. An arm left empty is dropped from `$and`;
  * it matches every row in `$or`, so the `$or` is dropped or refused as `walk` says; in `$nor` it would match none,
- * which is refused. An element filter left empty stays, as `{}`.
+ * which is refused. An element filter left empty stays, as `{}`. Arms `walk.visit` returns to AND in go to the
+ * object's `$and`, after its own arms; where it holds none, in one where the first clause they replace sat.
  */
 function walkFilter<TFilter extends FilterTree>(filter: TFilter, walk: Walk, context: Context, base: FieldPath | undefined, depth: number): TFilter {
 	let isChanged = false;
 	const clauses: FilterClause[] = [];
+	const anded: FilterTree[] = [];
+	let andedFrom: number | undefined;
 
 	for (const clause of filter.clauses) {
 		const site: ClauseSite = { context, ...(base && { base }), ...(hasPath(clause) && { path: joinFieldPaths(base, clause.path) }) };
@@ -520,7 +598,12 @@ function walkFilter<TFilter extends FilterTree>(filter: TFilter, walk: Walk, con
 
 		if (replaced) {
 			isChanged = true;
-			clauses.push(...replaced);
+			if (isAnded(replaced)) {
+				andedFrom ??= clauses.length;
+				anded.push(...replaced.and);
+			} else {
+				clauses.push(...replaced);
+			}
 			continue;
 		}
 
@@ -531,6 +614,12 @@ function walkFilter<TFilter extends FilterTree>(filter: TFilter, walk: Walk, con
 	}
 
 	if (!isChanged) return filter;
+	if (anded.length > 0) {
+		const at = clauses.findIndex(clause => clause.kind === 'logical' && clause.op === '$and');
+
+		if (at === -1) clauses.splice(andedFrom!, 0, { arms: anded, kind: 'logical', op: '$and' });
+		else clauses[at] = { arms: [...(clauses[at] as Extract<FilterClause, { kind: 'logical' }>).arms, ...anded], kind: 'logical', op: '$and' };
+	}
 
 	const next = { ...filter, clauses } as TFilter;
 

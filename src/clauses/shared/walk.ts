@@ -15,6 +15,9 @@ export const MAX_DEPTH = { arrayFilter: 197, document: 180, expression: 200, fil
 
 export type DepthGrammar = keyof typeof MAX_DEPTH;
 
+/** Each container's height, as {@link rawHeight} measures it. */
+const rawHeights = new WeakMap<object, number>();
+
 /** Where a list is read: in a clause, at `at`; or as a caller's option or argument, `name` of `caller`. See {@link assertList}. */
 export type ListSite = { at: string } | { caller: string, name: string };
 
@@ -70,10 +73,13 @@ export function assertRowLevels(path: FieldPath, levels: number): void {
  */
 export function copyChecked(raw: unknown, at = '', grammar: DepthGrammar = 'filter', outerDepth = grammar === 'expression' ? 1 : 0): unknown {
 	const copies = new Map<object, unknown>();
+	const height = walkDepth(raw, at, grammar, outerDepth, copies);
+	const copy = copyOf(raw, copies);
 
-	walkDepth(raw, at, grammar, outerDepth, copies);
+	// The walk measured the copy as {@link rawHeight} does: a tree parsed from it knows its height without a walk.
+	if (grammar !== 'document' && grammar !== 'expression' && isContainer(copy)) rawHeights.set(copy, height);
 
-	return copyOf(raw, copies);
+	return copy;
 }
 
 /** A leaf copied where it is a plain value a caller edits in place (a `Date`, a `RegExp`); bytes and BSON values kept by identity. */
@@ -166,6 +172,26 @@ export function optionalList<TItem>(list: null | readonly TItem[] | undefined, s
 	return given;
 }
 
+/**
+ * How many objects and lists deep `raw` nests, each one level, an empty one too: as {@link assertDepth} counts a clause
+ * of any grammar but an expression's or a document's. A container is measured once: what a tree holds is its own and
+ * never changes, so the height is kept beside it.
+ */
+export function rawHeight(raw: unknown): number {
+	if (!isContainer(raw)) return 0;
+
+	const known = rawHeights.get(raw);
+
+	if (known !== undefined) return known;
+
+	let height = 1;
+
+	for (const item of Array.isArray(raw) ? raw : raw instanceof Map ? raw.values() : Object.values(raw)) height = Math.max(height, 1 + rawHeight(item));
+	rawHeights.set(raw, height);
+
+	return height;
+}
+
 function setField(target: Plain, key: string, value: unknown): void {
 	if (key === '__proto__') defineField(target, key, value);
 	else target[key] = value;
@@ -204,7 +230,8 @@ export function valueDepth(value: unknown, known = new Map<object, number>()): n
 	return depth + 1;
 }
 
-function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): void {
+/** {@link assertDepth}'s walk, giving `raw`'s height as it counts it. */
+function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: number, copies?: Map<object, unknown>): number {
 	const limit = MAX_DEPTH[grammar];
 	const isExpression = grammar === 'expression';
 	const open = new Set<object>();
@@ -274,5 +301,5 @@ function walkDepth(raw: unknown, at: string, grammar: DepthGrammar, outerDepth: 
 	};
 
 	// An expression computes a field: it starts a level down, or as many as sit above it.
-	visit(raw, 1 + outerDepth);
+	return visit(raw, 1 + outerDepth);
 }

@@ -1,6 +1,6 @@
 {
 	"name": "mongo-typed",
-	"version": "3.1.0",
+	"version": "3.2.0",
 	"description": "Provides type-safe MongoDB-style query and update utilities in TypeScript. It is designed to assist with building fully-typed data layers or services that interact with MongoDB-like syntax, without relying on external libraries or runtime packages.",
 	"author": "SecureDataSystems",
 	"license": "MIT",

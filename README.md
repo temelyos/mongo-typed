@@ -238,6 +238,37 @@ Every parser takes `ParseOptions`: `resolve`, a reader of path segments by a sch
   field it computes.
 - `parseUpdate(raw, { arrayFilters, upsert })`: with `upsert`, the row the update may insert is held to a document's
   depth (`UpdateParseOptions`). `{}` is refused: mongod reads it as a replacement, the row replaced with an empty one.
+- `parseUpdate(raw, { ignoreUndefined })` and `parseDocument(raw, { ignoreUndefined })` read a key holding `undefined`
+  as absent, as the driver's own `ignoreUndefined` writes the statement: in an update of operators, a clause, an entry
+  of any operator, and a key at any depth of what an entry holds, but in a condition (`$pull`'s and `$pullAll`'s, the
+  array filters), where leaving a key out would widen what it matches; in a document, a key at any depth. A `Map`'s
+  keys too, as the driver writes a `Map` as a document. A list keeps its elements, `undefined` ones too, which BSON
+  writes as `null`. So
+  `{ $set: { config: { host: 'h' }, 'config.password': undefined } }` reads as `{ $set: { config: { host: 'h' } } }`
+  (without the option, `PathConflict`), `{ $set: { b: { c: undefined } } }` as `{ $set: { b: {} } }`, and
+  `{ $set: { a: undefined } }` as `{ $set: {} }`. The keys are left out as the parse copies its input, in the one walk
+  that checks its depth: the statement given is never written to, each property is read once, a node shared is read
+  once, and its copy is shared wherever it sat (a node both stored and in a condition gets one copy for each). The
+  tree keeps the reading: `setEntry`'s value and what `mapValues` returns are read so too, and one left `undefined`
+  where it would be an entry's whole value is refused (`TransformRefused`): `removeEntries` removes an entry. On a
+  document, a field `mapValues` maps to `undefined` is left out, but the row's `_id`, which is refused. A pipeline's
+  stages are read as given.
+- `parseUpdate(raw, { flatten })`: `flatten(path, op)` says which objects `$set` and `$setOnInsert` write are read as
+  the fields they hold, merged into the row's object rather than written over it. It is asked of each entry, and each
+  object below one it took, whose value is a plain object (not a list, a DBRef or a BSON value); its fields take the
+  object's place, in its order, before the paths are checked against one another:
+
+  ```ts
+  parseUpdate({ $set: { a: 1, name: { first: 'x' }, 'name.last': 'y' } }, { flatten: path => path.raw === 'name' });
+  // reads as { $set: { a: 1, 'name.first': 'x', 'name.last': 'y' } }; without it, PathConflict at 'name'
+  ```
+
+  `{}` taken reads as no entry. An object taken holding a key no path can name (empty, `$`-prefixed, dotted,
+  `__proto__`, `constructor`, `prototype`) is refused (`TransformRefused`) rather than made a path, and so is one
+  holding digits, which a path would read as a list's position (`{ a: { 0: 1 } }` as `a.0`, the first element of a list
+  `a`), unless the schema (`modelClauses`) reads that segment as a record's key or a field it declares. With
+  `ignoreUndefined`, `undefined` is left out first. The tree doesn't keep it: an entry a transform adds is written as
+  given. A pipeline's stages are read as given.
 - `parseProjection(raw, { grammar: 'aggregation' })` reads a `$project` stage's projection; the default is a find's.
 - `parseArrayFilters(raw)` reads an update's `arrayFilters` on their own, with every refusal that needs no statement
   (each an object with one valid, distinct identifier, of the array-filter grammar, within its depth; a `null` or `undefined` one
@@ -342,7 +373,7 @@ const filter = parseFilter({ $and: [{ owner: 'u1' }, { status: 'open' }], $or: [
 serialize(mapPaths(filter, [{ from: '', to: 'doc' }])); // { $and: [{ 'doc.owner': 'u1' }, { 'doc.status': 'open' }], $or: [{ 'doc.owner': 'u2' }, { 'doc.total': 1 }] }
 
 // Replace or drop field clauses, through logical arms and $elemMatch. An arm left empty drops out of $and, drops the
-// whole $or (an empty arm matches every row), and is refused in $nor.
+// whole $or (an empty arm matches every row), and is refused in $nor. An arm it takes nothing from stays, {} too.
 serialize(replaceClauses(filter, pathMatcher(['status']), () => null)); // { $and: [{ owner: 'u1' }], $or: […] }
 
 // Or put filters in a clause's place, ANDed with the object holding it: each an arm of that object's $and.
@@ -425,10 +456,36 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
   would refuse; where they would leave an update of operators with no entry, they give `undefined` back (typed
   `UpdateTree | undefined`), as `{}` would replace the row: the caller skips the write. A pipeline left empty changes
   nothing, and stays.
+- `removeValues(tree, match, test)` takes values out of what an update stores or a document holds: a key out of its
+  object, an element out of its list (those after it moving up), at each path `match` matches that `test` takes. It
+  asks of what lies below an update's entries (what `$set`, `$setOnInsert`, `$max`, `$min`, `$push` and `$addToSet`
+  store, and each item `$each` adds), or of a document's values, its fields among them; never of a condition, nor of an
+  entry's own value, which the entry transforms change. Each value is asked once what it holds has been, without what
+  was taken from it, so one pass leaves nothing `test` would take:
+
+  ```ts
+  const empty = (site: ValueSite) => site.value === '' || (typeof site.value === 'object' && site.value !== null && Object.keys(site.value).length === 0);
+
+  serialize(removeValues(parseUpdate({ $set: { lines: [{ note: '', qty: 1 }, {}], meta: { a: { b: '' } } } }), () => true, empty));
+  // { $set: { lines: [{ qty: 1 }], meta: {} } }: `meta` itself is the entry's value, left to removeEntries or moveEntry
+  ```
+
+  An entry left empty stays (`{ $each: [] }` too). An object it changes is written back as a plain one, as `mapValues`
+  writes one. An element's path holds its index as read: a test reading indexes is asked of each as read, and a second
+  pass reads them anew. A pipeline is refused (`TransformRefused`), and so is a filter, a `TypeError`: taking an
+  operand out would change what it matches. As `mapValues` does, it visits a node a value shares once per place it
+  sits, so its work multiplies with the sharing.
 - `withoutOperator(tree, op | ops)` takes operator names only (`replaceClauses` drops clauses by a test). It refuses
   to empty an `$or` arm: dropping the arm would narrow the `$or`, keeping it empty would widen it to every row, and
   which was meant it can't tell. An `$and` arm, or the filter's top, left empty is no such question: `{}` matches what
   the operator's removal says.
+- The emptied-arm rule, shared by `replaceClauses` and `withoutOperator`: an arm is emptied where the walk took a
+  clause from it, directly or through an arm below it that it emptied, and what is left matches every row (no clause,
+  or only `$and`s and `$or`s whose every arm does, as `{ $and: [{}] }`). An arm it took nothing from stays as it was,
+  `{}` included, beside an arm it changed: `{ $nor: [{}, { a: 1 }] }` with `a` replaced keeps its `{}`. The rule reads
+  structure, not meaning: an `$or` with only one `{}` arm also matches every row, but a changed arm left holding one
+  isn't emptied (`{ $nor: [{ a: 1, $or: [{}, { b: 1 }] }] }` with `a` dropped gives `{ $nor: [{ $or: [{}, { b: 1 }] }] }`),
+  as in 3.1.0.
 - `flatten` lifts clauses and adds none: it never refuses a filter a parse took. It changes their order: the clauses
   it lifts follow the filter's own, and the `$and` arms it leaves go last, in one `$and`.
 - The projection algebra reads projections by path, a path covering what lies below it. Merging: both keeping, the
@@ -699,6 +756,40 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.3.0
+
+Additive: two parse options, read only where given, and one transform, beside one fix. Without them, every parse and
+transform gives exactly what 3.2.0 gave, but where the fix below says.
+
+- `parseUpdate(raw, { ignoreUndefined })` and `parseDocument(raw, { ignoreUndefined })` (`DocumentParseOptions`, new)
+  read a key holding `undefined` as absent, as the driver's `ignoreUndefined` writes the statement, but in a condition:
+  see Parsing. Read in the parse's one copy walk, which tells a condition from a stored value by the clause it sits in:
+  with no `undefined` in the statement, the option costs nothing measurable. Checked against mongod 8.0.17 and the
+  driver's own `ignoreUndefined: true`, row for row, over drawn statements, `Map`s among them, and refused where the
+  driver or mongod refuses (`test/mongod/ignore-undefined.spec.ts`). A tree read so keeps it
+  (`TreeOptions.ignoreUndefined`): `setEntry`, `moveEntry` and `mapValues` read what they add so too, and refuse an
+  entry's whole value, or a document's `_id`, left `undefined`. An option that is no boolean is a `TypeError`.
+- `parseUpdate(raw, { flatten })` (`FlattenTest`, new) reads objects `$set` and `$setOnInsert` write as the fields they
+  hold, in their place and order, before the paths are checked against one another: see Parsing. A key no path can
+  name, or digits but a record's key or a declared field, in an object it takes is refused. A `flatten` that is no function, or answers
+  anything but a boolean, is a `TypeError`.
+- `removeValues(tree, match, test)` (`RemoveTest`, new) takes keys and list elements out of what an update stores or a
+  document holds, children before what holds them, so one pass is stable: see Structural transforms. A document's
+  `_id` it would take is refused, as `mapValues` refuses one mapped to `undefined`. `mapValues` on a pipeline read with
+  `ignoreUndefined` keeps `undefined` in a constant it maps, as the parse reads a pipeline as given.
+- Fix: the emptied-arm rule of `replaceClauses` and `withoutOperator` counted an arm the walk took nothing from as
+  emptied when it held no clause, so a caller's own `{}` arm beside a changed one emptied its logical: 3.1.0 and 3.2.0
+  refused `{ $nor: [{}, { isFull: true }] }` and `{ $nor: [{ $or: [{}, { isFull: true }] }] }` with `isFull` replaced
+  (`A $nor arm left with no clause would match no row`), valid filters both. Now an arm is emptied only where the walk
+  took a clause from it, directly or through an arm below it that it emptied, and what is left matches every row; an
+  arm it took nothing from stays as it was, `{}` included. Still refused: a changed arm left holding only `$and`s or
+  `$or`s of such arms, as `withoutOperator({ $nor: [{ $and: [{}, { $expr: X }] }] }, '$expr')`. The one change of
+  shape, the same rows matched: `{ $or: [{ a: 1, b: 1 }, {}] }` with `a` dropped gives `{ $or: [{ b: 1 }, {}] }`, where
+  3.1.0 dropped the `$or` and gave `{}`. What a later call does with it can differ: `or()` with an empty filter returns
+  `{}`, so `or(parseFilter({ $text: … }), result)` gave `{}` in 3.1.0 and now refuses `$text` under `$or`
+  (`RefusedPlan`), and a check for no clauses now finds one. Without `{ and }`, both transforms mean what 3.1.0 meant everywhere, and give
+  what it gave but where an untouched `{}` arm sits beside a changed one (`test/parity-3.1.0.spec.ts`).
 
 ### Changes in 3.2.0
 

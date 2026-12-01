@@ -16,7 +16,7 @@ import { serializeDocumentNode } from './serialize.js';
  * `undefined`), and a field mapped to `undefined` is left out, but the row's `_id`, which is refused.
  */
 export function mapDocumentTree<TSchema>(document: DocumentTree<TSchema>, match: PathMatch, take: ValueTake, ignoreUndefined = false): DocumentTree<TSchema> {
-	const root = mapNode(document.root, match, take, ignoreUndefined) as DocumentTree['root'];
+	const root = mapNode(document.root, match, take, ignoreUndefined, 'root') as DocumentTree['root'];
 
 	if (root === document.root) return document;
 
@@ -27,19 +27,20 @@ export function mapDocumentTree<TSchema>(document: DocumentTree<TSchema>, match:
 	return { kind: 'item', root };
 }
 
-function mapNode(node: DocumentNode, match: PathMatch, take: ValueTake, ignoreUndefined: boolean): DocumentNode {
-	if (node.path.raw !== '' && matches(match, node.path)) {
+/** `node` with what `match` matches replaced; `place`, whether it is the document's root, the row's own `_id`, or below. */
+function mapNode(node: DocumentNode, match: PathMatch, take: ValueTake, ignoreUndefined: boolean, place: 'below' | 'root' | 'rowId' = 'below'): DocumentNode {
+	if (place !== 'root' && matches(match, node.path)) {
 		const given = serializeDocumentNode(node);
 		const value = takeValue(take, { context: RootContext, op: 'insert', path: node.path, role: 'stored', value: given });
 
-		if (ignoreUndefined && value === undefined && node.path.raw === '_id') throw new ClauseError('TransformRefused', '_id', 'The row\'s _id is mapped to undefined, which this document reads as no _id');
+		if (ignoreUndefined && value === undefined && place === 'rowId') throw new ClauseError('TransformRefused', '_id', 'The row\'s _id is mapped to undefined, which this document reads as no _id');
 
 		return Object.is(value, given) ? node : readNode(value, node.path, node.path.segments.map(segment => segment.text));
 	}
 
 	if (node.kind === 'object') {
 		const entries = mapList(node.entries, (entry) => {
-			const value = mapNode(entry.value, match, take, ignoreUndefined);
+			const value = mapNode(entry.value, match, take, ignoreUndefined, place === 'root' && entry.key === '_id' ? 'rowId' : 'below');
 
 			return value === entry.value ? entry : { key: entry.key, value };
 		});

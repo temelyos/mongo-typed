@@ -157,6 +157,9 @@ export function elementSpace(mapping: Mapping, from: FieldPath, to: FieldPath, p
 		resolve: resolve && ((at, text) => resolve([...prefix, ...at], text)),
 		rowsOf: path => [joinFieldPaths(from, path)],
 		translate: keepingValueKeys((path) => {
+			// An element's field named '' no whole path of an update can spell: the rename can't follow it there.
+			if (path.segments.some(segment => segment.text === '') && translate(joinFieldPaths(from, { field: '', raw: '', segments: [] }))) throw refused(path.raw, `The rename moves the list '${from.raw}', whose elements the clause reads by a field named ''`);
+
 			const moved = translate(joinFieldPaths(from, path));
 
 			if (!moved) return undefined;

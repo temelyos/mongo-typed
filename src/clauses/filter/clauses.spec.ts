@@ -50,7 +50,8 @@ function elementOrder(value: unknown, path: string): string[] {
 
 /** The base and key as a walk joins them: a key `''` below a base names the base (`joinFieldPaths`). */
 function joined(base: string | undefined, key: string): string {
-	return base === undefined || base === '' ? key : key === '' ? base : `${base}.${key}`;
+	// A field named '' is a segment of its own: below one, or named one, the path spells it.
+	return base === undefined ? key : `${base}.${key}`;
 }
 
 /**

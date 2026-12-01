@@ -349,10 +349,13 @@ function readsCollector(): { found: FilterReads, read: (clause: FilterClause, ba
 	const found: FilterReads = { isByName: false, isRebound: false, isUncheckable: false, isWholeRow: false, opaque: [], paths: [] };
 	const seen = new Set<string>();
 	const add = (path: FieldPath) => {
-		if (seen.has(path.raw)) return;
-		seen.add(path.raw);
+		// By its segments: the row's root and a field named '' both spell ''.
+		const key = `${path.segments.length}:${path.raw}`;
+
+		if (seen.has(key)) return;
+		seen.add(key);
 		found.paths.push(path);
-		if (path.raw === '') found.isWholeRow = true;
+		if (path.segments.length === 0) found.isWholeRow = true;
 	};
 	const read = (clause: FilterClause, base: FieldPath | undefined): void => {
 		if (clause.kind === 'field') {

@@ -38,7 +38,7 @@ function isRemoved(value: unknown, path: FieldPath, op: string, { match, test }:
 
 /** `document` without the values `removal` takes, its top-level fields among them. */
 export function removeDocumentValues<TSchema>(document: DocumentTree<TSchema>, removal: Removal): DocumentTree<TSchema> {
-	const root = removeNodes(document.root, removal) as DocumentTree['root'];
+	const root = removeNodes(document.root, removal, true) as DocumentTree['root'];
 
 	if (root === document.root) return document;
 
@@ -129,22 +129,22 @@ function removeItems(items: readonly unknown[], pathOf: (index: number) => Field
 }
 
 /** `node` without what it holds that `removal` takes; `node` itself isn't asked. */
-function removeNodes(node: DocumentNode, removal: Removal): DocumentNode {
+function removeNodes(node: DocumentNode, removal: Removal, isRoot = false): DocumentNode {
 	if (node.kind === 'value') return node;
 
-	const kept = (child: DocumentNode) => {
+	const kept = (child: DocumentNode, isRowId = false) => {
 		const next = removeNodes(child, removal);
 
 		if (!isRemoved(serializeDocumentNode(next), child.path, 'insert', removal)) return next;
 		// Without its _id, the row would take one the driver makes up.
-		if (child.path.raw === '_id') throw new ClauseError('TransformRefused', '_id', 'removeValues takes the row\'s _id, which a document keeps');
+		if (isRowId) throw new ClauseError('TransformRefused', '_id', 'removeValues takes the row\'s _id, which a document keeps');
 
 		return undefined;
 	};
 
 	if (node.kind === 'object') {
 		const entries = node.entries.flatMap((entry) => {
-			const value = kept(entry.value);
+			const value = kept(entry.value, isRoot && entry.key === '_id');
 
 			return value === undefined ? [] : [value === entry.value ? entry : { key: entry.key, value }];
 		});

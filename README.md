@@ -790,6 +790,13 @@ transform gives exactly what 3.2.0 gave, but where the fix below says.
   `{}`, so `or(parseFilter({ $text: … }), result)` gave `{}` in 3.1.0 and now refuses `$text` under `$or`
   (`RefusedPlan`), and a check for no clauses now finds one. Without `{ and }`, both transforms mean what 3.1.0 meant everywhere, and give
   what it gave but where an untouched `{}` arm sits beside a changed one (`test/parity-3.1.0.spec.ts`).
+- Fix: a field named `''` is a segment of its own, told from the row's root by its segments, never by its spelling.
+  Since 2.0, a path below one dropped it: the clauses of `{ '': { $elemMatch: { x: 1 } } }` read at `x`, so a matcher of
+  the top-level `x` reached into the element filter (`replaceClauses`, `mapValues`, and the queries' paths), and a
+  document's `{ '': { _id } }` read as the row's `_id`. Such a path now spells it (`.x`, segments `''` and `x`). A filter
+  on `''` no longer reads as reading the whole row (`filterReads`), and `mapValues` reaches a document's top-level
+  field `''`. `mapPaths` moving the list a `$pull` reads by an element field `''` is refused (`TransformRefused`): no
+  update path can spell it.
 
 ### Changes in 3.2.0
 

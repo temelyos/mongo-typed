@@ -2,9 +2,10 @@
  * 3.3.0 against 3.1.0 (its transforms vendored in reference/filters-3.1.0.ts), without `{ and }`: `replaceClauses` and
  * `withoutOperator` mean what 3.1.0 meant everywhere, by a meaning written by hand (the filter with each clause
  * replaced in its place, an `$or` with an arm matching every row matching every row, a `$nor` with one matching none).
- * They give 3.1.0's result and refusal, but where the emptied-arm rule now reads an arm the walk took nothing from as it
- * was: an untouched `{}` arm in a logical beside an arm the walk changes, which 3.1.0 counted as emptied, or an untouched
- * `$and` or `$or` of only such arms in a changed arm, which 3.1.0 counted as a clause left. The oracle says where.
+ * They give 3.1.0's result and refusal, but where the two emptied-arm rules, each walked by hand, part: 3.1.0 counted an
+ * untouched `{}` arm beside a changed one as emptied, and a changed arm left holding only untouched `$and`s or `$or`s
+ * of such arms (directly, or through `$and`s it changed) as a clause left; 3.3.0 keeps the first and empties the second.
+ * There the result is 3.3.0's rule walked by hand, exactly.
  */
 import fc from 'fast-check';
 import assert from 'node:assert/strict';
@@ -30,9 +31,14 @@ type Change = (key: string) => 'drop' | 'keep' | Raw;
 
 /** Where each transform changes: the clauses it replaces or drops, by key, and `$`-prefixed ones it drops. */
 interface Changes {
+	/** An `$or` arm emptied: the `$or` dropped (`replaceClauses`) or refused (`withoutOperator`). */
+	readonly emptiedOr: 'drop' | 'refuse',
 	readonly field: Change,
 	readonly operator: (key: string) => boolean
 }
+
+/** What a walk by hand gives: the filter, or a refusal by the emptied-arm rule. */
+const REFUSED = 'refused by the emptied-arm rule';
 
 type Raw = Record<string, unknown>;
 
@@ -47,26 +53,6 @@ function elementFilters(value: unknown): Raw[] {
 		...(isPlain(value['$not']) ? matched(value['$not']['$elemMatch']) : []),
 		...(Array.isArray(value['$all']) ? (value['$all'] as unknown[]).flatMap(item => (isPlain(item) ? matched(item['$elemMatch']) : [])) : [])
 	];
-}
-
-/**
- * Where the rule now differs from 3.1.0's in `raw`: a logical holding an untouched `{}` arm beside an arm `changes`
- * reaches, or a changed arm holding an untouched `$and` or `$or` of only arms matching every row.
- */
-function exceptionIn(raw: Raw, changes: Changes): boolean {
-	return Object.entries(raw).some(([key, value]) => {
-		if (logicalOps.has(key)) {
-			const arms = value as Raw[];
-			const touched = arms.map(arm => touches(arm, changes));
-			const isBeside = touched.includes(true) && arms.some((arm, index) => !touched[index] && Object.keys(arm).length === 0);
-			const isHeld = arms.some((arm, index) => touched[index] && Object.entries(arm).some(([inner, held]) => (inner === '$and' || inner === '$or') && !touches({ [inner]: held }, changes) && isVacuous({ [inner]: held })));
-
-			return isBeside || isHeld || arms.some(arm => exceptionIn(arm, changes));
-		}
-		if (key.startsWith('$')) return false;
-
-		return changes.field(key) === 'keep' && elementFilters(value).some(filter => exceptionIn(filter, changes));
-	});
 }
 
 function hashOf(text: string, seed: number): number {
@@ -105,8 +91,12 @@ function judged<TInput>(changesOf: (input: NoInfer<TInput>) => Changes, rawOf: (
 			if (outcome.kind === 'returned') assert.ok(isSameClause(meaning(outcome.value as Raw), expected), `${JSON.stringify(raw)} gave ${JSON.stringify(outcome.value)}, meaning ${textOf(meaning(outcome.value as Raw))} for ${textOf(expected)} (${run.old === outcome ? '3.1.0' : '3.3.0'})`);
 		}
 
-		const isApart = exceptionIn(raw, changes);
+		const byNew = walkedByHand(raw, changes, 'new');
+		const isApart = !isSameClause(walkedByHand(raw, changes, 'old'), byNew);
 
+		// Where they part, 3.3.0 gives its rule's result exactly, or its refusal; but for a parse's own refusals.
+		if (isApart && run.new.kind === 'returned') assert.ok(isSameClause(run.new.value, byNew), `${JSON.stringify(raw)} gave ${JSON.stringify(run.new.value)}, by hand ${JSON.stringify(byNew)}`);
+		if (isApart && run.new.kind === 'threw' && (run.new.error as { code?: unknown }).code === 'TransformRefused') assert.equal(byNew, REFUSED, `${JSON.stringify(raw)} refused, by hand ${JSON.stringify(byNew)}`);
 		if (isApart) {
 			const how = run.old.kind === 'threw' ? 'refused by 3.1.0 only' : run.new.kind === 'threw' ? 'refused by 3.3.0 only' : 'shaped apart';
 
@@ -225,6 +215,58 @@ function valueMeaning(value: unknown): unknown {
 	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === '$elemMatch' && isFilter(item) ? meaning(item) : valueMeaning(item)]));
 }
 
+/**
+ * `raw` walked by hand as the transform walks it, under 3.1.0's emptied-arm rule (`old`: an arm left with no clause is
+ * emptied, the walk having changed any arm of its logical) or 3.3.0's (`new`: an arm the walk changed that is left
+ * matching every row by its shape). Each clause changed in its place, element filters walked, an element filter left
+ * empty kept as `{}`.
+ */
+function walkedByHand(raw: Raw, changes: Changes, rule: 'new' | 'old'): Raw | typeof REFUSED {
+	const walk = (object: Raw): Raw => {
+		const result: Raw = {};
+
+		for (const [key, value] of Object.entries(object)) {
+			if (logicalOps.has(key)) {
+				const arms = value as Raw[];
+				const changed = arms.map(arm => touches(arm, changes));
+
+				if (!changed.includes(true)) {
+					result[key] = value;
+					continue;
+				}
+
+				const walked = arms.map(walk);
+				const isEmptied = walked.map((arm, index) => (rule === 'old' ? Object.keys(arm).length === 0 : changed[index]! && isVacuous(arm)));
+
+				if (isEmptied.includes(true)) {
+					if (key === '$nor' || (key === '$or' && changes.emptiedOr === 'refuse')) throw new Error(REFUSED);
+					if (key === '$or') continue;
+				}
+
+				const left = walked.filter((_, index) => !isEmptied[index]);
+
+				if (left.length > 0) result[key] = left;
+			} else if (key.startsWith('$')) {
+				if (!changes.operator(key)) result[key] = value;
+			} else {
+				const change = changes.field(key);
+
+				if (change === 'keep') result[key] = withElementFilters(value, walk);
+				else if (change !== 'drop') Object.assign(result, change);
+			}
+		}
+
+		return result;
+	};
+
+	try {
+		return walk(raw);
+	} catch (error) {
+		if ((error as Error).message === REFUSED) return REFUSED;
+		throw error;
+	}
+}
+
 /** `value` with each element filter it holds put through `map`. */
 function withElementFilters(value: unknown, map: (filter: Raw) => Raw): unknown {
 	if (!isPlain(value)) return value;
@@ -275,7 +317,7 @@ const withOperatorBeside = fc.tuple(
 	}
 });
 
-const UNTOUCHED = 'an untouched {} arm beside a changed arm, or an untouched $and/$or of only such arms in a changed arm';
+const UNTOUCHED = 'where the emptied-arm rules part: an untouched {} arm beside a changed arm, or a changed arm left holding only untouched $and/$or of such arms';
 
 /** The new function, its result's meaning checked on every run it returns on. */
 function meant<TInput>(run: (input: TInput) => Raw, changesOf: (input: NoInfer<TInput>) => Changes, rawOf: (input: NoInfer<TInput>) => Raw): (input: TInput) => Raw {
@@ -289,8 +331,21 @@ function meant<TInput>(run: (input: TInput) => Raw, changesOf: (input: NoInfer<T
 }
 
 describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave but where an untouched {} arm sits beside a changed one', () => {
+	it('locates a changed arm left holding only an untouched $and of {}, through an $and it changed', () => {
+		// Seed -1859981515 of the place cases: 3.1.0 keeps the $or's arm, which still holds a clause; 3.3.0 empties it.
+		const raw = { $or: [{ $and: [{ zM0: 0 }, { $and: [{}] }] }, { zOther: 1 }] };
+		const changes: Changes = { emptiedOr: 'drop', field: key => (key === 'zM0' ? 'drop' : 'keep'), operator: () => false };
+		const drop = () => null;
+
+		assert.deepEqual(serialize(replaceClauses310(parseFilter(raw), pathMatcher(['zM0']), drop)), { $or: [{ $and: [{ $and: [{}] }] }, { zOther: 1 }] });
+		assert.deepEqual(serialize(replaceClauses(parseFilter(raw), pathMatcher(['zM0']), drop)), {});
+		assert.deepEqual(walkedByHand(raw, changes, 'old'), { $or: [{ $and: [{ $and: [{}] }] }, { zOther: 1 }] });
+		assert.deepEqual(walkedByHand(raw, changes, 'new'), {});
+		assert.ok(isSameClause(meaning({}), meaning(replacedByHand(raw, changes))));
+	});
+
 	it('replaceClauses dropping, keeping and replacing drawn clauses, {} arms beside them', (context) => {
-		const changesOf = ({ seed }: { seed: number }): Changes => ({ field: rawReplacing(seed), operator: () => false });
+		const changesOf = ({ seed }: { seed: number }): Changes => ({ emptiedOr: 'drop', field: rawReplacing(seed), operator: () => false });
 		const rawOf = ({ raw }: { raw: Raw }) => raw;
 		const counts: Record<string, number> = {};
 		const report = differential(
@@ -313,6 +368,7 @@ describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave b
 			return serialize(transform(parseFilter(each.given), pathMatcher(each.paths), (_, site) => each.replace(site.path!.raw) as FilterClause | null | readonly FilterClause[])) as Raw;
 		};
 		const changesOf = (drawn: Parameters<typeof built>[0]): Changes => ({
+			emptiedOr: 'drop',
 			field: (key) => {
 				if (key === 'zDropped') return 'drop';
 
@@ -335,7 +391,7 @@ describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave b
 	});
 
 	it('withoutOperator, {} arms beside what it removes', (context) => {
-		const changesOf = ({ ops }: { ops: string[] }): Changes => ({ field: () => 'keep', operator: key => ops.includes(key) });
+		const changesOf = ({ ops }: { ops: string[] }): Changes => ({ emptiedOr: 'refuse', field: () => 'keep', operator: key => ops.includes(key) });
 		const rawOf = ({ raw }: { raw: Raw }) => raw;
 		const counts: Record<string, number> = {};
 		const report = differential(

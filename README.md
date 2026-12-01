@@ -343,7 +343,8 @@ would refuse.
 ### Transforms
 
 `mapValues(tree, match, map, options?)` and `mapValuesAsync(...)` replace each value at a path `match` matches: a
-filter's operands (its `$expr` constants with `{ expr: true }`), an update's stored values and every constant a pipeline
+filter's operands (with `{ expr: true }`, its `$expr` constants compared with a matched field, at any depth of the
+expression, list and named arguments alike), an update's stored values and every constant a pipeline
 stores, a document's values. A mapped value goes back as a constant, wrapped in `$literal` where it would read as an
 expression; a filter's value compared whole that would read as operators (a document with a `$` key) goes back under
 `$eq`, as does any document but a DBRef mapped into a `$pull`'s condition; a `$push` or `$addToSet` value that would
@@ -756,6 +757,23 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.3.1
+
+- Fix: `mapValues(tree, match, map, { expr: true })` reached an `$expr`'s constants only through list and single-argument
+  operators, so a comparison inside a named argument went unmapped: `$cond`'s object form (`if`, `then`, `else`),
+  `$switch` (each branch's `case` and `then`, `default`), `$let` (`vars`, `in`), `$filter` (`input`, `cond`, `limit`),
+  `$map` (`input`, `in`), `$reduce` (`input`, `initialValue`, `in`), and every other operator's named arguments
+  (`$convert`, `$function`'s `args`, `$getField`, `$zip`'s `inputs`, the date operators, ...). Each now reaches them, and
+  offers a constant there with the operator, path and context it has in list form:
+  `{ $cond: { if: { $eq: ['$account', id] }, ... } }` offers `id` as `{ $cond: [{ $eq: ['$account', id] }, ...] }`
+  does. An argument that isn't evaluated (`$function`'s `body`, `$sortArray`'s `sortBy`, `as`) is kept. Where `$let`,
+  `$map` or `$filter` rebinds `CURRENT`, a `'$path'` (or `'$$CURRENT.path'`) reads the bound value, not the row, so only
+  `'$$ROOT.path'` pairs there. A comparison on the other side of a matched one, which the walk skipped, is reached
+  too: `{ $eq: ['$flag', { $eq: ['$account', id] }] }` with both fields matched. Still out of reach: a constant bound
+  to a variable and compared later (`$let: { vars: { x: id }, in: { $eq: ['$account', '$$x'] } }`), one compared
+  through a computed value (`{ $eq: ['$account', { $cond: [c, id, other] }] }`), and a field read through a variable
+  (`'$$this.account'`). The same tree still comes back when nothing changes.
 
 ### Changes in 3.3.0
 

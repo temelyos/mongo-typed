@@ -15,13 +15,14 @@ type Fields = Readonly<Record<string, unknown>>;
 
 /**
  * How strictly two values are compared:
- * - `bson`, as MongoDB compares them: numbers by value whatever their width, an object's keys in order, strings by a
- *   collation's `equals` when given;
+ * - `bson`, as MongoDB compares them: numbers by value whatever their width, an object's keys in order (a `Map` as the
+ *   document of its entries), strings by a collation's `equals` when given;
  * - `sent`, as `bson`, each value as the driver sends it: `undefined` as null, its `ignoreUndefined` off by default;
+ * - `sentOmitting`, as `sent`, but a key holding `undefined` left out, as bson writes a DBRef's fields at any depth;
  * - `value`, as one value read in memory: deep, an object's keys in any order, a key holding `undefined` as absent;
  * - `write`, as what a store keeps: BSON types (`1` and `Long(1)` differ), prototypes and key order all count.
  */
-type Strictness = 'bson' | 'sent' | 'value' | 'write';
+type Strictness = 'bson' | 'sent' | 'sentOmitting' | 'value' | 'write';
 
 /**
  * How two values of one BSON class compare, as mongod compares them, by every part it compares: for each class whose
@@ -51,7 +52,8 @@ const bsonRules: Readonly<Record<string, BsonRule>> = {
 		isShaped: value => typeof value['code'] === 'string'
 	},
 	DBRef: {
-		compare: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'] ?? {}, b['fields'] ?? {}, strictness),
+		// bson writes a DBRef's fields with its `ignoreUndefined` on, whatever the driver's.
+		compare: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'] ?? {}, b['fields'] ?? {}, strictness === 'sent' ? 'sentOmitting' : strictness),
 		isShaped: value => typeof value['collection'] === 'string' && value['oid'] !== undefined && (value['db'] === undefined || typeof value['db'] === 'string')
 	},
 	// No fields: every value of one is the same.
@@ -72,10 +74,21 @@ function binaryOf(value: Fields): undefined | { bytes: Uint8Array, subType: numb
 	return { bytes: buffer.subarray(0, position), subType };
 }
 
+/** The fields of `value` as a document, in order: a plain object's, or but for `value` and `write` a `Map`'s; `undefined` for anything else. */
+function documentEntries(value: object, strictness: Strictness): [string, unknown][] | undefined {
+	const entries = isPlainObject(value)
+		? Object.keys(value).map((key): [string, unknown] => [key, value[key]])
+		: value instanceof Map && strictness !== 'value' && strictness !== 'write' ? [...value].map(([key, item]): [string, unknown] => [String(key), item]) : undefined;
+
+	return strictness === 'sentOmitting' ? entries?.filter(([, item]) => item !== undefined) : entries;
+}
+
 function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEquals): boolean {
+	const isSent = strictness === 'sent' || strictness === 'sentOmitting';
+
 	// The driver sends undefined as null: one is the same as the other, and as nothing else.
-	if (strictness === 'sent' && (a === undefined || b === undefined)) return (a ?? null) === (b ?? null);
-	if (strictness === 'bson' || strictness === 'sent') {
+	if (isSent && (a === undefined || b === undefined)) return (a ?? null) === (b ?? null);
+	if (strictness === 'bson' || isSent) {
 		if (equals && typeof a === 'string' && typeof b === 'string') return equals(a, b);
 
 		// mongod compares numbers by value whatever their width: 1, Long(1), Double(1) and Decimal128('1.0') are one.
@@ -89,20 +102,22 @@ function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEqu
 	if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => isSame(value, b[index], strictness, equals));
 	if (strictness === 'write' && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
 
-	if (isPlainObject(a) || isPlainObject(b)) {
+	if (strictness === 'value' && (isPlainObject(a) || isPlainObject(b))) {
 		if (!isPlainObject(a) || !isPlainObject(b)) return false;
 
-		if (strictness === 'value') {
-			const keys = Object.keys(a).filter(key => a[key] !== undefined);
-			const others = Object.keys(b).filter(key => b[key] !== undefined);
+		const keys = Object.keys(a).filter(key => a[key] !== undefined);
+		const others = Object.keys(b).filter(key => b[key] !== undefined);
 
-			return keys.length === others.length && keys.every(key => Object.hasOwn(b, key) && isSame(a[key], b[key], strictness));
-		}
+		return keys.length === others.length && keys.every(key => Object.hasOwn(b, key) && isSame(a[key], b[key], strictness));
+	}
 
-		const keys = Object.keys(a);
-		const others = Object.keys(b);
+	const left = documentEntries(a, strictness);
+	const right = documentEntries(b, strictness);
 
-		return keys.length === others.length && keys.every((key, index) => key === others[index] && isSame(a[key], b[key], strictness, equals));
+	if (left || right) {
+		if (!left || !right) return false;
+
+		return left.length === right.length && left.every(([key, value], index) => key === right[index]![0] && isSame(value, right[index]![1], strictness, equals));
 	}
 
 	return isSameLeaf(a, b, strictness);
@@ -110,8 +125,9 @@ function isSame(a: unknown, b: unknown, strictness: Strictness, equals?: BsonEqu
 
 /**
  * Whether `a` and `b` are one value as MongoDB compares them: numbers exactly by value, whatever their BSON width; an
- * object's keys in order, so `{ p, q }` and `{ q, p }` differ; dates by time; regexes by source and flags; bytes by
- * content; values of one class by their `equals`; and two strings by `equals`, the collection's collation, when given.
+ * object's keys in order, so `{ p, q }` and `{ q, p }` differ, a `Map` read as the document of its entries; dates by
+ * time; regexes by source and flags; bytes by content; values of one class by their `equals`; and two strings by
+ * `equals`, the collection's collation, when given.
  */
 export function isSameBson(a: unknown, b: unknown, equals?: BsonEquals): boolean {
 	return isSame(a, b, 'bson', equals);
@@ -151,7 +167,8 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 
 /**
  * Whether `a` and `b` reach mongod as one value: `isSameBson` of what the driver sends, `undefined` sent as null
- * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another.
+ * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another. A DBRef's fields are the exception: bson leaves a key holding `undefined` out of
+ * them, so there `{ x: undefined }` and `{}` are one and `{ x: null }` another.
  */
 export function isSameSent(a: unknown, b: unknown, equals?: BsonEquals): boolean {
 	return isSame(a, b, 'sent', equals);

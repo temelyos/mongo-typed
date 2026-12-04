@@ -186,7 +186,7 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundEight(),
 		...roundNine(),
 		...roundTen(),
-		...roundEleven()
+		...roundEleven(bson)
 	];
 }
 
@@ -218,8 +218,14 @@ function roundEight(): ProbeCase[] {
 	];
 }
 
-/** An upsert's seed of `undefined`, which the driver sends as `null`, in each form `mongoSeed` reads, mixed with `null` too. */
-function roundEleven(): ProbeCase[] {
+/**
+ * An upsert's seed of `undefined`, which the driver sends as `null`, in each form `mongoSeed` reads, mixed with `null` too;
+ * in a DBRef's fields, which bson writes without it; and seeds compared as sent: `Map`s, and a `BSONRegExp`.
+ */
+function roundEleven(bson: any): ProbeCase[] {
+	const { BSONRegExp, DBRef, ObjectId } = bson;
+	const id = new ObjectId('64b7f0000000000000000001');
+	const ref = (fields?: object) => new DBRef('c', id, undefined, fields);
 	const seeds: [string, unknown][] = [
 		['undefined', { name: undefined }],
 		['$eq undefined', { name: { $eq: undefined } }],
@@ -242,7 +248,26 @@ function roundEleven(): ProbeCase[] {
 		['$in of objects holding undefined and null', { a: { $in: [{ b: undefined }, { b: null }] } }],
 		['$in of lists holding undefined and null', { a: { $in: [[undefined], [null]] } }],
 		['$or of objects holding undefined and null', { $or: [{ a: { b: undefined } }, { a: { b: null } }] }],
-		['$in of an object holding undefined and an empty one', { a: { $in: [{ b: undefined }, {}] } }]
+		['$in of an object holding undefined and an empty one', { a: { $in: [{ b: undefined }, {}] } }],
+		['$eq null beside a $in of undefined and null', { name: { $eq: null, $in: [undefined, null] } }],
+		['$all of null beside a $in of undefined and null', { name: { $all: [null], $in: [undefined, null] } }],
+		['$or of undefined and null beside a pin of its path', { $or: [{ name: undefined }, { name: null }], name: null }],
+		['a $in of undefined and null beside a path below it', { 'a': { $in: [undefined, null] }, 'a.b': 1 }],
+		['a DBRef field undefined', { a: ref({ x: undefined }) }],
+		['$in of DBRefs, a field undefined and null', { a: { $in: [ref({ x: undefined }), ref({ x: null })] } }],
+		['$or of DBRefs, a field undefined and null', { $or: [{ a: ref({ x: undefined }) }, { a: ref({ x: null }) }] }],
+		['$in of DBRefs, a field undefined and none', { a: { $in: [ref({ x: undefined }), ref()] } }],
+		['$in of DBRefs, a nested field undefined and none', { a: { $in: [ref({ x: { y: undefined } }), ref({ x: {} })] } }],
+		['$in of DBRefs, a field holding a list of undefined and of null', { a: { $in: [ref({ x: [undefined] }), ref({ x: [null] })] } }],
+		['$in of two equal Maps', { a: { $in: [new Map([['b', 1]]), new Map([['b', 1]])] } }],
+		['$in of Maps holding undefined and null', { a: { $in: [new Map([['b', undefined]]), new Map([['b', null]])] } }],
+		['$in of a Map holding undefined and an object holding null', { a: { $in: [new Map([['b', undefined]]), { b: null }] } }],
+		// eslint-disable-next-line perfectionist/sort-maps -- The two orders are what is probed.
+		['$in of Maps of one entries in two orders', { a: { $in: [new Map([['b', 1], ['c', 2]]), new Map([['c', 2], ['b', 1]])] } }],
+		['a BSONRegExp', { a: new BSONRegExp('a', 'i') }],
+		['$in of a BSONRegExp', { a: { $in: [new BSONRegExp('a', 'i')] } }],
+		['$all of a BSONRegExp', { a: { $all: [new BSONRegExp('a', 'i')] } }],
+		['$or of a BSONRegExp twice', { $or: [{ a: new BSONRegExp('a', 'i') }, { a: new BSONRegExp('a', 'i') }] }]
 	];
 
 	return seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name: `undefined sent as null: ${name}`, raw }));

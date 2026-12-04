@@ -15,7 +15,7 @@ import type { AskedProbe, MongodAnswer } from './ask.js';
 
 import { equalityPins, isClauseError, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, writes } from '../../src/clauses/index.js';
 import { isSameClause } from '../../src/testing/index.js';
-import { askAll } from './ask.js';
+import { askAll, asSent } from './ask.js';
 import { startMongod } from './mongod.js';
 
 type Answer = { code: ClauseErrorCode, error: string } | { ok: unknown };
@@ -132,7 +132,7 @@ function rowAfter(pipeline: unknown): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(row).filter(([key]) => !removed.has(key) && (!isWhole || key === '_id')));
 }
 
-/** The row an upsert into an empty collection seeds from `filter`, built from its pins. */
+/** The row an upsert into an empty collection seeds from `filter`, built from its pins, a BSON value or `Map` as sent ({@link asSent}). */
 function seededRow(filter: unknown): Record<string, unknown> {
 	const row: Record<string, unknown> = {};
 
@@ -141,7 +141,7 @@ function seededRow(filter: unknown): Record<string, unknown> {
 		let at = row;
 
 		for (const segment of segments.slice(0, -1)) at = (at[segment] ??= {}) as Record<string, unknown>;
-		at[segments.at(-1)!] = value;
+		at[segments.at(-1)!] = asSent(value);
 	}
 
 	delete row['_id'];

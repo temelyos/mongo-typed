@@ -172,6 +172,41 @@ describe('upsert seeds', () => {
 		}
 	});
 
+	it('refuses a $in of undefined and null beside another pin of its path, as mongod does', () => {
+		for (const filter of [{ name: { $eq: null, $in: [undefined, null] } }, { name: { $all: [null], $in: [undefined, null] } }, { 'a': { $in: [undefined, null] }, 'a.b': 1 }]) {
+			assert.throws(() => seeds(filter), { code: 'MatchedTwice' }, JSON.stringify(filter, (_, value: unknown) => value ?? 'undefined'));
+		}
+	});
+
+	it('reads a DBRef\'s fields as bson writes them: a key holding undefined left out, a list\'s undefined a null', () => {
+		const ref = (fields: object) => Object.assign(Object.create(Object.defineProperty({}, '_bsontype', { value: 'DBRef' })) as object, { collection: 'c', fields, oid: 1 });
+		const first = ref({ x: undefined });
+
+		assert.deepEqual(seeds({ a: { $in: [first, ref({ x: null })] } }), []);
+		assert.deepEqual(seeds({ $or: [{ a: first }, { a: ref({ x: null }) }] }), []);
+		assert.deepEqual(seeds({ a: { $in: [first, ref({})] } }), [['a', first]]);
+		assert.equal(seeds({ a: { $in: [ref({ x: { y: undefined } }), ref({ x: {} })] } }).length, 1);
+		assert.equal(seeds({ a: { $in: [ref({ x: [undefined] }), ref({ x: [null] })] } }).length, 1);
+		// Kept as it is: sent, it is the DBRef mongod seeds.
+		assert.equal(seeds({ a: first })[0]![1], first);
+	});
+
+	it('reads a Map as the document of its entries, as the driver sends it', () => {
+		assert.deepEqual(seeds({ a: { $in: [new Map([['b', 1]]), new Map([['b', 1]])] } }), [['a', new Map([['b', 1]])]]);
+		assert.deepEqual(seeds({ a: { $in: [new Map([['b', undefined]]), new Map([['b', null]])] } }), [['a', new Map([['b', null]])]]);
+		assert.deepEqual(seeds({ a: { $in: [new Map([['b', undefined]]), { b: null }] } }), [['a', new Map([['b', null]])]]);
+		// eslint-disable-next-line perfectionist/sort-maps -- One document's keys in two orders.
+		assert.deepEqual(seeds({ a: { $in: [new Map([['b', 1], ['c', 2]]), new Map([['c', 2], ['b', 1]])] } }), []);
+	});
+
+	it('seeds nothing from a BSONRegExp, as from a RegExp', () => {
+		const regex = () => Object.assign(Object.create(Object.defineProperty({}, '_bsontype', { value: 'BSONRegExp' })) as object, { options: 'i', pattern: 'a' });
+
+		for (const filter of [{ a: regex() }, { a: { $in: [regex()] } }, { a: { $all: [regex()] } }, { $or: [{ a: regex() }, { a: regex() }] }]) {
+			assert.deepEqual(seeds(filter), [], JSON.stringify(filter));
+		}
+	});
+
 	it('hands out the tree\'s own value where it holds no undefined, a copy where it does', () => {
 		const shared = { b: undefined };
 		const filter = parseFilter({ a: { b: 1, c: [2] }, d: { $in: [{ e: shared, f: shared }] } });
@@ -182,6 +217,12 @@ describe('upsert seeds', () => {
 		assert.deepEqual(d!.value, { e: { b: null }, f: { b: null } });
 		assert.equal((d!.value as { e: object }).e, (d!.value as { f: object }).f);
 		assert.deepEqual(serialize(filter), { a: { b: 1, c: [2] }, d: { $in: [{ e: { b: undefined }, f: { b: undefined } }] } });
+	});
+
+	it('keeps a BSON value as it is, an undefined in a Code\'s scope too', () => {
+		const code = Object.assign(Object.create(Object.defineProperty({}, '_bsontype', { value: 'Code' })) as object, { code: 'x', scope: { y: undefined } });
+
+		assert.equal(seeds({ a: code })[0]![1], code);
 	});
 
 	it('leaves everyRow and topLevel as they were: an undefined pins nothing there', () => {

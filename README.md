@@ -775,7 +775,9 @@ Needs `fast-check` (an optional peer).
   to a variable and compared later (`$let: { vars: { x: id }, in: { $eq: ['$account', '$$x'] } }`), one compared
   through a computed value (`{ $eq: ['$account', { $cond: [c, id, other] }] }`), and a field read through a variable
   (`'$$this.account'`), or under any rebinding of `CURRENT`, even `vars: { CURRENT: '$$ROOT' }`, which pairs nothing
-  there rather than guess. The same tree still comes back when nothing changes.
+  there rather than guess. The same tree still comes back when nothing changes. A constant document read from a `Map`
+  is offered as a plain object, so digit-like keys come first; mapped, it is written back in that order, which a whole
+  comparison with a stored document of the other order no longer matches.
 - Fix: `mapValues` with `{ expr: true }` offered a constant only from a value or a `$literal`, and walked only `$in`'s
   right-hand list item by item, so a bare list or document of constants compared with a matched field was never
   offered: `{ $eq: ['$accounts', [x, y]] }`, `{ $ne: ['$subject', { id, namespace: 'n' }] }`,

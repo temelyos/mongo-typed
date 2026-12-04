@@ -247,7 +247,10 @@ export function isUpdateTree(value: unknown): value is UpdateTree {
 /**
  * `tree` with each value at a path `match` matches replaced by `map`'s result:
  * - a filter's operands: a value given bare, `$eq`, `$ne`, the ranges, each item of `$in`, `$nin` and `$all`, through
- *   `$not` and `$elemMatch`; its `$expr` constants compared with a matched field, with `{ expr: true }`;
+ *   `$not` and `$elemMatch`; with `{ expr: true }`, its `$expr` constants compared with a matched field, at any depth,
+ *   named arguments too (`$cond`'s `if`, `$switch`'s branches, `$let`'s `vars` and `in`, ...), but not where `$let`,
+ *   `$map` or `$filter` rebinds `CURRENT`, nor a constant a variable binds; a list or document of nothing but constants
+ *   is offered whole, as its `$literal` would be (`$in`'s list item by item);
  * - an update's stored values (`$set`, `$setOnInsert`, `$max`, `$min`, each `$push`/`$addToSet` element), `$pull`'s and
  *   `$pullAll`'s operands, its array filters', and every constant a pipeline stores (see `storedValues`);
  * - a document's values.

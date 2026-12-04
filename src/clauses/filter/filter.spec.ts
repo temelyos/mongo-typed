@@ -1,10 +1,13 @@
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { ClauseErrorCode } from '../errors.js';
+import type { ValueSite } from '../sites.js';
 
-import { isSameClause } from '../../testing/index.js';
-import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, mapPaths, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
+import { arbExpression, cloneClause, isSameClause } from '../../testing/index.js';
+import { and, canonical, comparisons, equalityPins, fieldConditions, filterReads, isFilterTree, mapPaths, mapValues, opaqueNodes, or, parseFilter, parseUpdate, pathMatcher, pinnedId, serialize } from '../index.js';
+import { isPlainObject } from '../shared/objects.js';
 import { serializeFilter } from './serialize.js';
 
 function refuses(filter: unknown, code: ClauseErrorCode): void {
@@ -260,6 +263,250 @@ describe('mapValues() on a filter', () => {
 
 		assert.ok(Object.hasOwn(mapped.name.$in[0]!, '__proto__'));
 		assert.equal(Object.getPrototypeOf(mapped.name.$in[0]), Object.prototype);
+	});
+});
+
+/** A constant an `$expr` reads as one: a scalar, or a bare list or document of them, nested. */
+const arbConstant: fc.Arbitrary<unknown> = fc.letrec<{ value: unknown }>(tie => ({
+	value: fc.oneof(
+		{ depthSize: 'small', maxDepth: 2 },
+		fc.oneof(fc.string({ maxLength: 3 }).filter(text => !text.startsWith('$')), fc.integer(), fc.boolean(), fc.constant(null)),
+		fc.array(tie('value'), { maxLength: 2 }),
+		fc.dictionary(fc.constantFrom('id', 'namespace', 'qty'), tie('value'), { maxKeys: 2 })
+	)
+})).value;
+const COMPARISON_OPERATORS = ['$eq', '$ne', '$gt', '$gte', '$lt', '$lte', '$cmp', '$in'] as const;
+const fieldRefs = fc.constantFrom('$account', '$owner.name', '$$ROOT.total', '$$CURRENT.account');
+
+/** `value` with `!` after each string in it, at any depth. */
+function bang(value: unknown): unknown {
+	if (typeof value === 'string') return `${value}!`;
+	if (Array.isArray(value)) return value.map(bang);
+
+	return isPlainObject(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, bang(item)])) : value;
+}
+
+describe('mapValues() on an $expr\'s named arguments', () => {
+	/** `value` with each string in it, at any depth, upper-cased. */
+	const deepUpper = (value: unknown): unknown => (typeof value === 'string' ? value.toUpperCase() : Array.isArray(value) ? value.map(deepUpper) : isPlainObject(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepUpper(item)])) : value);
+
+	/** Each site offered, as `[op, path, logical steps, value]`, and the filter mapped by `deepUpper`. */
+	function offered(raw: object, paths: readonly string[] = ['account', 'owner']): { mapped: unknown, sites: [string, string, string, unknown][] } {
+		const sites: [string, string, string, unknown][] = [];
+		const mapped = mapValues(parseFilter(raw), pathMatcher(paths), (site: ValueSite) => {
+			sites.push([site.op, site.path.raw, site.context.logical.join('/'), site.value]);
+			return deepUpper(site.value);
+		}, { expr: true });
+
+		return { mapped: serialize(mapped), sites };
+	}
+
+	it('reaches $cond\'s if, then and else, as its list form does', () => {
+		const comparison = { $eq: ['$account', 'a'] };
+		const then = { $in: ['$owner', ['b', 'c']] };
+		const otherwise = { $lt: ['$$ROOT.account', 'd'] };
+		const named = offered({ $or: [{ $expr: { $cond: { else: otherwise, if: comparison, then } } }, { x: 1 }] });
+		const list = offered({ $or: [{ $expr: { $cond: [comparison, then, otherwise] } }, { x: 1 }] });
+
+		assert.deepEqual(named.sites, [['$lt', 'account', 'or', 'd'], ['$eq', 'account', 'or', 'a'], ['$in', 'owner', 'or', 'b'], ['$in', 'owner', 'or', 'c']]);
+		assert.deepEqual(named.sites.toSorted(), list.sites.toSorted());
+		assert.deepEqual(named.mapped, { $or: [{ $expr: { $cond: { else: { $lt: ['$$ROOT.account', 'D'] }, if: { $eq: ['$account', 'A'] }, then: { $in: ['$owner', ['B', 'C']] } } } }, { x: 1 }] });
+	});
+
+	it('reaches $switch\'s branches, case and then, and its default', () => {
+		const { mapped, sites } = offered({ $expr: { $switch: { branches: [{ case: { $eq: ['$account', 'a'] }, then: { $gt: ['$owner', 'b'] } }, { case: false, then: 'kept' }], default: { $ne: ['c', '$account'] } } } });
+
+		assert.deepEqual(sites, [['$eq', 'account', '', 'a'], ['$gt', 'owner', '', 'b'], ['$ne', 'account', '', 'c']]);
+		assert.deepEqual(mapped, { $expr: { $switch: { branches: [{ case: { $eq: ['$account', 'A'] }, then: { $gt: ['$owner', 'B'] } }, { case: false, then: 'kept' }], default: { $ne: ['C', '$account'] } } } });
+	});
+
+	it('reaches $let\'s vars and in, but not a constant a variable binds', () => {
+		const { mapped, sites } = offered({ $expr: { $let: { in: { $and: ['$$isMine', { $ne: ['$owner', 'b'] }, { $eq: ['$account', '$$bound'] }] }, vars: { bound: 'k', isMine: { $eq: ['$account', 'a'] } } } } });
+
+		assert.deepEqual(sites, [['$ne', 'owner', '', 'b'], ['$eq', 'account', '', 'a']]);
+		assert.deepEqual(mapped, { $expr: { $let: { in: { $and: ['$$isMine', { $ne: ['$owner', 'B'] }, { $eq: ['$account', '$$bound'] }] }, vars: { bound: 'k', isMine: { $eq: ['$account', 'A'] } } } } });
+	});
+
+	it('reaches $filter\'s input, cond and limit, and $map\'s input and in', () => {
+		const filter = offered({ $expr: { $filter: { cond: { $and: [{ $eq: ['$$this.qty', 'q'] }, { $eq: ['$owner', 'b'] }] }, input: { $concatArrays: ['$lines', [{ $eq: ['$account', 'a'] }]] }, limit: { $cond: [{ $eq: ['$account', 'c'] }, 1, 2] } } } });
+
+		assert.deepEqual(filter.sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a'], ['$eq', 'account', '', 'c']]);
+
+		const map = offered({ $expr: { $anyElementTrue: [{ $map: { as: 'line', in: { $eq: ['$owner', 'b'] }, input: { $cond: { else: [], if: { $eq: ['$account', 'a'] }, then: '$lines' } } } }] } });
+
+		assert.deepEqual(map.sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a']]);
+		assert.deepEqual(map.mapped, { $expr: { $anyElementTrue: [{ $map: { as: 'line', in: { $eq: ['$owner', 'B'] }, input: { $cond: { else: [], if: { $eq: ['$account', 'A'] }, then: '$lines' } } } }] } });
+	});
+
+	it('reaches $reduce\'s input, initialValue and in', () => {
+		const { mapped, sites } = offered({ $expr: { $reduce: { in: { $or: ['$$value', { $eq: ['$owner', 'b'] }] }, initialValue: { $eq: ['$account', 'a'] }, input: { $ifNull: ['$lines', [{ $gte: ['$account', 'c'] }]] } } } });
+
+		assert.deepEqual(sites, [['$eq', 'owner', '', 'b'], ['$eq', 'account', '', 'a'], ['$gte', 'account', '', 'c']]);
+		assert.deepEqual(mapped, { $expr: { $reduce: { in: { $or: ['$$value', { $eq: ['$owner', 'B'] }] }, initialValue: { $eq: ['$account', 'A'] }, input: { $ifNull: ['$lines', [{ $gte: ['$account', 'C'] }]] } } } });
+	});
+
+	it('reaches every other operator\'s named arguments, a list among them, and keeps those not evaluated', () => {
+		const body = 'function (x) { return x; }';
+		const { mapped, sites } = offered({ $expr: { $and: [
+			{ $convert: { input: { $eq: ['$account', 'a'] }, onNull: { $eq: ['$owner', 'b'] }, to: 'bool' } },
+			{ $function: { args: [{ $eq: ['$account', 'c'] }], body, lang: 'js' } },
+			{ $getField: { field: 'x', input: { $cond: { else: {}, if: { $eq: ['$owner', 'd'] }, then: { x: true } } } } },
+			{ $anyElementTrue: { $zip: { inputs: [[{ $eq: ['$account', 'e'] }]] } } },
+			{ $first: { $sortArray: { input: [{ $eq: ['$owner', 'f'] }], sortBy: 1 } } }
+		] } });
+
+		assert.deepEqual(sites.map(([, , , value]) => value), ['a', 'b', 'c', 'd', 'e', 'f']);
+		assert.deepEqual((mapped as { $expr: { $and: { $function?: { body: string } }[] } }).$expr.$and[1]!.$function!.body, body);
+	});
+
+	it('pairs no $path where $let, $map or $filter rebinds CURRENT; $$ROOT still pairs', () => {
+		const rebound = [
+			{ $let: { in: { $and: [{ $eq: ['$account', 'x'] }, { $eq: ['$$CURRENT.account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, vars: { CURRENT: '$sub' } } },
+			{ $anyElementTrue: { $map: { as: 'CURRENT', in: { $or: [{ $eq: ['$account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, input: '$lines' } } },
+			{ $size: { $filter: { as: 'CURRENT', cond: { $or: [{ $eq: ['$account', 'x'] }, { $eq: ['$$ROOT.account', 'a'] }] }, input: '$lines' } } }
+		];
+
+		for (const expression of rebound) {
+			assert.deepEqual(offered({ $expr: expression }).sites, [['$eq', 'account', '', 'a']], JSON.stringify(expression));
+		}
+
+		const outside = offered({ $expr: { $let: { in: true, vars: { CURRENT: { $eq: ['$account', 'a'] } } } } });
+
+		assert.deepEqual(outside.sites, [['$eq', 'account', '', 'a']], 'a binding reads the scope outside');
+	});
+
+	it('reaches a comparison on the other side of a matched one', () => {
+		const { mapped, sites } = offered({ $expr: { $eq: ['$account', { $cond: { else: 'a', if: { $eq: ['$owner', 'b'] }, then: 'c' } }] } });
+
+		assert.deepEqual(sites, [['$eq', 'owner', '', 'b']]);
+		assert.deepEqual(mapped, { $expr: { $eq: ['$account', { $cond: { else: 'a', if: { $eq: ['$owner', 'B'] }, then: 'c' } }] } });
+		assert.deepEqual(offered({ $expr: { $in: ['$account', [{ $cond: [{ $eq: ['$owner', 'b'] }, 'c', 'd'] }]] } }).sites, [['$eq', 'owner', '', 'b']]);
+	});
+
+	it('offers a bare list or document of constants whole, as its $literal would be', () => {
+		const accounts = offered({ $expr: { $eq: ['$accounts', ['x', 'y']] } }, ['accounts']);
+
+		assert.deepEqual(accounts.sites, [['$eq', 'accounts', '', ['x', 'y']]]);
+		assert.deepEqual(accounts.mapped, { $expr: { $eq: ['$accounts', ['X', 'Y']] } });
+
+		const subject = offered({ $expr: { $ne: ['$subject', { id: 's', namespace: 'n' }] } }, ['subject']);
+
+		assert.deepEqual(subject.sites, [['$ne', 'subject', '', { id: 's', namespace: 'n' }]]);
+		assert.deepEqual(subject.mapped, { $expr: { $ne: ['$subject', { id: 'S', namespace: 'N' }] } });
+
+		const listed = offered({ $expr: { $in: ['$subject', [{ id: 's', namespace: 'n' }]] } }, ['subject']);
+
+		assert.deepEqual(listed.sites, [['$in', 'subject', '', { id: 's', namespace: 'n' }]], '$in\'s list item by item, each whole');
+		assert.deepEqual(listed.mapped, { $expr: { $in: ['$subject', [{ id: 'S', namespace: 'N' }]] } });
+
+		const meta = offered({ $expr: { $ne: ['$meta', { label: 'u', owner: 'u' }] } }, ['meta']);
+
+		assert.deepEqual(meta.sites, [['$ne', 'meta', '', { label: 'u', owner: 'u' }]]);
+		assert.deepEqual(meta.mapped, { $expr: { $ne: ['$meta', { label: 'U', owner: 'U' }] } });
+
+		const lines = offered({ $expr: { $in: [{ product: 'p', qty: 1 }, '$lines'] } }, ['lines']);
+
+		assert.deepEqual(lines.sites, [['$in', 'lines', '', { product: 'p', qty: 1 }]]);
+		assert.deepEqual(lines.mapped, { $expr: { $in: [{ product: 'P', qty: 1 }, '$lines'] } });
+
+		const nested = offered({ $expr: { $gte: [[['x'], { at: [1, 'y'] }], '$$ROOT.accounts'] } }, ['accounts']);
+
+		assert.deepEqual(nested.sites, [['$gte', 'accounts', '', [['x'], { at: [1, 'y'] }]]]);
+		assert.deepEqual(nested.mapped, { $expr: { $gte: [[['X'], { at: [1, 'Y'] }], '$$ROOT.accounts'] } });
+	});
+
+	it('writes a mapped list or document back as a constant, in $literal where it would read as an expression', () => {
+		const filter = parseFilter({ $expr: { $eq: ['$accounts', ['x']] } });
+		const mapped = (value: unknown) => serialize(mapValues(filter, pathMatcher(['accounts']), () => value, { expr: true }));
+
+		assert.deepEqual(mapped(['y', { id: 'z' }]), { $expr: { $eq: ['$accounts', ['y', { id: 'z' }]] } });
+		assert.deepEqual(mapped(['$y']), { $expr: { $eq: ['$accounts', { $literal: ['$y'] }] } });
+		assert.deepEqual(mapped({ 'a.b': 1 }), { $expr: { $eq: ['$accounts', { $literal: { 'a.b': 1 } }] } });
+		assert.deepEqual(mapped({ $gt: 1 }), { $expr: { $eq: ['$accounts', { $literal: { $gt: 1 } }] } });
+	});
+
+	it('walks a list or document that isn\'t all constants, and keeps one nothing in it changes', () => {
+		const partial = parseFilter({ $expr: { $eq: ['$accounts', ['x', '$other']] } });
+
+		assert.equal(mapValues(partial, pathMatcher(['accounts']), () => 'changed', { expr: true }), partial);
+		assert.deepEqual(offered({ $expr: { $eq: ['$flag', { a: { $eq: ['$account', 'x'] }, b: 'y' }] } }, ['account', 'flag']).sites, [['$eq', 'account', '', 'x']]);
+
+		const whole = parseFilter({ $expr: { $and: [{ $eq: ['$accounts', ['x', { id: 'y' }]] }, { $in: ['$accounts', [{ id: 'z' }]] }] } });
+
+		assert.equal(mapValues(whole, pathMatcher(['accounts']), ({ value }) => value, { expr: true }), whole);
+	});
+
+	it('returns the same tree, branded, and leaves the input as it was, when nothing changes', () => {
+		const raw = { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'b'] }, then: true }], default: false } }] } };
+		const copy = cloneClause(raw);
+		const filter = parseFilter(raw);
+
+		assert.equal(mapValues(filter, () => true, ({ value }) => value, { expr: true }), filter);
+		assert.equal(mapValues(filter, pathMatcher(['other']), upper, { expr: true }), filter);
+
+		const mapped = mapValues(filter, pathMatcher(['owner']), upper, { expr: true });
+
+		assert.ok(isFilterTree(mapped));
+		assert.deepEqual(raw, copy);
+		assert.deepEqual(serialize(filter), copy);
+		assert.deepEqual(serialize(mapped), { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'B'] }, then: true }], default: false } }] } });
+	});
+
+	it('offers $cond\'s object form the sites its list form offers, in any logical', () => {
+		const paths = ['account', 'owner', 'total'];
+		const comparison = fc.tuple(fc.constantFrom(...COMPARISON_OPERATORS), fieldRefs, fc.oneof(arbConstant, arbConstant.map(value => ({ $literal: value }))), fc.boolean())
+			.map(([op, ref, value, isLeft]) => ({ [op]: isLeft ? [ref, value] : [value, ref] }));
+		const argument = fc.oneof(comparison, arbExpression({ maxDepth: 2 }), fc.tuple(comparison, arbExpression({ maxDepth: 1 })).map(([left, right]) => ({ $and: [left, right] })));
+
+		fc.assert(fc.property(argument, argument, argument, fc.constantFrom('$and', '$or', '$nor'), (condition, then, otherwise, op) => {
+			const run = (expression: object) => {
+				const sites: [string, string, string, unknown][] = [];
+
+				try {
+					const mapped = mapValues(parseFilter({ [op]: [{ $expr: expression }] }), pathMatcher(paths), (site: ValueSite) => {
+						sites.push([site.op, site.path.raw, site.context.logical.join('/'), site.value]);
+						return bang(site.value);
+					}, { expr: true });
+
+					return { mapped: serialize(mapped) as Record<string, { $expr: { $cond: unknown } }[]>, sites };
+				} catch (error) {
+					return { error: (error as { code?: unknown }).code };
+				}
+			};
+			const list = run({ $cond: [condition, then, otherwise] });
+			// eslint-disable-next-line perfectionist/sort-objects -- The list form's order, so the sites come in the same order.
+			const named = run({ $cond: { if: condition, then, else: otherwise } });
+
+			if ('error' in list || 'error' in named) {
+				assert.deepEqual('error' in named && named.error, 'error' in list && list.error);
+				return;
+			}
+
+			assert.deepEqual(named.sites, list.sites);
+
+			const [ifNode, thenNode, elseNode] = list.mapped[op]![0]!.$expr.$cond as unknown[];
+
+			// eslint-disable-next-line perfectionist/sort-objects -- The order given is what is kept.
+			assert.deepEqual(named.mapped[op]![0]!.$expr.$cond, { if: ifNode, then: thenNode, else: elseNode });
+		}));
+	});
+
+	it('offers a bare list or document of constants as its $literal: the same sites, either side, $in\'s list item by item', () => {
+		fc.assert(fc.property(fc.constantFrom(...COMPARISON_OPERATORS), fieldRefs, arbConstant, fc.boolean(), (op, ref, value, isLeft) => {
+			const run = (constant: unknown) => {
+				const sites: [string, string, string, unknown][] = [];
+				const mapped = mapValues(parseFilter({ $expr: { [op]: isLeft ? [ref, constant] : [constant, ref] } }), pathMatcher(['account', 'owner', 'total']), (site: ValueSite) => {
+					sites.push([site.op, site.path.raw, site.context.logical.join('/'), site.value]);
+					return bang(site.value);
+				}, { expr: true });
+
+				parseFilter(serialize(mapped));
+				return sites;
+			};
+
+			// A bare document is offered as a plain object, a $literal's as its parse copied it: prototypes aside.
+			assert.ok(isSameClause(run(value), run({ $literal: value }), { prototypes: false }));
+		}));
 	});
 });
 

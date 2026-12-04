@@ -187,6 +187,11 @@ describe('upsert seeds', () => {
 		assert.deepEqual(seeds({ a: { $in: [first, ref({})] } }), [['a', first]]);
 		assert.equal(seeds({ a: { $in: [ref({ x: { y: undefined } }), ref({ x: {} })] } }).length, 1);
 		assert.equal(seeds({ a: { $in: [ref({ x: [undefined] }), ref({ x: [null] })] } }).length, 1);
+		// Its $id too: bson writes it in the same document.
+		const id = (oid: object) => Object.assign(Object.create(Object.defineProperty({}, '_bsontype', { value: 'DBRef' })) as object, { collection: 'c', fields: {}, oid });
+
+		assert.deepEqual(seeds({ a: { $in: [id({ k: undefined }), id({ k: null })] } }), []);
+		assert.equal(seeds({ a: { $in: [id({ k: undefined }), id({})] } }).length, 1);
 		// Kept as it is: sent, it is the DBRef mongod seeds.
 		assert.equal(seeds({ a: first })[0]![1], first);
 	});
@@ -197,6 +202,8 @@ describe('upsert seeds', () => {
 		assert.deepEqual(seeds({ a: { $in: [new Map([['b', undefined]]), { b: null }] } }), [['a', new Map([['b', null]])]]);
 		// eslint-disable-next-line perfectionist/sort-maps -- One document's keys in two orders.
 		assert.deepEqual(seeds({ a: { $in: [new Map([['b', 1], ['c', 2]]), new Map([['c', 2], ['b', 1]])] } }), []);
+		// A key but a string the driver refuses: such a Map is the same as itself alone.
+		assert.deepEqual(seeds({ a: { $in: [new Map([[1, 'x']]), { 1: 'x' }] } }), []);
 	});
 
 	it('seeds nothing from a BSONRegExp, as from a RegExp', () => {
@@ -367,6 +374,14 @@ describe('the last round\'s rules', () => {
 
 		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { multipleOf: Number.NaN } }));
 		assert.throws(() => parseFilter({ $jsonSchema: { enum: [{ a: 1, b: 2 }, Object.fromEntries([['b', 2], ['a', 1]])] } }), { code: 'InvalidOperand' });
+		// A Map is read as the document it is sent as, its keys in any order too.
+		const map = (...entries: [unknown, unknown][]) => new Map(entries);
+
+		for (const values of [[map(['a', 1], ['b', 2]), { a: 1, b: 2 }], [map(['a', 1], ['b', 2]), map(['b', 2], ['a', 1])], [{ x: map(['a', 1], ['b', 2]) }, { x: map(['b', 2], ['a', 1]) }], [map(['x', { a: 1, b: 2 }]), map(['x', Object.fromEntries([['b', 2], ['a', 1]])])]]) {
+			assert.throws(() => parseFilter({ $jsonSchema: { enum: values } }), { code: 'InvalidOperand' });
+		}
+		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { enum: [map(['a', 1]), { a: 2 }] } }));
+		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { enum: [map([1, 'x']), { 1: 'x' }] } }));
 		assert.throws(() => parseFilter({ $jsonSchema: { dependencies: { a: ['b', 'b'] } } }), { code: 'InvalidOperand' });
 		assert.throws(() => parseFilter({ $jsonSchema: { properties: { a: { encrypt: {}, type: 'string' } } } }), { code: 'InvalidOperand' });
 		assert.doesNotThrow(() => parseFilter({ $jsonSchema: { patternProperties: { '(': {} } } }));

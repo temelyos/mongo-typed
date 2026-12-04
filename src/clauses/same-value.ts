@@ -18,7 +18,8 @@ type Fields = Readonly<Record<string, unknown>>;
  * - `bson`, as MongoDB compares them: numbers by value whatever their width, an object's keys in order (a `Map` as the
  *   document of its entries), strings by a collation's `equals` when given;
  * - `sent`, as `bson`, each value as the driver sends it: `undefined` as null, its `ignoreUndefined` off by default;
- * - `sentOmitting`, as `sent`, but a key holding `undefined` left out, as bson writes a DBRef's fields at any depth;
+ * - `sentOmitting`, as `sent`, but a key holding `undefined` left out, as bson writes a DBRef's `$id` and fields at
+ *   any depth;
  * - `value`, as one value read in memory: deep, an object's keys in any order, a key holding `undefined` as absent;
  * - `write`, as what a store keeps: BSON types (`1` and `Long(1)` differ), prototypes and key order all count.
  */
@@ -52,8 +53,12 @@ const bsonRules: Readonly<Record<string, BsonRule>> = {
 		isShaped: value => typeof value['code'] === 'string'
 	},
 	DBRef: {
-		// bson writes a DBRef's fields with its `ignoreUndefined` on, whatever the driver's.
-		compare: (a, b, strictness) => a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], strictness) && isSame(a['fields'] ?? {}, b['fields'] ?? {}, strictness === 'sent' ? 'sentOmitting' : strictness),
+		// bson writes a DBRef's `$id` and fields with its `ignoreUndefined` on, whatever the driver's.
+		compare: (a, b, strictness) => {
+			const inner = strictness === 'sent' ? 'sentOmitting' : strictness;
+
+			return a['collection'] === b['collection'] && a['db'] === b['db'] && isSame(a['oid'], b['oid'], inner) && isSame(a['fields'] ?? {}, b['fields'] ?? {}, inner);
+		},
 		isShaped: value => typeof value['collection'] === 'string' && value['oid'] !== undefined && (value['db'] === undefined || typeof value['db'] === 'string')
 	},
 	// No fields: every value of one is the same.
@@ -74,11 +79,13 @@ function binaryOf(value: Fields): undefined | { bytes: Uint8Array, subType: numb
 	return { bytes: buffer.subarray(0, position), subType };
 }
 
-/** The fields of `value` as a document, in order: a plain object's, or but for `value` and `write` a `Map`'s; `undefined` for anything else. */
+/**
+ * The fields of `value` as a document, in order: a plain object's, or but for `value` and `write` a `Map`'s whose keys
+ * are all strings (the driver refuses any other); `undefined` for anything else.
+ */
 function documentEntries(value: object, strictness: Strictness): [string, unknown][] | undefined {
-	const entries = isPlainObject(value)
-		? Object.keys(value).map((key): [string, unknown] => [key, value[key]])
-		: value instanceof Map && strictness !== 'value' && strictness !== 'write' ? [...value].map(([key, item]): [string, unknown] => [String(key), item]) : undefined;
+	const isDocumentMap = value instanceof Map && strictness !== 'value' && strictness !== 'write' && [...value.keys()].every(key => typeof key === 'string');
+	const entries = isPlainObject(value) ? Object.keys(value).map((key): [string, unknown] => [key, value[key]]) : isDocumentMap ? [...(value as Map<string, unknown>)] : undefined;
 
 	return strictness === 'sentOmitting' ? entries?.filter(([, item]) => item !== undefined) : entries;
 }
@@ -167,8 +174,9 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
 
 /**
  * Whether `a` and `b` reach mongod as one value: `isSameBson` of what the driver sends, `undefined` sent as null
- * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another. A DBRef's fields are the exception: bson leaves a key holding `undefined` out of
- * them, so there `{ x: undefined }` and `{}` are one and `{ x: null }` another.
+ * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another; a `Map`
+ * of string keys as the document of its entries. A DBRef's `$id` and fields are the exception: bson leaves a key
+ * holding `undefined` out of them, so there `{ x: undefined }` and `{}` are one and `{ x: null }` another.
  */
 export function isSameSent(a: unknown, b: unknown, equals?: BsonEquals): boolean {
 	return isSame(a, b, 'sent', equals);

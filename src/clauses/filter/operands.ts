@@ -479,14 +479,25 @@ function fitsInt64(value: unknown): boolean {
 	return number === undefined || Math.abs(number) < INT64_LIMIT;
 }
 
-/** Whether `a` and `b` are one value as mongod's `$jsonSchema` `enum` compares them: an object's keys in any order. */
+/**
+ * Whether `a` and `b` are one value as mongod's `$jsonSchema` `enum` compares them: a document's keys in any order, a
+ * `Map` of string keys read as the document of its entries.
+ */
 function isSameUnordered(a: unknown, b: unknown): boolean {
 	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, index) => isSameUnordered(item, b[index]));
-	if (isPlainObject(a) && isPlainObject(b)) {
-		const keys = Object.keys(a);
 
-		return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && isSameUnordered(a[key], b[key]));
-	}
+	const left = unorderedFields(a);
+	const right = unorderedFields(b);
+
+	if (left && right) return left.size === right.size && [...left].every(([key, item]) => right.has(key) && isSameUnordered(item, right.get(key)));
 
 	return isSameBson(a, b);
+}
+
+/** A document's fields by key: a plain object's, or a `Map`'s whose keys are all strings, as the driver sends one. */
+function unorderedFields(value: unknown): ReadonlyMap<string, unknown> | undefined {
+	if (isPlainObject(value)) return new Map(ownEntries(value));
+	if (value instanceof Map && [...value.keys()].every(key => typeof key === 'string')) return value as Map<string, unknown>;
+
+	return undefined;
 }

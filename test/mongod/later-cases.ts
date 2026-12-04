@@ -220,7 +220,8 @@ function roundEight(): ProbeCase[] {
 
 /**
  * An upsert's seed of `undefined`, which the driver sends as `null`, in each form `mongoSeed` reads, mixed with `null` too;
- * in a DBRef's fields, which bson writes without it; and seeds compared as sent: `Map`s, and a `BSONRegExp`.
+ * in a DBRef's `$id` and fields, which bson writes without it; and seeds compared as sent: `Map`s, and a `BSONRegExp`.
+ * And a `$jsonSchema` `enum` holding a `Map`, which mongod reads as a document, its keys in any order.
  */
 function roundEleven(bson: any): ProbeCase[] {
 	const { BSONRegExp, DBRef, ObjectId } = bson;
@@ -267,10 +268,24 @@ function roundEleven(bson: any): ProbeCase[] {
 		['a BSONRegExp', { a: new BSONRegExp('a', 'i') }],
 		['$in of a BSONRegExp', { a: { $in: [new BSONRegExp('a', 'i')] } }],
 		['$all of a BSONRegExp', { a: { $all: [new BSONRegExp('a', 'i')] } }],
-		['$or of a BSONRegExp twice', { $or: [{ a: new BSONRegExp('a', 'i') }, { a: new BSONRegExp('a', 'i') }] }]
+		['$or of a BSONRegExp twice', { $or: [{ a: new BSONRegExp('a', 'i') }, { a: new BSONRegExp('a', 'i') }] }],
+		['$in of DBRefs, an $id holding undefined and null', { a: { $in: [new DBRef('c', { k: undefined }), new DBRef('c', { k: null })] } }],
+		['$in of DBRefs, an $id holding undefined and none', { a: { $in: [new DBRef('c', { k: undefined }), new DBRef('c', {})] } }]
+	];
+	const map = (...entries: [string, unknown][]) => new Map(entries);
+	const enums: [string, unknown[]][] = [
+		['a Map and an object of its entries in order', [map(['a', 1], ['b', 2]), { a: 1, b: 2 }]],
+		['a Map and an object of its entries in another order', [map(['a', 1], ['b', 2]), ordered(['b', 2], ['a', 1])]],
+		['two Maps of one entries in two orders', [map(['a', 1], ['b', 2]), map(['b', 2], ['a', 1])]],
+		['objects holding Maps of one entries in two orders', [{ x: map(['a', 1], ['b', 2]) }, { x: map(['b', 2], ['a', 1]) }]],
+		['Maps holding objects of one keys in two orders', [map(['x', { a: 1, b: 2 }]), map(['x', ordered(['b', 2], ['a', 1])])]],
+		['a Map and an object of other values', [map(['a', 1]), { a: 2 }]]
 	];
 
-	return seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name: `undefined sent as null: ${name}`, raw }));
+	return [
+		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name: `undefined sent as null: ${name}`, raw })),
+		...enums.map(([name, values]) => ({ grammar: 'filter' as const, name: `$jsonSchema enum of ${name}`, raw: { $jsonSchema: { enum: values } } }))
+	];
 }
 
 /** The pre-release probes: upsert depth through an empty $each and constants inside expressions. */

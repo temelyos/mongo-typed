@@ -261,6 +261,15 @@ export function pinnedId(filter: FilterTree): string | undefined {
 	return typeof pin?.value === 'string' ? pin.value : undefined;
 }
 
+/** The scalar `condition` pins its path to by itself: the value, or `$eq` alone. */
+function scalarEquality(condition: ConditionNode): undefined | { value: unknown } {
+	if (condition.kind === 'equals') return condition.value !== undefined && isScalar(condition.value) ? { value: condition.value } : undefined;
+
+	const [only, ...others] = condition.ops;
+
+	return only?.op === '$eq' && others.length === 0 && only.value !== undefined && isScalar(only.value) ? { value: only.value } : undefined;
+}
+
 /** `value` as the driver sends it: each `undefined` in it (in a list, a `Map` or a plain object) a `null`, copied only where one is. */
 function sentValue(value: unknown, copies: Map<object, unknown>): unknown {
 	if (value === undefined) return null;
@@ -289,13 +298,4 @@ function sentValue(value: unknown, copies: Map<object, unknown>): unknown {
 	copies.set(value, sent);
 
 	return sent;
-}
-
-/** The scalar `condition` pins its path to by itself: the value, or `$eq` alone. */
-function scalarEquality(condition: ConditionNode): undefined | { value: unknown } {
-	if (condition.kind === 'equals') return condition.value !== undefined && isScalar(condition.value) ? { value: condition.value } : undefined;
-
-	const [only, ...others] = condition.ops;
-
-	return only?.op === '$eq' && others.length === 0 && only.value !== undefined && isScalar(only.value) ? { value: only.value } : undefined;
 }

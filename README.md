@@ -320,7 +320,9 @@ would refuse.
   }
   ```
 - `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
-  (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
+  (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`). `mongoSeed` reads
+  values as the driver sends them, `undefined` as `null` at any depth: `{ name: { $in: [undefined, null] } }` seeds
+  `name: null`, as does `{ name: undefined }`, and `{ a: { b: undefined } }` seeds `a: { b: null }`.
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
   pipeline constants included, each expression with what it `reads`. A whole-row stage writes an empty path.
 - `projectionReads(projection)`: each field a projection computes (an expression, not a constant), and what it reads.
@@ -533,7 +535,8 @@ clause or entry a transform parses, and a parse's options (`variables`); what a 
 the tree's own already. Those are the only copies. The queries (`comparisons`, `conditionLeaves`, `fieldConditions`,
 `equalityPins`, `storedValues`, `documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) and the
 callbacks (`mapValues`' map, `replaceClauses`' replace, `split`'s predicate and `held`) hand out the tree's own nodes
-and values, by identity (`clause === found` holds), read-only: editing them is unsupported. `cloneClause` from
+and values, by identity (`clause === found` holds), read-only: editing them is unsupported. A `mongoSeed` value
+holding `undefined` is the one exception: a copy with `null` in its place. `cloneClause` from
 `mongo-typed/testing` copies one, to edit and hand back through a transform (a clause to `replaceClauses`, a value
 from `mapValues`' map); a copy of a root is no tree.
 
@@ -758,6 +761,24 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.3.2
+
+- Fix: `equalityPins(filter, 'mongoSeed')` compared seed values with BSON strictness, where `undefined` and `null`
+  differ, but the driver sends `undefined` as `null` (its `ignoreUndefined` off), so mongod reads them as one value.
+  `{ name: { $in: [undefined, null] } }` and `{ $or: [{ name: undefined }, { name: null }] }` seeded nothing here,
+  where mongod seeds `name: null`; so did `{ a: { $in: [{ b: undefined }, { b: null }] } }`, where it seeds
+  `a: { b: null }`. Seed values now compare as sent: `undefined` the same as `null`, and as nothing else, so
+  `{ $in: [{ b: undefined }, {}] }` still seeds nothing.
+- `mongoSeed` reports each `undefined` in a seed, at any depth, as the `null` mongod seeds: `{ name: undefined }`,
+  `{ name: { $eq: undefined } }`, `{ name: { $in: [undefined] } }`, `{ name: { $all: [undefined] } }` and the same
+  in `$and` or a single-arm `$or` gave `value: undefined`, and now give `value: null`; `{ a: { b: undefined } }` gave
+  `{ b: undefined }`, and now gives a copy, `{ b: null }`. A seed holding no `undefined` is still the tree's own value,
+  by identity. Code that told a seeded `undefined` from a seeded `null`, or left an `undefined` seed out as no seed,
+  now sees `null` there, as the row mongod inserts holds it. What mongod refuses is refused as before: a path pinned
+  twice, as by `{ $and: [{ name: undefined }, { name: null }] }` or `{ name: { $all: [undefined, null] } }`.
+  `everyRow` and `topLevel` are unchanged: an `undefined` pins nothing there. Checked against mongod 8.0.17 and 9.0.8
+  (`test/mongod/later-cases.ts`).
 
 ### Changes in 3.3.1
 

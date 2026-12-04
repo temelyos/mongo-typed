@@ -142,6 +142,54 @@ describe('upsert seeds', () => {
 		assert.deepEqual(seeds({ n: { $in: [decimal('0.5'), 0.5, decimal('5E-1')] } }).length, 1);
 	});
 
+	it('reads undefined as the null the driver sends, at any depth, as mongod seeds it', () => {
+		const each: [object, unknown[][]][] = [
+			[{ name: undefined }, [['name', null]]],
+			[{ name: { $eq: undefined } }, [['name', null]]],
+			[{ name: { $in: [undefined] } }, [['name', null]]],
+			[{ name: { $in: [undefined, null] } }, [['name', null]]],
+			[{ name: { $in: [undefined, undefined] } }, [['name', null]]],
+			[{ name: { $in: [undefined, 'x'] } }, []],
+			[{ name: { $all: [undefined] } }, [['name', null]]],
+			[{ $and: [{ name: undefined }] }, [['name', null]]],
+			[{ $or: [{ name: undefined }] }, [['name', null]]],
+			[{ $or: [{ name: undefined }, { name: null }] }, [['name', null]]],
+			[{ $or: [{ name: undefined }, { name: { $in: [null, undefined] } }] }, [['name', null]]],
+			[{ 'a.b': undefined }, [['a.b', null]]],
+			[{ a: { b: undefined } }, [['a', { b: null }]]],
+			[{ a: { $eq: { b: undefined, c: 1 } } }, [['a', { b: null, c: 1 }]]],
+			[{ a: [undefined, 1] }, [['a', [null, 1]]]],
+			[{ a: { $in: [{ b: undefined }, { b: null }] } }, [['a', { b: null }]]],
+			[{ a: { $in: [[undefined], [null]] } }, [['a', [null]]]],
+			[{ $or: [{ a: { b: undefined } }, { a: { b: null } }] }, [['a', { b: null }]]],
+			// A key holding undefined is sent; one left out is not.
+			[{ a: { $in: [{ b: undefined }, {}] } }, []]
+		];
+
+		for (const [filter, expected] of each) assert.deepEqual(seeds(filter), expected, JSON.stringify(filter, (_, value: unknown) => value ?? 'undefined'));
+		for (const filter of [{ $and: [{ name: undefined }, { name: null }] }, { name: { $all: [undefined, null] } }, { name: { $eq: undefined, $in: [null] } }]) {
+			assert.throws(() => seeds(filter), { code: 'MatchedTwice' });
+		}
+	});
+
+	it('hands out the tree\'s own value where it holds no undefined, a copy where it does', () => {
+		const shared = { b: undefined };
+		const filter = parseFilter({ a: { b: 1, c: [2] }, d: { $in: [{ e: shared, f: shared }] } });
+		const own = (filter.clauses[0] as { condition: { value: unknown } }).condition.value;
+		const [a, d] = equalityPins(filter, 'mongoSeed');
+
+		assert.equal(a!.value, own);
+		assert.deepEqual(d!.value, { e: { b: null }, f: { b: null } });
+		assert.equal((d!.value as { e: object }).e, (d!.value as { f: object }).f);
+		assert.deepEqual(serialize(filter), { a: { b: 1, c: [2] }, d: { $in: [{ e: { b: undefined }, f: { b: undefined } }] } });
+	});
+
+	it('leaves everyRow and topLevel as they were: an undefined pins nothing there', () => {
+		const filter = parseFilter({ $and: [{ b: undefined }], a: undefined, c: { $eq: undefined }, d: null });
+
+		for (const mode of ['everyRow', 'topLevel'] as const) assert.deepEqual(equalityPins(filter, mode).map(({ path, value }) => [path.raw, value]), [['d', null]]);
+	});
+
 	it('refuses $expr anywhere in an upsert\'s query, as mongod does', () => {
 		for (const filter of [{ $expr: true, a: 1 }, { $or: [{ $expr: true }, { a: 2 }] }, { $nor: [{ $expr: true }] }]) {
 			assert.throws(() => seeds(filter), { message: '$expr is not allowed in the query predicate for an upsert' }, JSON.stringify(filter));

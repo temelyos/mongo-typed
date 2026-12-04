@@ -185,7 +185,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundSeven(),
 		...roundEight(),
 		...roundNine(),
-		...roundTen()
+		...roundTen(),
+		...roundEleven()
 	];
 }
 
@@ -215,6 +216,36 @@ function roundEight(): ProbeCase[] {
 		{ grammar: 'update', name: 'pipeline $project $meta before an exclusion', raw: [{ $project: ordered(['b', { $meta: 'textScore' }], ['a', 0]) }] },
 		{ grammar: 'update', name: 'pipeline $project $meta alone', raw: [{ $project: { b: { $meta: 'textScore' } } }] }
 	];
+}
+
+/** An upsert's seed of `undefined`, which the driver sends as `null`, in each form `mongoSeed` reads, mixed with `null` too. */
+function roundEleven(): ProbeCase[] {
+	const seeds: [string, unknown][] = [
+		['undefined', { name: undefined }],
+		['$eq undefined', { name: { $eq: undefined } }],
+		['$in of undefined', { name: { $in: [undefined] } }],
+		['$in of undefined and null', { name: { $in: [undefined, null] } }],
+		['$in of undefined twice', { name: { $in: [undefined, undefined] } }],
+		['$in of undefined and a string', { name: { $in: [undefined, 'x'] } }],
+		['$all of undefined', { name: { $all: [undefined] } }],
+		['$all of undefined and null', { name: { $all: [undefined, null] } }],
+		['$and of undefined', { $and: [{ name: undefined }] }],
+		['$and of undefined and null', { $and: [{ name: undefined }, { name: null }] }],
+		['$or of undefined', { $or: [{ name: undefined }] }],
+		['$or of undefined and null', { $or: [{ name: undefined }, { name: null }] }],
+		['$or of undefined and a $in of null and undefined', { $or: [{ name: undefined }, { name: { $in: [null, undefined] } }] }],
+		['$eq undefined beside a $in of null', { name: { $eq: undefined, $in: [null] } }],
+		['a dotted path undefined', { 'a.b': undefined }],
+		['undefined in an object', { a: { b: undefined } }],
+		['$eq undefined in an object', { a: { $eq: { b: undefined, c: 1 } } }],
+		['undefined in a list', { a: [undefined, 1] }],
+		['$in of objects holding undefined and null', { a: { $in: [{ b: undefined }, { b: null }] } }],
+		['$in of lists holding undefined and null', { a: { $in: [[undefined], [null]] } }],
+		['$or of objects holding undefined and null', { $or: [{ a: { b: undefined } }, { a: { b: null } }] }],
+		['$in of an object holding undefined and an empty one', { a: { $in: [{ b: undefined }, {}] } }]
+	];
+
+	return seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name: `undefined sent as null: ${name}`, raw }));
 }
 
 /** The pre-release probes: upsert depth through an empty $each and constants inside expressions. */

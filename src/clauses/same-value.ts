@@ -153,8 +153,8 @@ function isSameLeaf(a: object, b: object, strictness: Strictness): boolean {
  * Whether `a` and `b` reach mongod as one value: `isSameBson` of what the driver sends, `undefined` sent as null
  * (in a list or as an object's key alike), so `{ a: undefined }` and `{ a: null }` are one and `{}` another.
  */
-export function isSameSent(a: unknown, b: unknown): boolean {
-	return isSame(a, b, 'sent');
+export function isSameSent(a: unknown, b: unknown, equals?: BsonEquals): boolean {
+	return isSame(a, b, 'sent', equals);
 }
 
 /** Whether `a` and `b` are one value, compared deeply; an object's keys in any order. */

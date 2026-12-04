@@ -2,11 +2,11 @@ import type { ConditionNode, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { FieldPath } from '../path.js';
-import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
+import { BsonEquals, isSameSent, isSameValue } from '../same-value.js';
 import { assertTree } from '../shared/brand.js';
-import { isPlainObject } from '../shared/objects.js';
+import { defineField, isPlainObject } from '../shared/objects.js';
 import { assertRowValue } from '../shared/values.js';
-import { assertRowDepth } from '../shared/walk.js';
+import { assertRowDepth, emptyLike, mapList } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
 
 /**
@@ -32,8 +32,9 @@ interface PathNode {
 	endBelow?: number
 }
 
-function distinctBson(values: readonly unknown[], equals?: BsonEquals): unknown[] {
-	return values.filter((value, index) => values.findIndex(other => isSameBson(other, value, equals)) === index);
+/** `values` without repeats, as mongod reads them sent: `undefined` the driver's `null`. */
+function distinctSent(values: readonly unknown[], equals?: BsonEquals): unknown[] {
+	return values.filter((value, index) => values.findIndex(other => isSameSent(other, value, equals)) === index);
 }
 
 /** The values `condition` pins its path to, as mongod seeds an upsert: `$eq` first, then a `$in` of one distinct value, then `$all`'s. */
@@ -48,7 +49,7 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
 	if (eq) pinned.push(eq.value);
 
 	if (inList) {
-		const distinct = distinctBson(inList.values, equals);
+		const distinct = distinctSent(inList.values, equals);
 
 		if (distinct.length === 1 && !(distinct[0] instanceof RegExp)) pinned.push(distinct[0]);
 	}
@@ -59,10 +60,13 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
 }
 
 /**
- * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, numbers compare by value
- * whatever their BSON width, as mongod compares them, and `equals` compares two strings as the collection's collation.
+ * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, values are read as the
+ * driver sends them, `undefined` as `null` at any depth, so `$in: [undefined, null]` seeds `null`; numbers compare by
+ * value whatever their BSON width, as mongod compares them; and `equals` compares two strings as the collection's
+ * collation.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A `mongoSeed` value holding
+ * `undefined` is the exception, a copy with `null` in its place. A tree changes through its
  * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
  * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
@@ -208,7 +212,9 @@ function mongoSeeds(filter: FilterTree, equals?: BsonEquals): EqualityPin[] {
 		assertRowValue(path, value);
 	}
 
-	return seeds;
+	const copies = new Map<object, unknown>();
+
+	return seeds.map(({ path, value }) => ({ path, value: sentValue(value, copies) }));
 }
 
 /**
@@ -241,7 +247,7 @@ function orEquality(arms: readonly FilterTree[], equals?: BsonEquals): EqualityP
 		values.push(...equal);
 	}
 
-	const distinct = distinctBson(values, equals);
+	const distinct = distinctSent(values, equals);
 
 	return path !== undefined && distinct.length === 1 ? { path, value: distinct[0] } : undefined;
 }
@@ -253,6 +259,36 @@ export function pinnedId(filter: FilterTree): string | undefined {
 	const pin = equalityPins(filter, 'everyRow').find(({ path }) => path.raw === '_id');
 
 	return typeof pin?.value === 'string' ? pin.value : undefined;
+}
+
+/** `value` as the driver sends it: each `undefined` in it (in a list, a `Map` or a plain object) a `null`, copied only where one is. */
+function sentValue(value: unknown, copies: Map<object, unknown>): unknown {
+	if (value === undefined) return null;
+	if (!Array.isArray(value) && !(value instanceof Map) && !isPlainObject(value)) return value;
+	if (copies.has(value)) return copies.get(value);
+
+	let sent: unknown = value;
+
+	if (Array.isArray(value)) {
+		sent = mapList(value, item => sentValue(item, copies));
+	} else {
+		const entries = [...(value instanceof Map ? value : Object.entries(value))].map(([key, item]) => [key, item, sentValue(item, copies)] as const);
+
+		if (entries.some(([, item, each]) => !Object.is(item, each))) {
+			if (value instanceof Map) {
+				sent = new Map(entries.map(([key, , each]) => [key, each]));
+			} else {
+				const object = emptyLike(value);
+
+				for (const [key, , each] of entries) defineField(object, key as string, each);
+				sent = object;
+			}
+		}
+	}
+
+	copies.set(value, sent);
+
+	return sent;
 }
 
 /** The scalar `condition` pins its path to by itself: the value, or `$eq` alone. */

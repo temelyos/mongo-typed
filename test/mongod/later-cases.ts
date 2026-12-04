@@ -185,7 +185,8 @@ export function laterProbes(bson: any): ProbeCase[] {
 		...roundSeven(),
 		...roundEight(),
 		...roundNine(),
-		...roundTen()
+		...roundTen(),
+		...roundEleven(bson)
 	];
 }
 
@@ -214,6 +215,76 @@ function roundEight(): ProbeCase[] {
 		{ grammar: 'update', name: 'pipeline $project exclusion beside $meta', raw: [{ $project: { a: 0, b: { $meta: 'textScore' } } }] },
 		{ grammar: 'update', name: 'pipeline $project $meta before an exclusion', raw: [{ $project: ordered(['b', { $meta: 'textScore' }], ['a', 0]) }] },
 		{ grammar: 'update', name: 'pipeline $project $meta alone', raw: [{ $project: { b: { $meta: 'textScore' } } }] }
+	];
+}
+
+/**
+ * An upsert's seed of `undefined`, which the driver sends as `null`, in each form `mongoSeed` reads, mixed with `null` too;
+ * in a DBRef's `$id` and fields, which bson writes without it; and seeds compared as sent: `Map`s, and a `BSONRegExp`.
+ * And a `$jsonSchema` `enum` holding a `Map`, which mongod reads as a document, its keys in any order.
+ */
+function roundEleven(bson: any): ProbeCase[] {
+	const { BSONRegExp, DBRef, ObjectId } = bson;
+	const id = new ObjectId('64b7f0000000000000000001');
+	const ref = (fields?: object) => new DBRef('c', id, undefined, fields);
+	const seeds: [string, unknown][] = [
+		['undefined', { name: undefined }],
+		['$eq undefined', { name: { $eq: undefined } }],
+		['$in of undefined', { name: { $in: [undefined] } }],
+		['$in of undefined and null', { name: { $in: [undefined, null] } }],
+		['$in of undefined twice', { name: { $in: [undefined, undefined] } }],
+		['$in of undefined and a string', { name: { $in: [undefined, 'x'] } }],
+		['$all of undefined', { name: { $all: [undefined] } }],
+		['$all of undefined and null', { name: { $all: [undefined, null] } }],
+		['$and of undefined', { $and: [{ name: undefined }] }],
+		['$and of undefined and null', { $and: [{ name: undefined }, { name: null }] }],
+		['$or of undefined', { $or: [{ name: undefined }] }],
+		['$or of undefined and null', { $or: [{ name: undefined }, { name: null }] }],
+		['$or of undefined and a $in of null and undefined', { $or: [{ name: undefined }, { name: { $in: [null, undefined] } }] }],
+		['$eq undefined beside a $in of null', { name: { $eq: undefined, $in: [null] } }],
+		['a dotted path undefined', { 'a.b': undefined }],
+		['undefined in an object', { a: { b: undefined } }],
+		['$eq undefined in an object', { a: { $eq: { b: undefined, c: 1 } } }],
+		['undefined in a list', { a: [undefined, 1] }],
+		['$in of objects holding undefined and null', { a: { $in: [{ b: undefined }, { b: null }] } }],
+		['$in of lists holding undefined and null', { a: { $in: [[undefined], [null]] } }],
+		['$or of objects holding undefined and null', { $or: [{ a: { b: undefined } }, { a: { b: null } }] }],
+		['$in of an object holding undefined and an empty one', { a: { $in: [{ b: undefined }, {}] } }],
+		['$eq null beside a $in of undefined and null', { name: { $eq: null, $in: [undefined, null] } }],
+		['$all of null beside a $in of undefined and null', { name: { $all: [null], $in: [undefined, null] } }],
+		['$or of undefined and null beside a pin of its path', { $or: [{ name: undefined }, { name: null }], name: null }],
+		['a $in of undefined and null beside a path below it', { 'a': { $in: [undefined, null] }, 'a.b': 1 }],
+		['a DBRef field undefined', { a: ref({ x: undefined }) }],
+		['$in of DBRefs, a field undefined and null', { a: { $in: [ref({ x: undefined }), ref({ x: null })] } }],
+		['$or of DBRefs, a field undefined and null', { $or: [{ a: ref({ x: undefined }) }, { a: ref({ x: null }) }] }],
+		['$in of DBRefs, a field undefined and none', { a: { $in: [ref({ x: undefined }), ref()] } }],
+		['$in of DBRefs, a nested field undefined and none', { a: { $in: [ref({ x: { y: undefined } }), ref({ x: {} })] } }],
+		['$in of DBRefs, a field holding a list of undefined and of null', { a: { $in: [ref({ x: [undefined] }), ref({ x: [null] })] } }],
+		['$in of two equal Maps', { a: { $in: [new Map([['b', 1]]), new Map([['b', 1]])] } }],
+		['$in of Maps holding undefined and null', { a: { $in: [new Map([['b', undefined]]), new Map([['b', null]])] } }],
+		['$in of a Map holding undefined and an object holding null', { a: { $in: [new Map([['b', undefined]]), { b: null }] } }],
+		// eslint-disable-next-line perfectionist/sort-maps -- The two orders are what is probed.
+		['$in of Maps of one entries in two orders', { a: { $in: [new Map([['b', 1], ['c', 2]]), new Map([['c', 2], ['b', 1]])] } }],
+		['a BSONRegExp', { a: new BSONRegExp('a', 'i') }],
+		['$in of a BSONRegExp', { a: { $in: [new BSONRegExp('a', 'i')] } }],
+		['$all of a BSONRegExp', { a: { $all: [new BSONRegExp('a', 'i')] } }],
+		['$or of a BSONRegExp twice', { $or: [{ a: new BSONRegExp('a', 'i') }, { a: new BSONRegExp('a', 'i') }] }],
+		['$in of DBRefs, an $id holding undefined and null', { a: { $in: [new DBRef('c', { k: undefined }), new DBRef('c', { k: null })] } }],
+		['$in of DBRefs, an $id holding undefined and none', { a: { $in: [new DBRef('c', { k: undefined }), new DBRef('c', {})] } }]
+	];
+	const map = (...entries: [string, unknown][]) => new Map(entries);
+	const enums: [string, unknown[]][] = [
+		['a Map and an object of its entries in order', [map(['a', 1], ['b', 2]), { a: 1, b: 2 }]],
+		['a Map and an object of its entries in another order', [map(['a', 1], ['b', 2]), ordered(['b', 2], ['a', 1])]],
+		['two Maps of one entries in two orders', [map(['a', 1], ['b', 2]), map(['b', 2], ['a', 1])]],
+		['objects holding Maps of one entries in two orders', [{ x: map(['a', 1], ['b', 2]) }, { x: map(['b', 2], ['a', 1]) }]],
+		['Maps holding objects of one keys in two orders', [map(['x', { a: 1, b: 2 }]), map(['x', ordered(['b', 2], ['a', 1])])]],
+		['a Map and an object of other values', [map(['a', 1]), { a: 2 }]]
+	];
+
+	return [
+		...seeds.map(([name, raw]) => ({ grammar: 'seed' as const, name: `undefined sent as null: ${name}`, raw })),
+		...enums.map(([name, values]) => ({ grammar: 'filter' as const, name: `$jsonSchema enum of ${name}`, raw: { $jsonSchema: { enum: values } } }))
 	];
 }
 

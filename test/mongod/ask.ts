@@ -101,21 +101,25 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 	return { probes, version: info.version as string };
 }
 
-/** A DBRef mongod gives back, written as the document it is sent as: `$ref`, `$id`, then `$db`. */
-function asSent(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(asSent);
+/**
+ * A DBRef written as the document it is sent as: `$ref`, `$id`, `$db`, then its fields, as bson writes them: a key
+ * holding `undefined` left out at any depth, a list's `undefined` a `null`; and a `Map` as the document of its entries.
+ */
+export function asSent(value: unknown, isOmitting = false): unknown {
+	if (Array.isArray(value)) return value.map(item => (isOmitting && item === undefined ? null : asSent(item, isOmitting)));
 	if (value === null || typeof value !== 'object') return value;
 
 	const type = (value as { _bsontype?: unknown })._bsontype;
 
 	if (type === 'DBRef') {
-		const ref = value as { collection: string, db?: string, oid: unknown };
+		const ref = value as { collection: string, db?: string, fields?: object, oid: unknown };
 
-		return Object.fromEntries([['$ref', ref.collection], ['$id', ref.oid], ...(ref.db ? [['$db', ref.db]] : [])]);
+		return asSent(Object.fromEntries([['$ref', ref.collection], ['$id', ref.oid], ...(ref.db ? [['$db', ref.db]] : []), ...Object.entries(ref.fields ?? {})]), true);
 	}
+	if (value instanceof Map) return asSent(Object.fromEntries(value), isOmitting);
 	if (typeof type === 'string' || value instanceof Date || value instanceof RegExp) return value;
 
-	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, asSent(item)]));
+	return Object.fromEntries(Object.entries(value).filter(([, item]) => !isOmitting || item !== undefined).map(([key, item]) => [key, asSent(item, isOmitting)]));
 }
 
 /** `value` spelled out, key order included: a BSON value by its class and text, the values JSON has no form for tagged. */

@@ -2,11 +2,11 @@ import type { ConditionNode, FilterOperatorNode, FilterTree } from './nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { FieldPath } from '../path.js';
-import { BsonEquals, isSameBson, isSameValue } from '../same-value.js';
+import { BsonEquals, isSameSent, isSameValue } from '../same-value.js';
 import { assertTree } from '../shared/brand.js';
-import { isPlainObject } from '../shared/objects.js';
-import { assertRowValue } from '../shared/values.js';
-import { assertRowDepth } from '../shared/walk.js';
+import { defineField, isPlainObject } from '../shared/objects.js';
+import { assertRowValue, isRegex } from '../shared/values.js';
+import { assertRowDepth, emptyLike, mapList } from '../shared/walk.js';
 import { walkClauses } from './queries.js';
 
 /**
@@ -32,13 +32,14 @@ interface PathNode {
 	endBelow?: number
 }
 
-function distinctBson(values: readonly unknown[], equals?: BsonEquals): unknown[] {
-	return values.filter((value, index) => values.findIndex(other => isSameBson(other, value, equals)) === index);
+/** `values` without repeats, as mongod reads them sent: `undefined` the driver's `null`. */
+function distinctSent(values: readonly unknown[], equals?: BsonEquals): unknown[] {
+	return values.filter((value, index) => values.findIndex(other => isSameSent(other, value, equals)) === index);
 }
 
 /** The values `condition` pins its path to, as mongod seeds an upsert: `$eq` first, then a `$in` of one distinct value, then `$all`'s. */
 function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
-	if (condition.kind === 'equals') return condition.value instanceof RegExp ? [] : [condition.value];
+	if (condition.kind === 'equals') return isRegex(condition.value) ? [] : [condition.value];
 
 	const pinned: unknown[] = [];
 	const eq = findOp(condition.ops, '$eq');
@@ -48,21 +49,24 @@ function equalities(condition: ConditionNode, equals?: BsonEquals): unknown[] {
 	if (eq) pinned.push(eq.value);
 
 	if (inList) {
-		const distinct = distinctBson(inList.values, equals);
+		const distinct = distinctSent(inList.values, equals);
 
-		if (distinct.length === 1 && !(distinct[0] instanceof RegExp)) pinned.push(distinct[0]);
+		if (distinct.length === 1 && !isRegex(distinct[0])) pinned.push(distinct[0]);
 	}
 
-	if (all) pinned.push(...all.items.flatMap(item => (item.kind === 'value' && !(item.value instanceof RegExp) ? [item.value] : [])));
+	if (all) pinned.push(...all.items.flatMap(item => (item.kind === 'value' && !isRegex(item.value) ? [item.value] : [])));
 
 	return pinned;
 }
 
 /**
- * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, numbers compare by value
- * whatever their BSON width, as mongod compares them, and `equals` compares two strings as the collection's collation.
+ * The values `filter` pins its paths to, by `mode` ({@link EqualityMode}). For `mongoSeed`, values are read as the
+ * driver sends them ({@link isSameSent}), so `$in: [undefined, null]` seeds `null`, and each `undefined` in a list, a
+ * `Map` or a plain object is reported as `null`; numbers compare by value whatever their BSON width, as mongod compares
+ * them; and `equals` compares two strings as the collection's collation.
  *
- * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A tree changes through its
+ * What it finds is the tree's own, by identity, read-only: editing it is unsupported. A `mongoSeed` value holding such
+ * an `undefined` is the exception, a copy with `null` in its place. A tree changes through its
  * transforms: a node or value one takes back (a clause for `replaceClauses`, a value `mapValues`' map returns) may be
  * an edited copy (`cloneClause` from `mongo-typed/testing` copies one); a copy of a root is no tree.
  */
@@ -83,14 +87,14 @@ export function equalityPins(filter: FilterTree, mode: EqualityMode, options: { 
 
 /** The values `condition` is an equality to, any one of them, when it is nothing more; `undefined` for anything else. */
 function equalValues(condition: ConditionNode): undefined | unknown[] {
-	if (condition.kind === 'equals') return condition.value instanceof RegExp ? undefined : [condition.value];
+	if (condition.kind === 'equals') return isRegex(condition.value) ? undefined : [condition.value];
 	if (condition.ops.length !== 1) return undefined;
 
 	const node = condition.ops[0]!;
 
-	if (node.op === '$eq') return node.value instanceof RegExp ? undefined : [node.value];
-	if (node.op === '$in') return node.values.some(value => value instanceof RegExp || (isPlainObject(value) && '$elemMatch' in value)) ? undefined : [...node.values];
-	if (node.op === '$all' && node.items.length === 1) return node.items[0]!.kind === 'value' && !(node.items[0]!.value instanceof RegExp) ? [node.items[0]!.value] : undefined;
+	if (node.op === '$eq') return isRegex(node.value) ? undefined : [node.value];
+	if (node.op === '$in') return node.values.some(value => isRegex(value) || (isPlainObject(value) && '$elemMatch' in value)) ? undefined : [...node.values];
+	if (node.op === '$all' && node.items.length === 1) return node.items[0]!.kind === 'value' && !isRegex(node.items[0]!.value) ? [node.items[0]!.value] : undefined;
 
 	return undefined;
 }
@@ -208,7 +212,9 @@ function mongoSeeds(filter: FilterTree, equals?: BsonEquals): EqualityPin[] {
 		assertRowValue(path, value);
 	}
 
-	return seeds;
+	const copies = new Map<object, unknown>();
+
+	return seeds.map(({ path, value }) => ({ path, value: sentValue(value, copies) }));
 }
 
 /**
@@ -241,7 +247,7 @@ function orEquality(arms: readonly FilterTree[], equals?: BsonEquals): EqualityP
 		values.push(...equal);
 	}
 
-	const distinct = distinctBson(values, equals);
+	const distinct = distinctSent(values, equals);
 
 	return path !== undefined && distinct.length === 1 ? { path, value: distinct[0] } : undefined;
 }
@@ -262,4 +268,37 @@ function scalarEquality(condition: ConditionNode): undefined | { value: unknown 
 	const [only, ...others] = condition.ops;
 
 	return only?.op === '$eq' && others.length === 0 && only.value !== undefined && isScalar(only.value) ? { value: only.value } : undefined;
+}
+
+/**
+ * `value` as the driver sends it: each `undefined` in a list, a `Map` or a plain object a `null`, copied only where one
+ * is. A BSON value is kept as it is: a DBRef's field holding `undefined` is sent as no field, a Code's scope's as `null`.
+ */
+function sentValue(value: unknown, copies: Map<object, unknown>): unknown {
+	if (value === undefined) return null;
+	if (!Array.isArray(value) && !(value instanceof Map) && !isPlainObject(value)) return value;
+	if (copies.has(value)) return copies.get(value);
+
+	let sent: unknown = value;
+
+	if (Array.isArray(value)) {
+		sent = mapList(value, item => sentValue(item, copies));
+	} else {
+		const entries = [...(value instanceof Map ? value : Object.entries(value))].map(([key, item]) => [key, item, sentValue(item, copies)] as const);
+
+		if (entries.some(([, item, each]) => !Object.is(item, each))) {
+			if (value instanceof Map) {
+				sent = new Map(entries.map(([key, , each]) => [key, each]));
+			} else {
+				const object = emptyLike(value);
+
+				for (const [key, , each] of entries) defineField(object, key as string, each);
+				sent = object;
+			}
+		}
+	}
+
+	copies.set(value, sent);
+
+	return sent;
 }

@@ -79,4 +79,14 @@ describe('BSON values compared by every part mongod compares', () => {
 		assert.throws(() => mergeProjections(first, at(0)), { code: 'TransformRefused' }, 'merge: two subtypes');
 		assert.throws(() => narrowProjection(first, at(0)), { code: 'TransformRefused' }, 'narrow: two subtypes');
 	});
+
+	it('reads a Map of string keys as the document of its entries, and any other Map as itself alone', () => {
+		const at = (value: unknown) => parseProjection({ items: { $elemMatch: { a: value } }, name: 1 });
+		const first = at(new Map([['b', 1]]));
+
+		assert.equal(mergeProjections(first, at({ b: 1 })), first);
+		assert.throws(() => mergeProjections(at(new Map([[1, 'q']])), at({ 1: 'q' })), { code: 'TransformRefused' });
+		assert.equal(isSameSent(new Map([['b', undefined]]), { b: null }), true);
+		assert.equal(isSameSent(new Map([[1, 'q']]), { 1: 'q' }), false);
+	});
 });

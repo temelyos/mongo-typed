@@ -320,7 +320,18 @@ would refuse.
   }
   ```
 - `equalityPins(filter, mode)` and `pinnedId(filter)`: what a filter pins its paths to: the row an upsert seeds
-  (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`).
+  (`mongoSeed`), what every matched row holds (`everyRow`), or top-level equalities (`topLevel`). `mongoSeed` reads
+  values as the driver sends them with its `ignoreUndefined` off, the default: `undefined` as `null`, a `Map` of
+  string keys as the document of its entries (the driver refuses any other key, and such a `Map` is the same as itself
+  alone), a DBRef's `$id` and fields as bson writes them (a key holding `undefined` left out, at any depth). So
+  `{ name: { $in: [undefined, null] } }` seeds `name: null`, as does `{ name: undefined }`, and
+  `{ a: { b: undefined } }` seeds `a: { b: null }`: each `undefined` in a list, a `Map` or a plain object, at any depth,
+  is reported as `null`. A BSON value is reported as it is: a DBRef holding `x: undefined` is sent with no `x`, and a
+  Code's scope holding `y: undefined` is sent with `y: null`, or with no `y` inside a DBRef's `$id` or fields. A client with `ignoreUndefined` on sends another
+  filter, a key holding `undefined` in an object left out (a list's still `null`): `{ name: undefined }` seeds no
+  `name` there, and `{ a: { b: undefined } }` seeds `a: {}`. Filters take no `ignoreUndefined` option, as leaving a
+  condition's key out widens what it matches: such a client's filter is read by parsing what it sends, those keys
+  left out.
 - `writes(update)` and `storedValues(update, { expand })`: every path an update writes, and every value it stores there,
   pipeline constants included, each expression with what it `reads`. A whole-row stage writes an empty path.
 - `projectionReads(projection)`: each field a projection computes (an expression, not a constant), and what it reads.
@@ -533,7 +544,8 @@ clause or entry a transform parses, and a parse's options (`variables`); what a 
 the tree's own already. Those are the only copies. The queries (`comparisons`, `conditionLeaves`, `fieldConditions`,
 `equalityPins`, `storedValues`, `documentValues`, `valuesAt`, `opaqueNodes`, `filterReads`, `deferredParts`) and the
 callbacks (`mapValues`' map, `replaceClauses`' replace, `split`'s predicate and `held`) hand out the tree's own nodes
-and values, by identity (`clause === found` holds), read-only: editing them is unsupported. `cloneClause` from
+and values, by identity (`clause === found` holds), read-only: editing them is unsupported. A `mongoSeed` value
+holding `undefined` in a list, a `Map` or a plain object is the one exception: a copy with `null` in its place. `cloneClause` from
 `mongo-typed/testing` copies one, to edit and hand back through a transform (a clause to `replaceClauses`, a value
 from `mapValues`' map); a copy of a root is no tree.
 
@@ -758,6 +770,51 @@ Needs `fast-check` (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.3.2
+
+A patch: no export changes. Most of it is `equalityPins(filter, 'mongoSeed')` reporting the seeds mongod inserts, where
+3.3.1 reported one it doesn't, or refused or missed one it does. Two changes reach beyond it, through the same compare
+of values as mongod sees them: a `$jsonSchema` `enum` that `parseFilter` now refuses, and specs `mergeProjections` and
+`narrowProjection` now take as one. Each is listed below as what it is. Checked against mongod 8.0.17 and 9.0.8
+(`test/mongod/later-cases.ts`).
+
+- Fix: seed values compared with BSON strictness, where `undefined` and `null` differ, but the driver sends `undefined`
+  as `null` (its `ignoreUndefined` off), so mongod reads them as one value. `{ name: { $in: [undefined, null] } }` and
+  `{ $or: [{ name: undefined }, { name: null }] }` seeded nothing here, where mongod seeds `name: null`; so did
+  `{ a: { $in: [{ b: undefined }, { b: null }] } }`, where it seeds `a: { b: null }`. Seed values now compare as
+  sent: `undefined` the same as `null`, and as nothing else, so `{ $in: [{ b: undefined }, {}] }` still seeds nothing.
+  bson writes a DBRef's `$id` and fields with a key holding `undefined` left out, so there it is the same as no key:
+  `$in: [DBRef(x: undefined), DBRef()]` and `$in: [DBRef('c', { k: undefined }), DBRef('c', {})]` now seed the
+  DBRef, and `$in: [DBRef(x: undefined), DBRef(x: null)]` and `$in: [DBRef('c', { k: undefined }), DBRef('c', { k: null })]`
+  seed nothing, as mongod does.
+- Fix: a `Map` compared only by identity, so `$in: [Map(b: 1), Map(b: 1)]` seeded nothing, where mongod seeds
+  `a: { b: 1 }`. A `Map` whose keys are all strings now compares as the document of its entries, in order, with a
+  `Map` or a plain object. Any other `Map` is the same as itself alone: the driver refuses to send it.
+- Fix: a `BSONRegExp` was seeded where a `RegExp` is not (`{ a: BSONRegExp }`, `$in` and `$all` of one, an `$or` of
+  it twice). mongod seeds nothing from either; nor does `mongoSeed` now.
+- `mongoSeed` reports each `undefined` in a seed, in a list, a `Map` or a plain object at any depth, as the `null`
+  mongod seeds: `{ name: undefined }`, `{ name: { $eq: undefined } }`, `{ name: { $in: [undefined] } }`,
+  `{ name: { $all: [undefined] } }` and the same in `$and` or a single-arm `$or` gave `value: undefined`, and now give
+  `value: null`; `{ a: { b: undefined } }` gave `{ b: undefined }`, and now gives a copy, `{ b: null }`. A seed holding
+  no `undefined` is still the tree's own value, by identity, and so is a BSON value (a DBRef, a Code), which the
+  driver sends as mongod seeds it. Code that told a seeded `undefined` from a seeded `null`, or left an `undefined`
+  seed out as no seed, now sees `null` there, as the row mongod inserts holds it. The reading assumes the driver's
+  default, `ignoreUndefined` off: see Queries.
+- Newly refused, `MatchedTwice`, as mongod refuses them (code 54): a filter whose `$in` of `undefined` and `null` now
+  seeds `null` beside another pin of the path or one below it, which 3.3.1 read as seeding the other pin alone:
+  `{ name: { $eq: null, $in: [undefined, null] } }`, `{ name: { $all: [null], $in: [undefined, null] } }` and
+  `{ 'a': { $in: [undefined, null] }, 'a.b': 1 }`. The same holds for an `$or` that now seeds, beside a pin of its
+  path. What 3.3.1 refused is refused still, as `{ $and: [{ name: undefined }, { name: null }] }` and
+  `{ name: { $all: [undefined, null] } }`.
+- `everyRow` and `topLevel` are unchanged: an `undefined` pins nothing there.
+- Newly refused by `parseFilter`, as mongod refuses it (duplicate values): a `$jsonSchema` `enum` holding a `Map` of
+  string keys and the same document, its keys in any order, at any depth: `[Map(a, b), { a, b }]`,
+  `[Map(a, b), { b, a }]`, `[Map(a, b), Map(b, a)]`, `[{ x: Map(a, b) }, { x: Map(b, a) }]`. 3.3.1 took them. The
+  enum still compares with BSON strictness, not as sent, so `[{ a: undefined }, { a: null }]` is taken, as in 3.3.1,
+  though mongod refuses it.
+- Newly taken by `mergeProjections` and `narrowProjection`: two specs alike but for a `Map` of string keys and the
+  document of its entries in the same order are one spec, where 3.3.1 refused them (`TransformRefused`).
 
 ### Changes in 3.3.1
 

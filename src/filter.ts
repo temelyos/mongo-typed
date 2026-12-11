@@ -4,7 +4,7 @@ import { Expr } from './expr.js';
 import { GeoJson, GeoJsonMultiPolygon, GeoJsonPoint, GeoJsonPolygon } from './geo-json.js';
 import { DeepPartialButId, Identifiable } from './identifiable.js';
 import { JsonSchema } from './json-schema/index.js';
-import { DeepPartial } from './types.js';
+import { DeepPartial, MaybeReadonlyArray } from './types.js';
 
 export declare type AlternativeTypes<T, TPartial extends boolean = false> =
 	T extends string
@@ -68,7 +68,7 @@ export declare interface FilterOperators<TValue, TNull = MissingAsNull<TValue>> 
 	$options?: LeafOperand<TValue, string, string>,
 	$regex?: LeafOperand<TValue, string, RegExp | string>,
 	$size?: TValue extends ReadonlyArray<any> ? number : never,
-	$type?: Array<BsonTypeNumeric | QueryBsonType> | BsonTypeNumeric | QueryBsonType
+	$type?: BsonTypeNumeric | MaybeReadonlyArray<BsonTypeNumeric | QueryBsonType> | QueryBsonType
 }
 
 export declare interface NearFilter {

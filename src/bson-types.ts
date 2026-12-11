@@ -50,24 +50,25 @@ export const BsonTypeNumeric = {
 
 export declare type BsonType = typeof BsonType[keyof typeof BsonType];
 
-/**
- * A type name the `$type` query operator and `$jsonSchema`'s `bsonType` take: a stored type's name, or `'number'`,
- * which matches `double`, `int`, `long` and `decimal` alike. `'number'` names no stored type, so it has no numeric
- * code, aggregation's `$type` never returns it and `$convert` refuses it as `to`.
- */
-export declare type BsonTypeAlias = 'number' | BsonType;
-
 export declare type BsonTypeNumeric = (typeof BsonTypeNumeric)[keyof typeof BsonTypeNumeric];
 
 export declare type IntegerType = bigint | number;
 
 export declare type NumericType = IntegerType;
 
+/**
+ * A type name the `$type` query operator and `$jsonSchema`'s `bsonType` take: a stored type's name, or `'number'`,
+ * which matches `double`, `int`, `long` and `decimal` alike. `'number'` names no stored type, so it has no numeric
+ * code, aggregation's `$type` never returns it and `$convert` refuses it as `to`.
+ */
+export declare type QueryBsonType = 'number' | BsonType;
+
 /** Add an _id field to an object shaped type */
 export declare type WithId<TSchema> = EnhancedOmit<TSchema, '_id'> & {
 	_id: string
 };
 
+/** The `$type` operands that match a number: the four numeric types, by code and by name, and `'number'` for any of them. */
 export type NumericBsonType =
-	| 1 | 16 | 18 | 19 // Numeric aliases
-	| 'decimal' | 'double' | 'int' | 'long';
+	| 1 | 16 | 18 | 19
+	| 'decimal' | 'double' | 'int' | 'long' | 'number';

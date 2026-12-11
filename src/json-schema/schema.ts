@@ -32,7 +32,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-import { BsonTypeAlias } from '../bson-types.js';
+import { QueryBsonType } from '../bson-types.js';
 import { MaybeReadonlyArray } from '../types.js';
 import { JsonSchemaType } from './types.js';
 
@@ -53,7 +53,7 @@ export interface JsonSchema<
 							: TValue extends RegExp ? 'regex'
 								: TValue extends unknown[] ? 'array'
 									: TValue extends Record<number | string, unknown> ? 'object'
-										: BsonTypeAlias,
+										: QueryBsonType,
 	TSchemaType = TValue extends boolean ? 'boolean'
 		: TValue extends null ? 'null'
 			: TValue extends number ? 'number'

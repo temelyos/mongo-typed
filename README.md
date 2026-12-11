@@ -771,6 +771,24 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
+### Changes in 3.4.0
+
+One new export and wider types, no runtime change. `parseFilter` already took `'number'` where these types now do.
+
+- `QueryBsonType` (new): a type name the `$type` query operator and `$jsonSchema`'s `bsonType` take: a stored type's
+  name (`BsonType`), or `'number'`, which mongod matches against `double`, `int`, `long` and `decimal` alike.
+  `Filter`'s `$type` and `JsonSchema`'s `bsonType` take it, so `{ amount: { $type: 'number' } }` and
+  `{ bsonType: 'number' }` type-check without a cast. `JsonSchema<number>`'s `bsonType` takes `'number'` beside the
+  four numeric names; `JsonSchemaInteger`'s does not, where it would let a double through. `BsonType` is unchanged, a
+  stored type's name: `$convert`'s `to` takes it, and mongod refuses `'number'` there; `BsonTypeNumeric` has no code
+  for it, and aggregation's `$type` never returns it.
+- `NumericBsonType`, the `$type` operands that match a number, takes `'number'` too. Code passing a
+  `NumericBsonType` on where only a stored type's name fits (`$convert`'s `to`, a `BsonType | BsonTypeNumeric`) no
+  longer type-checks.
+- `Filter`'s `$type` takes a readonly list, as `bsonType` does: `['number', 'string'] as const`.
+
+Checked against mongod 8.0.17 and 9.0.8 (`test/mongod/more-cases.ts`).
+
 ### Changes in 3.3.2
 
 A patch: no export changes. Most of it is `equalityPins(filter, 'mongoSeed')` reporting the seeds mongod inserts, where

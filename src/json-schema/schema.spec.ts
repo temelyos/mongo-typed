@@ -14,15 +14,15 @@ describe('JsonSchema', () => {
 			type T4 = Assert<Includes<JsonSchema<number>, { allOf: [{ bsonType: 'long' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested number schemas', () => {
-			type T1 = Assert<Not<Includes<JsonSchema<number>, { allOf: [{ bsonType: 'number' }] }>>>;
+		it('should accept the number alias as bsonType in nested number schemas', () => {
+			type T1 = Assert<Includes<JsonSchema<number>, { allOf: [{ bsonType: 'number' }] }>>;
 		});
 
 		it('should accept BSON type alias in nested boolean schemas', () => {
 			type T1 = Assert<Includes<JsonSchema<boolean>, { allOf: [{ bsonType: 'bool' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested boolean schemas', () => {
+		it('should NOT accept the JSON type name as bsonType in nested boolean schemas', () => {
 			type T1 = Assert<Not<Includes<JsonSchema<boolean>, { allOf: [{ bsonType: 'boolean' }] }>>>;
 		});
 
@@ -40,15 +40,15 @@ describe('JsonSchema', () => {
 			type T4 = Assert<Includes<JsonSchema<number>, { anyOf: [{ bsonType: 'long' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested number schemas', () => {
-			type T1 = Assert<Not<Includes<JsonSchema<number>, { anyOf: [{ bsonType: 'number' }] }>>>;
+		it('should accept the number alias as bsonType in nested number schemas', () => {
+			type T1 = Assert<Includes<JsonSchema<number>, { anyOf: [{ bsonType: 'number' }] }>>;
 		});
 
 		it('should accept BSON type alias in nested boolean schemas', () => {
 			type T1 = Assert<Includes<JsonSchema<boolean>, { anyOf: [{ bsonType: 'bool' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested boolean schemas', () => {
+		it('should NOT accept the JSON type name as bsonType in nested boolean schemas', () => {
 			type T1 = Assert<Not<Includes<JsonSchema<boolean>, { anyOf: [{ bsonType: 'boolean' }] }>>>;
 		});
 
@@ -66,15 +66,15 @@ describe('JsonSchema', () => {
 			type T4 = Assert<Includes<JsonSchema<number>, { contains: { bsonType: 'long' } }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in a nested number schema', () => {
-			type T1 = Assert<Not<Includes<JsonSchema<number>, { contains: { bsonType: 'number' } }>>>;
+		it('should accept the number alias as bsonType in a nested number schema', () => {
+			type T1 = Assert<Includes<JsonSchema<number>, { contains: { bsonType: 'number' } }>>;
 		});
 
 		it('should accept BSON type alias in a nested boolean schema', () => {
 			type T1 = Assert<Includes<JsonSchema<boolean>, { contains: { bsonType: 'bool' } }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in a nested boolean schema', () => {
+		it('should NOT accept the JSON type name as bsonType in a nested boolean schema', () => {
 			type T1 = Assert<Not<Includes<JsonSchema<boolean>, { contains: { bsonType: 'boolean' } }>>>;
 		});
 
@@ -92,15 +92,15 @@ describe('JsonSchema', () => {
 			type T4 = Assert<Includes<JsonSchema<number>, { not: { bsonType: 'long' } }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in a nested number schema', () => {
-			type T1 = Assert<Not<Includes<JsonSchema<number>, { not: { bsonType: 'number' } }>>>;
+		it('should accept the number alias as bsonType in a nested number schema', () => {
+			type T1 = Assert<Includes<JsonSchema<number>, { not: { bsonType: 'number' } }>>;
 		});
 
 		it('should accept BSON type alias in a nested boolean schema', () => {
 			type T1 = Assert<Includes<JsonSchema<boolean>, { not: { bsonType: 'bool' } }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in a nested boolean schema', () => {
+		it('should NOT accept the JSON type name as bsonType in a nested boolean schema', () => {
 			type T1 = Assert<Not<Includes<JsonSchema<boolean>, { not: { bsonType: 'boolean' } }>>>;
 		});
 
@@ -118,15 +118,15 @@ describe('JsonSchema', () => {
 			type T4 = Assert<Includes<JsonSchema<number>, { oneOf: [{ bsonType: 'long' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested number schemas', () => {
-			type T1 = Assert<Not<Includes<JsonSchema<number>, { oneOf: [{ bsonType: 'number' }] }>>>;
+		it('should accept the number alias as bsonType in nested number schemas', () => {
+			type T1 = Assert<Includes<JsonSchema<number>, { oneOf: [{ bsonType: 'number' }] }>>;
 		});
 
 		it('should accept BSON type alias in nested boolean schemas', () => {
 			type T1 = Assert<Includes<JsonSchema<boolean>, { oneOf: [{ bsonType: 'bool' }] }>>;
 		});
 
-		it('should NOT accept JSON-only type as bsonType in nested boolean schemas', () => {
+		it('should NOT accept the JSON type name as bsonType in nested boolean schemas', () => {
 			type T1 = Assert<Not<Includes<JsonSchema<boolean>, { oneOf: [{ bsonType: 'boolean' }] }>>>;
 		});
 
@@ -155,5 +155,20 @@ describe('JsonSchemaBoolean / JsonSchemaNumber / JsonSchemaInteger', () => {
 
 	it('should NOT take the JSON type names as a bsonType', () => {
 		type T1 = Assert<Not<Includes<JsonSchemaBoolean, { bsonType: 'boolean' }>>>;
+	});
+
+	it('should take the number alias for a number, but not for an integer, where it would let a double through', () => {
+		type T1 = Assert<Includes<JsonSchemaNumber, { bsonType: 'number' }>>;
+		type T2 = Assert<Includes<JsonSchemaNumber, { bsonType: ['int', 'number'] }>>;
+		type T3 = Assert<Not<Includes<JsonSchemaInteger, { bsonType: 'number' }>>>;
+	});
+});
+
+describe('JsonSchema bsonType', () => {
+	it('should take the number alias for a number or an unknown value, and not for a string', () => {
+		type T1 = Assert<Includes<JsonSchema<number>, { bsonType: 'number' }>>;
+		type T2 = Assert<Includes<JsonSchema, { bsonType: 'number' }>>;
+		type T3 = Assert<Includes<JsonSchema, { properties: { a: { bsonType: ['number', 'string'] } } }>>;
+		type T4 = Assert<Not<Includes<JsonSchema<string>, { bsonType: 'number' }>>>;
 	});
 });

@@ -382,6 +382,10 @@ describe('NumericExpr additions', () => {
 		it('should still accept numeric BSON types', () => {
 			type T1 = Assert<Includes<NumericExpr<User>, { $convert: { input: '$name', to: 'int' } }>>;
 		});
+
+		it('should not accept the number alias, which mongod refuses as a target', () => {
+			type T1 = Assert<Not<Includes<NumericExpr<User>, { $convert: { input: '$name', to: 'number' } }>>>;
+		});
 	});
 
 	describe('$dateDiff', () => {

@@ -340,6 +340,27 @@ describe('bound variables', () => {
 	});
 });
 
+describe('the number type alias', () => {
+	it('is taken by $type and by $jsonSchema\'s bsonType, as mongod takes it', () => {
+		for (const filter of [
+			{ a: { $type: 'number' } },
+			{ a: { $type: ['number', 2] } },
+			{ a: { $not: { $type: 'number' } } },
+			{ $jsonSchema: { bsonType: 'number' } },
+			{ $jsonSchema: { properties: { a: { bsonType: ['number', 'string'] } } } }
+		]) {
+			assert.doesNotThrow(() => parseFilter(filter));
+		}
+	});
+
+	it('is refused where mongod refuses it: the JSON type names beside it, and $currentDate', () => {
+		assert.throws(() => parseFilter({ a: { $type: 'boolean' } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ $jsonSchema: { bsonType: 'boolean' } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseFilter({ $jsonSchema: { bsonType: 'integer' } }), { code: 'InvalidOperand' });
+		assert.throws(() => parseUpdate({ $currentDate: { a: { $type: 'number' } } }), { code: 'InvalidOperand' });
+	});
+});
+
 describe('the last round\'s rules', () => {
 	const nest = (depth: number) => {
 		let deep: object = { a: 1 };

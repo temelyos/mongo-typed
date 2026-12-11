@@ -1,4 +1,4 @@
-import { BsonType, BsonTypeNumeric, IntegerType } from './bson-types.js';
+import { BsonTypeAlias, BsonTypeNumeric, IntegerType } from './bson-types.js';
 import { DotNotation, DotPathValue } from './dot-notation.js';
 import { Expr } from './expr.js';
 import { GeoJson, GeoJsonMultiPolygon, GeoJsonPoint, GeoJsonPolygon } from './geo-json.js';
@@ -68,7 +68,7 @@ export declare interface FilterOperators<TValue, TNull = MissingAsNull<TValue>> 
 	$options?: LeafOperand<TValue, string, string>,
 	$regex?: LeafOperand<TValue, string, RegExp | string>,
 	$size?: TValue extends ReadonlyArray<any> ? number : never,
-	$type?: Array<BsonType | BsonTypeNumeric> | BsonType | BsonTypeNumeric
+	$type?: Array<BsonTypeAlias | BsonTypeNumeric> | BsonTypeAlias | BsonTypeNumeric
 }
 
 export declare interface NearFilter {

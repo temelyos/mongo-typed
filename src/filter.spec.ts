@@ -876,6 +876,17 @@ describe('Filter', () => {
 
 			type T1 = Assert<Includes<Actual, { $type: ('int' | 'string')[] }>>;
 		});
+
+		it('should accept the number alias, alone and in a list', () => {
+			type T1 = Assert<Includes<Filter<User>['age'], { $type: 'number' }>>;
+			type T2 = Assert<Includes<Filter<User>['name'], { $type: 'number' }>>;
+			type T3 = Assert<Includes<Filter<User>['name'], { $type: ('number' | 'string')[] }>>;
+		});
+
+		it('should not accept a name mongod does not know', () => {
+			type T1 = Assert<Not<Includes<Filter<User>['isHuman'], { $type: 'boolean' }>>>;
+			type T2 = Assert<Not<Includes<Filter<User>['age'], { $type: 'integer' }>>>;
+		});
 	});
 
 	describe('$geoWithin legacy shapes', () => {

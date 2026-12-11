@@ -50,6 +50,13 @@ export const BsonTypeNumeric = {
 
 export declare type BsonType = typeof BsonType[keyof typeof BsonType];
 
+/**
+ * A type name the `$type` query operator and `$jsonSchema`'s `bsonType` take: a stored type's name, or `'number'`,
+ * which matches `double`, `int`, `long` and `decimal` alike. `'number'` names no stored type, so it has no numeric
+ * code, aggregation's `$type` never returns it and `$convert` refuses it as `to`.
+ */
+export declare type BsonTypeAlias = 'number' | BsonType;
+
 export declare type BsonTypeNumeric = (typeof BsonTypeNumeric)[keyof typeof BsonTypeNumeric];
 
 export declare type IntegerType = bigint | number;

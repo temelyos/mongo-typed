@@ -353,7 +353,8 @@ function removedOf(leaves: readonly Leaf[]): string[] {
 /**
  * `projection` with the fields at `paths` shown no more: a keeping projection drops what it keeps at or below them (a
  * path it keeps above one is refused: it can't keep a field but not what's below it); a removing one removes them too.
- * `_id` among `paths` hides `_id`; a path below an `_id` still shown is refused.
+ * `_id` among `paths` hides `_id`; a path below an `_id` still shown is refused. It removes paths, not what else reads them:
+ * a computed field or a `$meta` giving a removed field's value stays.
  */
 export function removeFromProjection(projection: ProjectionTree, paths: readonly (FieldPath | string)[]): ProjectionTree {
 	assertTree('removeFromProjection', projection, 'projection');

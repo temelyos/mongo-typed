@@ -558,26 +558,29 @@ describe('the projection algebra', () => {
 		assert.deepEqual(serialize(removeFromProjection(merged, ['c'])), { a: '$$v' });
 	});
 
-	it('takes long paths in time that grows with their length', () => {
-		const timeFor = (depth: number) => {
-			const deep = Array.from({ length: depth }, () => 'a').join('.');
-			const tree = p(Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}.${deep}`, 1])));
-			let least = Infinity;
+	it('takes long paths in about the time their parse takes', () => {
+		const deep = Array.from({ length: 16_000 }, () => 'a').join('.');
+		const raw = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}.${deep}`, 1]));
+		const tree = p(raw);
+		const times = { parse: Infinity, transforms: Infinity };
+		const time = (name: keyof typeof times, run: () => void) => {
+			const started = performance.now();
 
-			for (let run = 0; run < 5; run++) {
-				const started = performance.now();
+			run();
+			times[name] = Math.min(times[name], performance.now() - started);
+		};
 
+		for (let run = 0; run < 5; run++) {
+			time('parse', () => p(raw));
+			time('transforms', () => {
 				narrowProjection(tree, p({ b: 1, c: { d: 1 } }));
 				mergeProjections(tree, p({ b: 1 }));
 				removeFromProjection(p({ b: 1 }), [`c.${deep}`]);
-				least = Math.min(least, performance.now() - started);
-			}
+			});
+		}
 
-			return least;
-		};
-
-		// Eight times the length: about 8 times as long where it grows with it, 64 where it grows with its square.
-		assert.ok(timeFor(8000) / timeFor(1000) < 24);
+		// About as long where each path is walked once, over fifty times as long where each of its prefixes is.
+		assert.ok(times.transforms / times.parse < 15, `${times.transforms} ms, the parse ${times.parse} ms`);
 	});
 
 	it('refuses specs mongod takes apart but not together', () => {

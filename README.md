@@ -783,6 +783,7 @@ Needs `fast-check` (an optional peer).
   computed field could. The scores and `recordId` still pass.
 - Newly refused by `removeFromProjection`, `TransformRefused`: a path below an `_id` the projection shows. A keeping
   projection passed over it and went on showing all of `_id`; a removing one refused it already, some as `PathConflict`.
+  Below an `_id` the projection hides, it is now taken by both, and changes nothing.
 - Newly taken: transforms of a `$project` stage's projection parsed with `variables`, refused as `UndefinedVariable`.
 - Faster: the three, and `projectionOf`, look fields up by path rather than comparing every pair, and no longer parse
   what they make. Merging two projections of 4 fields takes 3.8 µs rather than 6, of 40 fields 27 rather than 69;

@@ -335,13 +335,13 @@ describe('an $unset stage of _id', () => {
 });
 
 describe('parseUpdate() at scale', () => {
-	const SEGMENTS = 200_000;
+	const segmentCount = 200_000;
 
-	/** `$set` of paths `depth` segments deep under one shared prefix, `SEGMENTS` segments in all. */
+	/** `$set` of paths `depth` segments deep under one shared prefix, `segmentCount` segments in all. */
 	const deepSet = (depth: number) => {
 		const prefix = Array.from({ length: depth - 1 }, (_, index) => `s${index}`).join('.');
 
-		return { $set: Object.fromEntries(Array.from({ length: SEGMENTS / depth }, (_, index) => [`${prefix}.f${index}`, index])) };
+		return { $set: Object.fromEntries(Array.from({ length: segmentCount / depth }, (_, index) => [`${prefix}.f${index}`, index])) };
 	};
 	/** The least time per segment over a few parses: a ratio of two of these flakes less than a time does. */
 	const timePerSegment = (depth: number) => {
@@ -355,7 +355,7 @@ describe('parseUpdate() at scale', () => {
 			least = Math.min(least, performance.now() - started);
 		}
 
-		return least / SEGMENTS;
+		return least / segmentCount;
 	};
 
 	it('reads a deep path for no more per segment than a shallow one', () => {
@@ -369,7 +369,9 @@ describe('parseUpdate() at scale', () => {
 	it('refuses a conflict deep in a long path at the same place', () => {
 		const prefix = Array.from({ length: 200 }, (_, index) => `s${index}`).join('.');
 
+		// eslint-disable-next-line perfectionist/sort-objects -- The later path is the one named: the order is what is tested.
 		refuses({ $set: { [`${prefix}.list.$[].a`]: 1, [`${prefix}.list.0.b`]: 2 } }, 'PathConflict', `Updating the path '${prefix}.list.0.b' would create a conflict at '${prefix}.list'`);
+		// eslint-disable-next-line perfectionist/sort-objects -- The later path is the one named: the order is what is tested.
 		refuses({ $set: { [`${prefix}.a`]: 1 }, $inc: { [`${prefix}.a.b.c`]: 2 } }, 'PathConflict', `Updating the path '${prefix}.a.b.c' would create a conflict at '${prefix}.a'`);
 		refuses({ $set: { [`${prefix}.a.b.c`]: 1 }, $unset: { [`${prefix}.a`]: '' } }, 'PathConflict', `Updating the path '${prefix}.a' would create a conflict at '${prefix}.a'`);
 	});

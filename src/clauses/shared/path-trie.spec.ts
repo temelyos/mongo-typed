@@ -5,6 +5,14 @@ import { describe, it } from 'node:test';
 import { PathConflict, PathTrie } from './path-trie.js';
 import { FilteredSegment } from './segments.js';
 
+function conflictAfter(earlier: readonly string[], raw: string): PathConflict | undefined {
+	const trie = new PathTrie();
+
+	for (const path of earlier) trie.add(path);
+
+	return trie.conflict(raw);
+}
+
 /** `conflict` as every pair of paths reads it: the earliest of `earlier` that `raw` conflicts with, and where. */
 function pairwiseConflict(earlier: readonly string[], raw: string): PathConflict | undefined {
 	const segments = raw.split('.');
@@ -23,14 +31,6 @@ function pairwiseConflict(earlier: readonly string[], raw: string): PathConflict
 	}
 
 	return undefined;
-}
-
-function conflictAfter(earlier: readonly string[], raw: string): PathConflict | undefined {
-	const trie = new PathTrie();
-
-	for (const path of earlier) trie.add(path);
-
-	return trie.conflict(raw);
 }
 
 describe('PathTrie.conflict()', () => {

@@ -333,3 +333,44 @@ describe('an $unset stage of _id', () => {
 		assert.deepEqual(written(['a', '_id']), ['removes a']);
 	});
 });
+
+describe('parseUpdate() at scale', () => {
+	const SEGMENTS = 200_000;
+
+	/** `$set` of paths `depth` segments deep under one shared prefix, `SEGMENTS` segments in all. */
+	const deepSet = (depth: number) => {
+		const prefix = Array.from({ length: depth - 1 }, (_, index) => `s${index}`).join('.');
+
+		return { $set: Object.fromEntries(Array.from({ length: SEGMENTS / depth }, (_, index) => [`${prefix}.f${index}`, index])) };
+	};
+	/** The least time per segment over a few parses: a ratio of two of these flakes less than a time does. */
+	const timePerSegment = (depth: number) => {
+		let least = Infinity;
+
+		for (let run = 0; run < 5; run++) {
+			const update = deepSet(depth);
+			const started = performance.now();
+
+			parseUpdate(update);
+			least = Math.min(least, performance.now() - started);
+		}
+
+		return least / SEGMENTS;
+	};
+
+	it('reads a deep path for no more per segment than a shallow one', () => {
+		const shallow = timePerSegment(10);
+		const deep = timePerSegment(250);
+
+		// Each path's conflict check once cost its depth squared: 250 deep took 4–9 times 10 deep, now under 1.
+		assert.ok(deep < shallow * 2, `${(deep * 1e6).toFixed(0)}ns per segment 250 deep, ${(shallow * 1e6).toFixed(0)}ns 10 deep`);
+	});
+
+	it('refuses a conflict deep in a long path at the same place', () => {
+		const prefix = Array.from({ length: 200 }, (_, index) => `s${index}`).join('.');
+
+		refuses({ $set: { [`${prefix}.list.$[].a`]: 1, [`${prefix}.list.0.b`]: 2 } }, 'PathConflict', `Updating the path '${prefix}.list.0.b' would create a conflict at '${prefix}.list'`);
+		refuses({ $set: { [`${prefix}.a`]: 1 }, $inc: { [`${prefix}.a.b.c`]: 2 } }, 'PathConflict', `Updating the path '${prefix}.a.b.c' would create a conflict at '${prefix}.a'`);
+		refuses({ $set: { [`${prefix}.a.b.c`]: 1 }, $unset: { [`${prefix}.a`]: '' } }, 'PathConflict', `Updating the path '${prefix}.a' would create a conflict at '${prefix}.a'`);
+	});
+});

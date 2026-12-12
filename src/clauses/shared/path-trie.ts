@@ -58,28 +58,33 @@ export class PathTrie {
 	 * where: the shorter path, or the list they part at.
 	 */
 	conflict(raw: string): PathConflict | undefined {
-		const segments = raw.split('.');
-		let found: PathConflict | undefined;
-		const take = (earlier: PathEntry | undefined, at: string) => {
-			if (earlier && (!found || earlier.index < found.earlier.index)) found = { at, earlier };
+		let found: PathEntry | undefined;
+		// Where `found`'s prefix ends in `raw`: the prefix is sliced once, for the answer, never per segment.
+		let foundEnd = 0;
+		const take = (earlier: PathEntry | undefined, end: number) => {
+			if (earlier && (!found || earlier.index < found.index)) {
+				found = earlier;
+				foundEnd = end;
+			}
 		};
+		const answer = (): PathConflict | undefined => found && { at: raw.slice(0, foundEnd), earlier: found };
 		let node: TrieNode | undefined = this._root;
+		let end = -1;
 
-		for (const [depth, segment] of segments.entries()) {
-			if (depth > 0) {
-				const prefix = segments.slice(0, depth).join('.');
-
-				take(node.end, prefix);
-				take(isFiltered(segment) ? node.belowPlain : node.belowFiltered, prefix);
+		for (const segment of raw.split('.')) {
+			if (end >= 0) {
+				take(node.end, end);
+				take(isFiltered(segment) ? node.belowPlain : node.belowFiltered, end);
 			}
 
+			end += segment.length + 1;
 			node = node.children.get(segment);
-			if (!node) return found;
+			if (!node) return answer();
 		}
 
-		take(node.below, raw);
+		take(node.below, raw.length);
 
-		return found;
+		return answer();
 	}
 
 	/** The earliest path `raw` is, lies above or lies below. */

@@ -362,7 +362,7 @@ describe('parseUpdate() at scale', () => {
 		const shallow = timePerSegment(10);
 		const deep = timePerSegment(250);
 
-		// Each path's conflict check once cost its depth squared: 250 deep took 4–9 times 10 deep, now under 1.
+		// A conflict check costing depth squared per path puts deep at about 4 times shallow.
 		assert.ok(deep < shallow * 2, `${(deep * 1e6).toFixed(0)}ns per segment 250 deep, ${(shallow * 1e6).toFixed(0)}ns 10 deep`);
 	});
 

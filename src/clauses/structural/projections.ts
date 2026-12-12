@@ -6,12 +6,13 @@
  * element a query matched), covering what lies below `a`. A result mongod couldn't spell (keeping a field but removing a
  * field below it, say) is refused (`TransformRefused`). Each returns the projection given when nothing changes.
  */
+import type { MetaKeyword } from '../operators/projection.js';
 import type { ProjectionEntry, ProjectionTree } from '../projection/nodes.js';
 
 import { ClauseError } from '../errors.js';
 import { serializeExpression } from '../expression/serialize.js';
 import { FieldPath, parsePath, SegmentResolver } from '../path.js';
-import { assertNoCollision, assertPositional, assertStageFieldPath, collisionPathOf, ModeLeaf, projectionMode } from '../projection/parse.js';
+import { assertNoCollision, assertPositional, assertStageFieldPath, collisionPathOf, keepsField, ModeLeaf, projectionMode } from '../projection/parse.js';
 import { serializeProjection } from '../projection/serialize.js';
 import { isSameSent } from '../same-value.js';
 import { assertTree, finished, kept } from '../shared/brand.js';
@@ -30,36 +31,71 @@ interface Reading {
 	readonly resolve?: SegmentResolver | undefined
 }
 
-/** The nearest path above `path` that `paths` holds: a walk up `path`, never of every path held. */
-function aboveIn(paths: { has(path: string): boolean }, path: string): string | undefined {
-	for (let end = path.lastIndexOf('.'); end > 0; end = path.lastIndexOf('.', end - 1)) {
-		const above = path.slice(0, end);
+/** A projection's leaves by path. */
+class LeafMap {
+	private readonly _leaves: ReadonlyMap<string, Leaf>;
+	private readonly _paths: PathSet;
 
-		if (paths.has(above)) return above;
+	constructor(leaves: readonly Leaf[]) {
+		this._leaves = new Map(leaves.map(leaf => [leaf.path, leaf]));
+		this._paths = new PathSet(this._leaves.keys());
 	}
 
-	return path !== '' && paths.has('') ? '' : undefined;
+	above(path: string): Leaf | undefined {
+		const above = this._paths.above(path);
+
+		return above === undefined ? undefined : this._leaves.get(above);
+	}
+
+	at(path: string): Leaf | undefined {
+		return this._leaves.get(path);
+	}
 }
 
-/** Every path above one of `paths`. */
-function ancestorsOf(paths: Iterable<string>): Set<string> {
-	const ancestors = new Set<string>();
+/** The paths of a projection's leaves, or a caller's, asked what each covers: by a walk of a path's segments, never of every path held. */
+class PathSet {
+	private readonly _paths: ReadonlySet<string>;
+	/** Built once a question needs it: most projections hold top-level fields alone. */
+	private _trie?: PathTrie;
 
-	for (const path of paths) {
-		for (let end = path.lastIndexOf('.'); end > 0; end = path.lastIndexOf('.', end - 1)) {
-			const above = path.slice(0, end);
+	constructor(paths: Iterable<string>) {
+		this._paths = new Set(paths);
+	}
 
-			// A path already here brought those above it.
-			if (ancestors.has(above)) break;
-			ancestors.add(above);
+	above(path: string): string | undefined {
+		return path.includes('.') || this._paths.has('') ? this.trieOf().above(path) : undefined;
+	}
+
+	/** Whether `path` is one of them or lies below one. */
+	covers(path: string): boolean {
+		return this._paths.has(path) || this.above(path) !== undefined;
+	}
+
+	holdsBelow(path: string): boolean {
+		return this.trieOf().holdsBelow(path);
+	}
+
+	[Symbol.iterator](): Iterator<string> {
+		return this._paths[Symbol.iterator]();
+	}
+
+	private trieOf(): PathTrie {
+		if (!this._trie) {
+			this._trie = new PathTrie();
+			for (const path of this._paths) this._trie.add(path);
 		}
-	}
 
-	return ancestors;
+		return this._trie;
+	}
 }
 
-function byPathOf(leaves: readonly Leaf[]): Map<string, Leaf> {
-	return new Map(leaves.map(leaf => [leaf.path, leaf]));
+/** The `$meta` keywords that show other fields' values, at whatever path they're written: what a narrowing can't see. */
+const showsOtherFields: ReadonlySet<string> = new Set<MetaKeyword>(['geoNearPoint', 'indexKey', 'searchHighlights', 'sortKey']);
+
+/** Refuses a leaf whose value comes from fields no path of it names: a computed one, or a `$meta` giving another field's. */
+function assertHeldBack({ entry, path }: Leaf): void {
+	if (entry.kind === 'expression') throw new ClauseError('TransformRefused', path, `'${path}' is computed, and what it reads a narrowing can't hold back`);
+	if (entry.kind === 'meta' && showsOtherFields.has(entry.keyword)) throw new ClauseError('TransformRefused', path, `'${path}' shows what '${entry.keyword}' gives, which can be a field a narrowing holds back`);
 }
 
 function flag(path: string, value: number, reading: Reading): ProjectionEntry {
@@ -90,18 +126,19 @@ function flagsOf(paths: readonly string[], value: number, reading: Reading): Pro
  * The leaves `requested` keeps that `allowed` keeps too, both keeping fields. A requested leaf at or below a path
  * `allowed` keeps whole stays; at a path `allowed` gives a spec (a `$slice`, an `$elemMatch`), `allowed`'s spec, or the
  * requested one where they're the same or `allowed`'s is `$meta`'s; below a spec, refused. A path `allowed` keeps
- * below a field `requested` keeps whole stays. A computed field is refused: what it reads, the narrowing can't see.
+ * below a field `requested` keeps whole stays. A computed field, and a `$meta` giving other fields' values, is refused:
+ * what it reads, the narrowing can't see.
  */
 function intersectionOf(requested: readonly Leaf[], allowed: readonly Leaf[]): Leaf[] {
 	const kept: Leaf[] = [];
-	const allowedAt = byPathOf(allowed);
-	const requestedAt = byPathOf(requested);
+	const allowedLeaves = new LeafMap(allowed);
+	const requestedLeaves = new LeafMap(requested);
 
 	for (const leaf of requested) {
-		if (leaf.entry.kind === 'expression') throw new ClauseError('TransformRefused', leaf.path, `'${leaf.path}' is computed, and what it reads a narrowing can't hold back`);
+		assertHeldBack(leaf);
 
-		const at = allowedAt.get(leaf.path);
-		const above = leafAbove(allowedAt, leaf.path);
+		const at = allowedLeaves.at(leaf.path);
+		const above = allowedLeaves.above(leaf.path);
 
 		if (at) {
 			kept.push(isFlag(at.entry) || isSameSpec(at.entry, leaf.entry) ? leaf : isFlag(leaf.entry) ? at : refuse(leaf.path));
@@ -111,17 +148,13 @@ function intersectionOf(requested: readonly Leaf[], allowed: readonly Leaf[]): L
 	}
 
 	for (const leaf of allowed) {
-		const owner = leafAbove(requestedAt, leaf.path);
+		const owner = requestedLeaves.above(leaf.path);
 
 		// Below a field `requested` keeps whole, `allowed`'s narrower path stays; below a spec (an element, a slice), no path says what's left.
 		if (owner) kept.push(isFlag(owner.entry) ? leaf : refuse(leaf.path));
 	}
 
 	return kept;
-}
-
-function isCovered(path: string, by: ReadonlySet<string>): boolean {
-	return by.has(path) || aboveIn(by, path) !== undefined;
 }
 
 /** Whether `entry` keeps or removes its field whole: a flag, a positional `a.$` aside, which keeps one element. */
@@ -132,24 +165,18 @@ function isFlag(entry: ProjectionEntry): boolean {
 /** Whether two projections show the same: one mode, `_id` alike, the same spec at each path (`1` and `true` alike). */
 function isSame(projection: ProjectionTree, other: ProjectionTree): boolean {
 	const leaves = leavesOf(projection);
-	const others = byPathOf(leavesOf(other));
+	const others = new Map(leavesOf(other).map(({ entry, path }) => [path, entry]));
 
 	return projection.mode === other.mode && showsId(projection) === showsId(other) && leaves.length === others.size && leaves.every(({ entry, path }) => {
 		const same = others.get(path);
 
-		return same !== undefined && (isFlag(entry) ? isFlag(same.entry) : !isFlag(same.entry) && isSameSpec(entry, same.entry));
+		return same !== undefined && (isFlag(entry) ? isFlag(same) : !isFlag(same) && isSameSpec(entry, same));
 	});
 }
 
 /** Whether two entries give mongod one spec: as the driver sends each, `undefined` as null, BSON values by type and value. */
 function isSameSpec(a: ProjectionEntry, b: ProjectionEntry): boolean {
 	return isSameSent(specOf(a), specOf(b));
-}
-
-function leafAbove(leaves: ReadonlyMap<string, Leaf>, path: string): Leaf | undefined {
-	const above = aboveIn(leaves, path);
-
-	return above === undefined ? undefined : leaves.get(above);
 }
 
 function leavesOf(projection: ProjectionTree): Leaf[] {
@@ -183,29 +210,27 @@ export function mergeProjections(a: ProjectionTree, b: ProjectionTree): Projecti
 	if (a.mode === 'inclusion' && b.mode === 'inclusion') {
 		merged = projectionOf(unionOf(leavesOf(a), leavesOf(b)).map(({ entry }) => entry), 'inclusion', isIdShown, reading);
 	} else if (a.mode === 'exclusion' && b.mode === 'exclusion') {
-		const left = new Set(removedOf(leavesOf(a)));
-		const right = new Set(removedOf(leavesOf(b)));
-		const both = outermost([...[...left].filter(path => isCovered(path, right)), ...[...right].filter(path => isCovered(path, left))]);
+		const left = new PathSet(removedOf(leavesOf(a)));
+		const right = new PathSet(removedOf(leavesOf(b)));
+		const both = outermost([...[...left].filter(path => right.covers(path)), ...[...right].filter(path => left.covers(path))]);
 
 		merged = projectionOf(both.map(path => flag(path, 0, reading)), 'exclusion', isIdShown, reading);
 	} else {
 		const [keeping, removing] = a.mode === 'inclusion' ? [a, b] : [b, a];
 		const leaves = leavesOf(keeping);
-		const kept = new Set(leaves.map(({ path }) => path));
-		const aboveKept = ancestorsOf(kept);
-		const removable = new Set(removedOf(leavesOf(removing)));
-		const aboveRemovable = ancestorsOf(removable);
+		const kept = new PathSet(leaves.map(({ path }) => path));
+		const removable = new PathSet(removedOf(leavesOf(removing)));
 
 		// The merge removes fields, so a spec the keeping one gives can't come through: a $slice, an $elemMatch or a
 		// positional at a field the other shows whole is that field shown whole, but one at a field removed, or with a
 		// field below it removed, a $meta or a computed field, has nothing to say it.
 		for (const { entry, path } of leaves) {
-			if (!isFlag(entry) && (entry.kind === 'meta' || entry.kind === 'expression' || isCovered(path, removable) || aboveRemovable.has(path))) throw new ClauseError('TransformRefused', path, `A merge that removes fields can't carry the spec at '${path}'`);
+			if (!isFlag(entry) && (entry.kind === 'meta' || entry.kind === 'expression' || removable.covers(path) || removable.holdsBelow(path))) throw new ClauseError('TransformRefused', path, `A merge that removes fields can't carry the spec at '${path}'`);
 		}
 
 		const removed = [...removable].filter((path) => {
-			if (isCovered(path, kept)) return false;
-			if (aboveKept.has(path)) throw new ClauseError('TransformRefused', path, `A merge would remove '${path}' but keep a field below it`);
+			if (kept.covers(path)) return false;
+			if (kept.holdsBelow(path)) throw new ClauseError('TransformRefused', path, `A merge would remove '${path}' but keep a field below it`);
 
 			return true;
 		});
@@ -225,7 +250,7 @@ function modeOf(entries: readonly ProjectionEntry[], grammar: ProjectionTree['gr
 		entry,
 		given: entry.kind === 'expression' ? serializeExpression(entry.expression) : undefined,
 		path: entry.path,
-		role: entry.kind === 'flag' ? (entry.value ? 'included' : 'excluded') : entry.kind === 'expression' ? 'computed' : 'neutral'
+		role: entry.kind === 'flag' ? (keepsField(entry.value) ? 'included' : 'excluded') : entry.kind === 'expression' ? 'computed' : 'neutral'
 	}));
 
 	if (grammar === 'find') assertPositional(leaves);
@@ -258,12 +283,13 @@ export function narrowProjection(requested: ProjectionTree, allowed: ProjectionT
 		narrowed = projectionOf(outermost([...removedOf(leavesOf(requested)), ...removedOf(leavesOf(allowed))]).map(path => flag(path, 0, grammar)), 'exclusion', isIdShown, grammar);
 	} else {
 		const [keeping, removing] = requested.mode === 'inclusion' ? [requested, allowed] : [allowed, requested];
-		const removed = new Set(removedOf(leavesOf(removing)));
-		const aboveRemoved = ancestorsOf(removed);
-		const kept = leavesOf(keeping).filter(({ entry, path }) => {
-			if (keeping === requested && entry.kind === 'expression') throw new ClauseError('TransformRefused', path, `'${path}' is computed, and what it reads a narrowing can't hold back`);
-			if (isCovered(path, removed)) return false;
-			if (aboveRemoved.has(path)) throw new ClauseError('TransformRefused', path, `A narrowing would keep '${path}' but remove a field below it`);
+		const removed = new PathSet(removedOf(leavesOf(removing)));
+		const kept = leavesOf(keeping).filter((leaf) => {
+			const { path } = leaf;
+
+			if (keeping === requested) assertHeldBack(leaf);
+			if (removed.covers(path)) return false;
+			if (removed.holdsBelow(path)) throw new ClauseError('TransformRefused', path, `A narrowing would keep '${path}' but remove a field below it`);
 
 			return true;
 		});
@@ -276,9 +302,9 @@ export function narrowProjection(requested: ProjectionTree, allowed: ProjectionT
 
 /** `paths` without those another of them covers. */
 function outermost(paths: readonly string[]): string[] {
-	const distinct = new Set(paths);
+	const distinct = new PathSet(paths);
 
-	return [...distinct].filter(path => aboveIn(distinct, path) === undefined);
+	return [...distinct].filter(path => distinct.above(path) === undefined);
 }
 
 /** A projection of `leaves` in `mode`, `_id` hidden by `_id: 0`; refused where no projection says that. */
@@ -327,23 +353,27 @@ function removedOf(leaves: readonly Leaf[]): string[] {
 /**
  * `projection` with the fields at `paths` shown no more: a keeping projection drops what it keeps at or below them (a
  * path it keeps above one is refused: it can't keep a field but not what's below it); a removing one removes them too.
- * `_id` among `paths` hides `_id`.
+ * `_id` among `paths` hides `_id`; a path below an `_id` still shown is refused.
  */
 export function removeFromProjection(projection: ProjectionTree, paths: readonly (FieldPath | string)[]): ProjectionTree {
 	assertTree('removeFromProjection', projection, 'projection');
 
 	const removed = paths.map(path => (typeof path === 'string' ? path : path.raw));
 	const isIdShown = showsId(projection) && !removed.includes('_id');
-	const fields = new Set(removed.filter(path => path !== '_id'));
+	const belowId = removed.find(path => path.startsWith('_id.'));
+
+	// Hidden, `_id` shows no part of it either; shown, it shows every part.
+	if (belowId !== undefined && isIdShown) throw new ClauseError('TransformRefused', belowId, 'The projection algebra reads _id as shown or hidden, not a part or a spec of it');
+
+	const fields = new PathSet(removed.filter(path => path !== '_id' && !path.startsWith('_id.')));
 	const leaves = leavesOf(projection);
 	const reading: Reading = { grammar: projection.grammar, resolve: optionsOf(projection).resolve };
 	let next: ProjectionTree;
 
 	if (projection.mode === 'inclusion') {
-		const aboveFields = ancestorsOf(fields);
 		const kept = leaves.filter(({ path }) => {
-			if (isCovered(path, fields)) return false;
-			if (aboveFields.has(path)) throw new ClauseError('TransformRefused', path, `The projection keeps '${path}' whole, so a field below it can't be removed`);
+			if (fields.covers(path)) return false;
+			if (fields.holdsBelow(path)) throw new ClauseError('TransformRefused', path, `The projection keeps '${path}' whole, so a field below it can't be removed`);
 
 			return true;
 		});
@@ -367,7 +397,7 @@ function rooted(entry: ProjectionEntry): ProjectionEntry {
 function showsId(projection: ProjectionTree): boolean {
 	const id = projection.entries.find(({ path }) => path.raw === '_id');
 
-	return id === undefined || !(id.kind === 'flag' && !id.value);
+	return id === undefined || !(id.kind === 'flag' && !keepsField(id.value));
 }
 
 function specOf(entry: ProjectionEntry): unknown {
@@ -397,8 +427,10 @@ function unionOf(a: readonly Leaf[], b: readonly Leaf[]): Leaf[] {
 		}
 	}
 
+	const leaves = new LeafMap([...byPath.values()]);
+
 	return [...byPath.values()].filter(({ path }) => {
-		const above = leafAbove(byPath, path);
+		const above = leaves.above(path);
 
 		if (!above) return true;
 		if (!isFlag(above.entry)) throw new ClauseError('TransformRefused', path, `'${path}' sits below '${above.path}', whose spec leaves no room for it`);

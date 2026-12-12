@@ -83,6 +83,11 @@ function isOperatorExpression(value: unknown): boolean {
 	return isPlainObject(value) && Object.keys(value)[0]?.startsWith('$') === true;
 }
 
+/** Whether a flag keeps its field, as mongod reads it: any number but zero does, `NaN` among them. */
+export function keepsField(value: boolean | number): boolean {
+	return Boolean(value) || Number.isNaN(value);
+}
+
 export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver, variables?: readonly string[] } = {}): ProjectionTree {
 	const grammar = options.grammar ?? 'find';
 	const isStage = grammar === 'aggregation';
@@ -167,7 +172,7 @@ export function projectionMode(leaves: readonly ModeLeaf[], isStage: boolean): P
 
 function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean, resolve?: SegmentResolver): Leaf {
 	if (typeof value === 'boolean' || typeof value === 'number') {
-		return { entry: { key, kind: 'flag', path, value }, given: value, key, path, role: value ? 'included' : 'excluded' };
+		return { entry: { key, kind: 'flag', path, value }, given: value, key, path, role: keepsField(value) ? 'included' : 'excluded' };
 	}
 
 	const [only, ...others] = isPlainObject(value) ? Object.keys(value) : [];

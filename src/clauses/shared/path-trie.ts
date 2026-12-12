@@ -24,6 +24,11 @@ function isFiltered(segment: string): boolean {
 	return FilteredSegment.test(segment);
 }
 
+/** The segments of `raw`, the empty path having none. */
+function segmentsOf(raw: string): string[] {
+	return raw === '' ? [] : raw.split('.');
+}
+
 /**
  * Dotted paths added in order, asked which earlier one a new one overlaps (is, lies above or below), in one walk of
  * the new path: the checks that would compare every pair of paths.
@@ -32,12 +37,31 @@ export class PathTrie {
 	private readonly _root: TrieNode = { children: new Map() };
 	private _size = 0;
 
+	/** The nearest added path above `raw`, the empty path above every other. One walk of `raw`, as far as added paths go. */
+	above(raw: string): string | undefined {
+		let found: PathEntry | undefined;
+		let node: TrieNode | undefined = this._root;
+
+		for (let start = 0; raw !== '' && start <= raw.length;) {
+			if (node.end) found = node.end;
+
+			const dot = raw.indexOf('.', start);
+			const end = dot < 0 ? raw.length : dot;
+
+			node = node.children.get(raw.slice(start, end));
+			if (!node) break;
+			start = end + 1;
+		}
+
+		return found?.raw;
+	}
+
 	/** Adds `raw`, after the paths added before it. */
 	add(raw: string): void {
 		const entry = { index: this._size++, raw };
 		let node = this._root;
 
-		for (const segment of raw.split('.')) {
+		for (const segment of segmentsOf(raw)) {
 			node.below ??= entry;
 			if (isFiltered(segment)) node.belowFiltered ??= entry;
 			else node.belowPlain ??= entry;
@@ -85,6 +109,18 @@ export class PathTrie {
 		take(node.below, raw.length);
 
 		return answer();
+	}
+
+	/** Whether a path below `raw` was added. */
+	holdsBelow(raw: string): boolean {
+		let node: TrieNode | undefined = this._root;
+
+		for (const segment of segmentsOf(raw)) {
+			node = node.children.get(segment);
+			if (!node) return false;
+		}
+
+		return node.children.size > 0;
 	}
 
 	/** The earliest path `raw` is, lies above or lies below. */

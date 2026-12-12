@@ -776,9 +776,17 @@ Needs `fast-check` (an optional peer).
 - Fix: `mergeProjections`, `narrowProjection` and `removeFromProjection` lost the path above a field written inside a
   nested object: merging `{ a: { b: 1 } }` with `{ c: 1 }` gave `{ b: 1, c: 1 }`, showing another field. It is now kept
   at its whole path, `{ 'a.b': 1, c: 1 }`. Projections written with dotted paths were right.
+- Fix: a `NaN` flag was read as removing its field, where mongod keeps it, so narrowing or removing a field asked for as
+  `{ secret: NaN }` left it shown. `NaN` now keeps its field, in `parseProjection` too: `{ a: 0, b: NaN }` is refused.
+- Newly refused by `narrowProjection`, `TransformRefused`: a requested `$meta` of `geoNearPoint`, `indexKey`,
+  `searchHighlights` or `sortKey`. Each gives other fields' values, so it could show one the narrowing holds back, as a
+  computed field could. The scores and `recordId` still pass.
+- Newly refused by `removeFromProjection`, `TransformRefused`: a path below an `_id` the projection shows. A keeping
+  projection passed over it and went on showing all of `_id`; a removing one refused it already, some as `PathConflict`.
+- Newly taken: transforms of a `$project` stage's projection parsed with `variables`, refused as `UndefinedVariable`.
 - Faster: the three, and `projectionOf`, look fields up by path rather than comparing every pair, and no longer parse
-  what they make. Merging two projections of 4 fields takes 2.5 µs rather than 6, of 40 fields 19 rather than 72.
-- `removeFromProjection` refuses a path below `_id` as `TransformRefused` throughout; some were `PathConflict`.
+  what they make. Merging two projections of 4 fields takes 3.8 µs rather than 6, of 40 fields 27 rather than 69;
+  narrowing takes as long as it did for a few fields, and less from about 40.
 
 ### Changes in 3.4.1
 

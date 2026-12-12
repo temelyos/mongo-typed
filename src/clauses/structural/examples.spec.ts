@@ -533,6 +533,53 @@ describe('the projection algebra', () => {
 		assert.deepEqual(serialize(mergeProjections(stage({ a: { total: { $add: ['$x', 1] } } }), stage({ c: 1 }))), { 'a.total': { $add: ['$x', 1] }, 'c': 1 });
 	});
 
+	it('reads a NaN flag as keeping its field, as mongod does', () => {
+		assert.equal(p({ secret: NaN }).mode, 'inclusion');
+		assert.throws(() => p({ a: 0, secret: NaN }), refusedWith('InvalidClause'));
+		assert.deepEqual(serialize(narrowProjection(p({ a: 1, secret: NaN }), p({ secret: 0 }))), { a: 1 });
+		assert.deepEqual(serialize(removeFromProjection(p({ a: 1, secret: NaN }), ['secret'])), { a: 1 });
+		assert.deepEqual(serialize(mergeProjections(p({ _id: NaN, a: 1 }), p({ _id: 0, b: 1 }))), { a: 1, b: 1 });
+	});
+
+	it('refuses to narrow a $meta that gives other fields\' values, and takes one that gives a score', () => {
+		for (const keyword of ['geoNearPoint', 'indexKey', 'searchHighlights', 'sortKey'] as const) {
+			assert.throws(() => narrowProjection(p({ a: { $meta: keyword }, b: 1 }), p({ secret: 0 })), refusedWith('TransformRefused'), keyword);
+			assert.throws(() => narrowProjection(p({ a: { $meta: keyword }, b: 1 }), p({ a: 1, b: 1 })), refusedWith('TransformRefused'), keyword);
+		}
+
+		assert.deepEqual(serialize(narrowProjection(p({ a: { $meta: 'textScore' }, b: 1 }), p({ a: 1, c: 1 }))), { _id: 1, a: { $meta: 'textScore' } });
+	});
+
+	it('reads what each was bound where the two are parsed with variables', () => {
+		const bound = parseProjection({ a: '$$v' }, { grammar: 'aggregation', variables: ['v'] });
+		const merged = mergeProjections(bound, parseProjection({ c: 1 }, { grammar: 'aggregation' }));
+
+		assert.deepEqual(serialize(merged), { a: '$$v', c: 1 });
+		assert.deepEqual(serialize(removeFromProjection(merged, ['c'])), { a: '$$v' });
+	});
+
+	it('takes long paths in time that grows with their length', () => {
+		const timeFor = (depth: number) => {
+			const deep = Array.from({ length: depth }, () => 'a').join('.');
+			const tree = p(Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}.${deep}`, 1])));
+			let least = Infinity;
+
+			for (let run = 0; run < 5; run++) {
+				const started = performance.now();
+
+				narrowProjection(tree, p({ b: 1, c: { d: 1 } }));
+				mergeProjections(tree, p({ b: 1 }));
+				removeFromProjection(p({ b: 1 }), [`c.${deep}`]);
+				least = Math.min(least, performance.now() - started);
+			}
+
+			return least;
+		};
+
+		// Eight times the length: about 8 times as long where it grows with it, 64 where it grows with its square.
+		assert.ok(timeFor(8000) / timeFor(1000) < 24);
+	});
+
 	it('refuses specs mongod takes apart but not together', () => {
 		assert.throws(() => mergeProjections(p({ 'a.$': 1 }), p({ 'b.$': 1 })), refusedWith('InvalidClause'));
 		assert.throws(() => mergeProjections(p({ 'a.$': 1 }), p({ b: { $elemMatch: { x: 1 } }, c: 1 })), refusedWith('InvalidClause'));
@@ -556,6 +603,10 @@ describe('the projection algebra', () => {
 
 	it('refuses an _id the algebra can\'t read whole', () => {
 		assert.throws(() => mergeProjections(p({ '_id.x': 1 }), p({ a: 1 })), refusedWith('TransformRefused'));
+		assert.throws(() => removeFromProjection(p({ a: 1 }), ['_id.x']), refusedWith('TransformRefused'));
+		assert.throws(() => removeFromProjection(p({ a: 0 }), ['_id.x']), refusedWith('TransformRefused'));
+		assert.deepEqual(serialize(removeFromProjection(p({ a: 1, b: 1 }), ['_id', '_id.x', 'b'])), { _id: 0, a: 1 });
+		assert.deepEqual(serialize(removeFromProjection(p({ _id: 0, a: 0 }), ['_id.x', 'b'])), { _id: 0, a: 0, b: 0 });
 	});
 
 	it('builds a projection of paths', () => {

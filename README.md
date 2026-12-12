@@ -771,6 +771,15 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
+### Changes in 3.4.2
+
+- Fix: `mergeProjections`, `narrowProjection` and `removeFromProjection` lost the path above a field written inside a
+  nested object: merging `{ a: { b: 1 } }` with `{ c: 1 }` gave `{ b: 1, c: 1 }`, showing another field. It is now kept
+  at its whole path, `{ 'a.b': 1, c: 1 }`. Projections written with dotted paths were right.
+- Faster: the three, and `projectionOf`, look fields up by path rather than comparing every pair, and no longer parse
+  what they make. Merging two projections of 4 fields takes 2.5 µs rather than 6, of 40 fields 19 rather than 72.
+- `removeFromProjection` refuses a path below `_id` as `TransformRefused` throughout; some were `PathConflict`.
+
 ### Changes in 3.4.1
 
 A patch: no export or result changes. `parseUpdate` checks each path for conflicts in time linear in its length, where

@@ -217,6 +217,16 @@ describe('structural transforms of an update', () => {
 
 const projections = arbProjection().filter(raw => accepted(() => parseProjection(raw)) !== undefined);
 
+/** `raw` with each nested object's fields as dotted paths. */
+function dotted(raw: object, at = ''): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(raw).flatMap(([key, value]: [string, unknown]) => {
+		const path = at ? `${at}.${key}` : key;
+		const isNested = typeof value === 'object' && value !== null && !Object.keys(value)[0]?.startsWith('$');
+
+		return isNested ? Object.entries(dotted(value, path)) : [[path, value]];
+	}));
+}
+
 describe('the projection algebra', () => {
 	it('merge, narrow and remove: closed, and the same tree on a no-op', () => {
 		fc.assert(fc.property(projections, projections, fc.integer(), (rawA, rawB, seed) => {
@@ -240,6 +250,23 @@ describe('the projection algebra', () => {
 			}
 
 			assert.ok(isSameClause(serialize(b), rawB), 'leaves its other input as given');
+		}), { numRuns: NUM_RUNS });
+	});
+
+	it('reads a nested projection as the same one written with dotted paths', () => {
+		const shown = (run: () => ProjectionTree) => {
+			const output = accepted(run);
+
+			return output && { fields: dotted(serialize(output)), mode: output.mode };
+		};
+
+		fc.assert(fc.property(projections, projections, (rawA, rawB) => {
+			const [a, b] = [parseProjection(rawA), parseProjection(rawB)];
+			const [flatA, flatB] = [parseProjection(dotted(rawA)), parseProjection(dotted(rawB))];
+
+			assert.deepEqual(shown(() => mergeProjections(a, b)), shown(() => mergeProjections(flatA, flatB)));
+			assert.deepEqual(shown(() => narrowProjection(a, b)), shown(() => narrowProjection(flatA, flatB)));
+			assert.deepEqual(shown(() => removeFromProjection(a, Object.keys(rawB))), shown(() => removeFromProjection(flatA, Object.keys(rawB))));
 		}), { numRuns: NUM_RUNS });
 	});
 

@@ -40,13 +40,13 @@ export function assertNoCollision(prefix: string, earlier: PathTrie, path: strin
 }
 
 /** A find projection takes one positional `.$`, kept with a truthy flag, and none beside `$elemMatch`. */
-function assertPositional(leaves: readonly Leaf[]): void {
+export function assertPositional(leaves: readonly (ModeLeaf & { readonly entry?: ProjectionEntry })[]): void {
 	const positional = leaves.filter(({ path }) => path.segments.at(-1)?.kind === 'positional');
 
 	if (positional.length === 0) return;
 	if (positional.length > 1) throw new ClauseError('InvalidClause', positional[1]!.path.raw, 'Cannot specify more than one positional projection per query.');
 
-	const [leaf] = positional as [Leaf];
+	const leaf = positional[0]!;
 
 	if (leaf.role === 'excluded') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with exclusion');
 	if (leaf.role !== 'included') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with an expression or sub object');

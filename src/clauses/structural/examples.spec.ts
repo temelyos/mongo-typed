@@ -521,6 +521,24 @@ describe('the projection algebra', () => {
 		assert.throws(() => removeFromProjection(p({ a: 1 }), ['a', '_id']), refusedWith('TransformRefused'));
 	});
 
+	it('keeps a field read inside a nested object at its whole path', () => {
+		assert.deepEqual(serialize(mergeProjections(p({ a: { b: 1 } }), p({ c: 1 }))), { 'a.b': 1, 'c': 1 });
+		assert.deepEqual(serialize(mergeProjections(p({ c: 1 }), p({ a: { b: 1, d: { e: 1 } } }))), { 'a.b': 1, 'a.d.e': 1, 'c': 1 });
+		assert.deepEqual(serialize(narrowProjection(p({ a: 1, b: 1 }), p({ a: { b: 1 }, c: 1 }))), { 'a.b': 1 });
+		assert.deepEqual(serialize(removeFromProjection(p({ a: { b: 1, d: 1 }, c: 1 }), ['c'])), { 'a.b': 1, 'a.d': 1 });
+		assert.deepEqual(serialize(mergeProjections(p({ a: { lines: { $slice: 2 } }, b: 1 }), p({ c: 1 }))), { 'a.lines': { $slice: 2 }, 'b': 1, 'c': 1 });
+
+		const stage = (raw: Parameters<typeof parseProjection>[0]) => parseProjection(raw, { grammar: 'aggregation' });
+
+		assert.deepEqual(serialize(mergeProjections(stage({ a: { total: { $add: ['$x', 1] } } }), stage({ c: 1 }))), { 'a.total': { $add: ['$x', 1] }, 'c': 1 });
+	});
+
+	it('refuses specs mongod takes apart but not together', () => {
+		assert.throws(() => mergeProjections(p({ 'a.$': 1 }), p({ 'b.$': 1 })), refusedWith('InvalidClause'));
+		assert.throws(() => mergeProjections(p({ 'a.$': 1 }), p({ b: { $elemMatch: { x: 1 } }, c: 1 })), refusedWith('InvalidClause'));
+		assert.throws(() => narrowProjection(p({ _id: 0, a: 1 }), p({ a: { $slice: 2 }, c: 1 })), refusedWith('TransformRefused'));
+	});
+
 	it('reads a positional a.$ as covering what lies below a', () => {
 		assert.throws(() => parseProjection({ 'a.$': 1, 'a.b': 1 }), refusedWith('PathConflict'));
 		// eslint-disable-next-line perfectionist/sort-objects -- The path below the array first.
@@ -542,5 +560,7 @@ describe('the projection algebra', () => {
 
 	it('builds a projection of paths', () => {
 		assert.deepEqual(serialize(projectionOf(['a.b', 'a', 'c'])), { a: 1, c: 1 });
+		assert.throws(() => projectionOf(['a.$', 'a.b']), refusedWith('PathConflict'));
+		assert.throws(() => projectionOf(['a.$x'], { grammar: 'aggregation' }), refusedWith('OperatorSegment'));
 	});
 });

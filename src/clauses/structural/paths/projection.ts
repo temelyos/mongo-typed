@@ -5,7 +5,7 @@ import type { Mapping } from './shared.js';
 import { ClauseError } from '../../errors.js';
 import { serializeExpression } from '../../expression/serialize.js';
 import { FieldPath, parsePath } from '../../path.js';
-import { assertNoCollision, assertStageFieldPath, collisionPathOf, ModeLeaf, projectionMode } from '../../projection/parse.js';
+import { assertNoCollision, assertStageFieldPath, collisionPathOf, keepsField, ModeLeaf, projectionMode } from '../../projection/parse.js';
 import { PathTrie } from '../../shared/path-trie.js';
 import { mapExpressionPaths } from '../expressions.js';
 import { mapElementMatch } from './filter.js';
@@ -59,7 +59,7 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 		for (const leaf of each) if (leaf.kind !== 'expression' && leaf.kind !== 'meta') touch(mapping, 'shown', leaf.path);
 
 		// `_id` renamed: a flag its new place takes by the mode alone (hidden in an inclusion, shown in an exclusion) drops out.
-		if (movedId && entry.kind === 'flag' && entry.path.raw === '_id' && Boolean(entry.value) === (projection.mode === 'exclusion')) return [];
+		if (movedId && entry.kind === 'flag' && entry.path.raw === '_id' && keepsField(entry.value) === (projection.mode === 'exclusion')) return [];
 
 		const mapped = each.map(leaf => mapProjectionEntry(leaf, mapping, translate(leaf.path) ?? leaf.path));
 
@@ -99,7 +99,7 @@ export function mapProjectionPaths(projection: ProjectionTree, mapping: Mapping)
 function modeLeafOf(leaf: ProjectionEntry): ModeLeaf {
 	switch (leaf.kind) {
 		case 'expression': return { given: serializeExpression(leaf.expression), path: leaf.path, role: 'computed' };
-		case 'flag': return { given: leaf.value, path: leaf.path, role: leaf.value ? 'included' : 'excluded' };
+		case 'flag': return { given: leaf.value, path: leaf.path, role: keepsField(leaf.value) ? 'included' : 'excluded' };
 		default: return { given: undefined, path: leaf.path, role: 'neutral' };
 	}
 }

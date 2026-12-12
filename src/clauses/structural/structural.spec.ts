@@ -217,6 +217,16 @@ describe('structural transforms of an update', () => {
 
 const projections = arbProjection().filter(raw => accepted(() => parseProjection(raw)) !== undefined);
 
+/** A projection some of whose fields are written inside nested objects, which `arbProjection` never makes. */
+const nestedProjections = fc.boolean().chain((isKeeping) => {
+	const leaf: fc.Arbitrary<unknown> = isKeeping ? fc.constantFrom(1, 1, { $slice: 2 }, { $meta: 'textScore' }) : fc.constant(0);
+	const { object } = fc.letrec<{ object: Record<string, unknown> }>(tie => ({
+		object: fc.dictionary(fc.constantFrom('a', 'b', 'c'), fc.oneof({ maxDepth: 2 }, leaf, tie('object')), { maxKeys: 3, minKeys: 1, noNullPrototype: true })
+	}));
+
+	return object;
+});
+
 /** `raw` with each nested object's fields as dotted paths. */
 function dotted(raw: object, at = ''): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(raw).flatMap(([key, value]: [string, unknown]) => {
@@ -260,7 +270,7 @@ describe('the projection algebra', () => {
 			return output && { fields: dotted(serialize(output)), mode: output.mode };
 		};
 
-		fc.assert(fc.property(projections, projections, (rawA, rawB) => {
+		fc.assert(fc.property(nestedProjections, nestedProjections, (rawA, rawB) => {
 			const [a, b] = [parseProjection(rawA), parseProjection(rawB)];
 			const [flatA, flatB] = [parseProjection(dotted(rawA)), parseProjection(dotted(rawB))];
 

@@ -513,8 +513,8 @@ serialize(projectionOf(['a', 'a.b', 'c'])); // { a: 1, c: 1 }
 ### A node's source
 
 A parsed node keeps what it was parsed from, so `serialize` writes it back exactly, key order and spelling included.
-That source lives beside the tree, not on it, in a store two copies of this major share (two builds, two installs
-round-trip one another's trees exactly). Node types are read-only and have no `raw` field (a path's or a field
+That source is out of sight, in private fields of the node that every copy of this major shares (two builds, two
+installs round-trip one another's trees exactly). Node types are read-only and have no `raw` field (a path's or a field
 reference's `raw` is its spelling, part of the node). A transform rebuilds each node it changes, and its ancestors,
 from their parts.
 

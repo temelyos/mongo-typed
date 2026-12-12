@@ -6,8 +6,16 @@ import type { FilterTree } from './index.js';
 
 import { arbDocument, arbExpression, arbFilter, arbProjection, arbUpdate } from '../testing/index.js';
 import { serializeFilter } from './filter/serialize.js';
-import { parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, replaceClauses, serialize } from './index.js';
+import { and, flatten, isClauseTree, mapPaths, mapValues, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, replaceClauses, serialize, split } from './index.js';
+import { optionsOf, parsedFrom, readWith, sourceOf } from './shared/raw.js';
 import { serializeUpdate } from './update/serialize.js';
+
+/** `value` and everything it holds, frozen. */
+function frozenDeep<T>(value: T): T {
+	if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) Object.values(Object.freeze(value)).forEach(frozenDeep);
+
+	return value;
+}
 
 /** Every node of `tree` holding a `raw` property that isn't a path's or a reference's own spelling (a string). */
 function rawProperties(value: unknown, found: string[] = [], at = ''): string[] {
@@ -58,5 +66,47 @@ describe('a node\'s source', () => {
 
 		assert.deepEqual(serializeFilter(tree), { a: 1 });
 		assert.throws(() => serialize(tree), TypeError, 'a root built by hand carries no brand');
+	});
+
+	it('shows nowhere on the node, and no copy of one has it', () => {
+		const raw = { a: { $gt: 1 } };
+		const { clauses: [clause] } = parseFilter(raw);
+		const condition = (clause as { condition: object }).condition;
+
+		assert.deepEqual(sourceOf(condition), { $gt: 1 });
+		assert.deepEqual(Reflect.ownKeys(condition), ['kind', 'ops']);
+		assert.deepEqual(condition, { kind: 'operators', ops: [{ op: '$gt', value: 1 }] });
+		assert.equal(JSON.stringify(condition), '{"kind":"operators","ops":[{"op":"$gt","value":1}]}');
+
+		const assigned: object = Object.assign({}, condition);
+
+		for (const copy of [{ ...condition }, assigned, structuredClone(condition), JSON.parse(JSON.stringify(condition)) as object, Object.create(condition) as object]) assert.equal(sourceOf(copy), undefined);
+	});
+
+	it('can\'t be given by data: no key of an object reads as one', () => {
+		const sent = JSON.parse('{ "#options": { "outerDepth": 9 }, "#source": { "a": 1 }, "__proto__": { "source": 1 }, "clauses": [], "kind": "filter", "source": { "a": 1 }, "options": { "outerDepth": 9 } }') as object;
+
+		assert.equal(sourceOf(sent), undefined);
+		assert.deepEqual(optionsOf(sent), {});
+		assert.ok(!isClauseTree(sent));
+	});
+
+	it('is kept of a frozen node too, parsed or made before it was frozen or after', () => {
+		const raw = { a: 1 };
+		const node = parsedFrom(Object.freeze({ kind: 'late' }), raw);
+
+		readWith(node, { outerDepth: 1 });
+		assert.equal(sourceOf(node), raw);
+		assert.deepEqual(optionsOf(node), { outerDepth: 1 });
+
+		const given = { $and: [{ a: { $gt: 1 } }, { b: 1 }], c: { $in: [2, 1] } };
+		const frozen = frozenDeep(parseFilter(given));
+
+		assert.deepEqual(serialize(frozen), given);
+		assert.deepEqual(serialize(and(frozen, parseFilter({ d: 1 }))), { $and: [given, { d: 1 }] });
+		assert.deepEqual(serialize(flatten(frozen)), { a: { $gt: 1 }, b: 1, c: { $in: [2, 1] } });
+		assert.deepEqual(serialize(mapPaths(frozen, [{ from: 'b', to: 'e' }])), { ...given, $and: [{ a: { $gt: 1 } }, { e: 1 }] });
+		assert.deepEqual(serialize(mapValues(frozen, pathMatcher(['b']), () => 2)), { ...given, $and: [{ a: { $gt: 1 } }, { b: 2 }] });
+		assert.deepEqual(serialize(split(frozen, clause => clause.kind === 'field' && clause.path.raw === 'b').rest), { ...given, $and: [{ a: { $gt: 1 } }] });
 	});
 });

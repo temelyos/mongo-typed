@@ -40,13 +40,13 @@ export function assertNoCollision(prefix: string, earlier: PathTrie, path: strin
 }
 
 /** A find projection takes one positional `.$`, kept with a truthy flag, and none beside `$elemMatch`. */
-function assertPositional(leaves: readonly Leaf[]): void {
+export function assertPositional(leaves: readonly (ModeLeaf & { readonly entry?: ProjectionEntry })[]): void {
 	const positional = leaves.filter(({ path }) => path.segments.at(-1)?.kind === 'positional');
 
 	if (positional.length === 0) return;
 	if (positional.length > 1) throw new ClauseError('InvalidClause', positional[1]!.path.raw, 'Cannot specify more than one positional projection per query.');
 
-	const [leaf] = positional as [Leaf];
+	const leaf = positional[0]!;
 
 	if (leaf.role === 'excluded') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with exclusion');
 	if (leaf.role !== 'included') throw new ClauseError('InvalidClause', leaf.path.raw, 'positional projection cannot be used with an expression or sub object');
@@ -81,6 +81,11 @@ function isMetaExpression(value: unknown): boolean {
 
 function isOperatorExpression(value: unknown): boolean {
 	return isPlainObject(value) && Object.keys(value)[0]?.startsWith('$') === true;
+}
+
+/** Whether a flag keeps its field, as mongod reads it: any number but zero does, `NaN` among them. */
+export function keepsField(value: boolean | number): boolean {
+	return Boolean(value) || Number.isNaN(value);
 }
 
 export function parseProjectionTree(raw: unknown, options: { grammar?: 'aggregation' | 'find', resolve?: SegmentResolver, variables?: readonly string[] } = {}): ProjectionTree {
@@ -167,7 +172,7 @@ export function projectionMode(leaves: readonly ModeLeaf[], isStage: boolean): P
 
 function readLeaf(key: string, path: FieldPath, value: unknown, isStage: boolean, resolve?: SegmentResolver): Leaf {
 	if (typeof value === 'boolean' || typeof value === 'number') {
-		return { entry: { key, kind: 'flag', path, value }, given: value, key, path, role: value ? 'included' : 'excluded' };
+		return { entry: { key, kind: 'flag', path, value }, given: value, key, path, role: keepsField(value) ? 'included' : 'excluded' };
 	}
 
 	const [only, ...others] = isPlainObject(value) ? Object.keys(value) : [];

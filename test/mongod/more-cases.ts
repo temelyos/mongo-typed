@@ -298,6 +298,8 @@ export function moreProbes(bson: any): ProbeCase[] {
 		['positional with an expression', { 'a.$': { $add: [1] } }],
 		['positional and its parent', { 'a': 1, 'a.$': 1 }],
 		['_id 0 and inclusion', { _id: 0, a: 1 }],
+		['NaN beside an inclusion', { a: 1, b: NaN }],
+		['NaN beside an exclusion', { a: 0, b: NaN }],
 		['_id 1 and exclusion', { _id: 1, a: 0 }],
 		['_id expression and exclusion', { _id: { $add: [1] }, a: 0 }],
 		['nested inclusion', { a: { b: 1 } }],

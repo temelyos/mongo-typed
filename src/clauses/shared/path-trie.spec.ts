@@ -71,3 +71,42 @@ describe('PathTrie.conflict()', () => {
 		}), { numRuns: 2000 });
 	});
 });
+
+describe('PathTrie.above() and holdsBelow()', () => {
+	const trieOf = (paths: readonly string[]) => {
+		const trie = new PathTrie();
+
+		for (const path of paths) trie.add(path);
+
+		return trie;
+	};
+
+	it('name the nearest path above one, and tell one with a path below it', () => {
+		const trie = trieOf(['a', 'a.b', 'ab', 'c.d.e']);
+
+		assert.equal(trie.above('a'), undefined);
+		assert.equal(trie.above('a.b.c.d'), 'a.b');
+		assert.equal(trie.above('ab.c'), 'ab');
+		assert.equal(trie.above('c.d'), undefined);
+		assert.equal(trie.holdsBelow('c.d'), true);
+		assert.equal(trie.holdsBelow('c.d.e'), false);
+		assert.equal(trie.holdsBelow('b'), false);
+	});
+
+	it('read the empty path as above every other', () => {
+		assert.equal(trieOf(['']).above('a.b'), '');
+		assert.equal(trieOf(['']).above(''), undefined);
+		assert.equal(trieOf(['a']).holdsBelow(''), true);
+	});
+
+	it('answer as comparing every pair does', () => {
+		const path = fc.array(fc.constantFrom('a', 'b', '1'), { maxLength: 4, minLength: 1 }).map(segments => segments.join('.'));
+
+		fc.assert(fc.property(fc.array(path, { maxLength: 6 }), path, (paths, raw) => {
+			const above = paths.filter(other => raw.startsWith(`${other}.`)).sort((a, b) => b.length - a.length)[0];
+
+			assert.equal(trieOf(paths).above(raw), above);
+			assert.equal(trieOf(paths).holdsBelow(raw), paths.some(other => other.startsWith(`${raw}.`)));
+		}));
+	});
+});

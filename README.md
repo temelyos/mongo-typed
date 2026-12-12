@@ -771,6 +771,12 @@ Needs `fast-check` (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
+### Changes in 3.4.1
+
+A patch: no export or result changes. `parseUpdate` checks each path for conflicts in time linear in its length, where
+it rebuilt the prefix at every segment. A statement of paths sharing a long prefix paid depth squared per path: 50,000
+paths 250 segments deep took 23.5 s to parse, and now take 2.8 s. Shallow statements are unchanged.
+
 ### Changes in 3.4.0
 
 One new export and wider types, no runtime change. `parseFilter` already took `'number'` where these types now do.

@@ -49,16 +49,16 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 	// A pattern ($regex's, $jsonSchema's patternProperties') is mongod's (PCRE2's) to judge: the parse takes any string.
 	'a pattern mongod judges': ({ outcome }, next) => 'error' in outcome && /^(Regular expression is invalid|Invalid regular expression)/.test(outcome.error) && 'ok' in next,
 	// A pipeline's upserted row depth is left to mongod: a later stage or arm may drop what an earlier one built.
-	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
+	'a pipeline\'s upserted row depth is left to mongod': ({ grammar, input, outcome }, next) => grammar === 'upsert' && Array.isArray(input) && 'error' in outcome && /^(Plan executor error during update :: caused by :: )?Document exceeds maximum nesting depth/.test(outcome.error) && 'ok' in next,
 	// Refused at parse though mongod takes them. A key inside any other value is data, as mongod reads it: no
 	// difference explains its refusal.
 	'decided refusals: a geospatial operand naming an unsafe or $-prefixed key': ({ outcome }, next) => 'ok' in outcome && 'code' in next && geoKey.test(next.error),
 	'decided refusals: an unsafe or $-prefixed field of a document, or of a row a pipeline constant replaces': ({ grammar, outcome }, next) => grammar !== 'filter' && 'ok' in outcome && 'code' in next && documentField.test(next.error),
 	'decided refusals: mixed operator objects': ({ outcome }, next) => 'ok' in outcome && 'code' in next && next.code === 'MixedOperators',
 	'decided refusals: unsafe, $-prefixed and positional segments and field names': ({ outcome }, next) => 'ok' in outcome && 'code' in next && DECIDED.includes(next.code) && !geoKey.test(next.error) && !/not valid (in a value|for storage)|^A document may not name/.test(next.error),
-	// mongod refuses these for what the query or the stage around them lacks, which a parse of the clause can't see.
+	// mongod refuses these for what the query, the stage or the deployment around them lacks, which a parse of the clause can't see.
 	'needs a context the clause has no part in': ({ input, outcome }, next) => 'error' in outcome && 'ok' in next
-		&& /requires text score metadata|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
+		&& /requires (text|\$search|\$vectorSearch) score metadata|not available in standalone mode|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
 };
 
 /** How `probe` is read, a filter by `filterOptions` where given. */

@@ -61,6 +61,16 @@ const differences: Readonly<Record<string, (probe: Probe, next: Answer) => boole
 		&& /requires (text|\$search|\$vectorSearch) score metadata|not available in standalone mode|\$geoNear (distance|point) metadata|sortKey|SEARCH_META|Failed to produce a solution for TEXT under OR|error processing query/.test(outcome.error) && !!input
 };
 
+/**
+ * What mongod takes from 8.3 on, and the parse refuses as 8.0 does (`MONGODB_VERSION`). Each explains its one probe, and
+ * only from 8.3 on: an 8.0 that takes it, or a later mongod that refuses it, fails.
+ */
+const since83: typeof differences = {
+	'8.3 on: $reduce names its variables': ({ name, outcome }, next) => name === '$reduce as' && 'ok' in outcome && 'code' in next && next.error === 'Unrecognized argument to $reduce: as',
+	// 8.0 writes each operator's one argument back as a list, two levels; 8.3 doesn't.
+	'8.3 on: an expression nests past 100 operators': ({ grammar, name, outcome }, next) => grammar === 'expression' && name === 'nesting 101' && 'ok' in outcome && 'code' in next && next.code === 'NestingDepth'
+};
+
 /** How `probe` is read, a filter by `filterOptions` where given. */
 function answer(probe: Probe, filterOptions?: FilterParseOptions): Answer {
 	try {
@@ -92,6 +102,13 @@ function answer(probe: Probe, filterOptions?: FilterParseOptions): Answer {
 		if (!isClauseError(error)) throw error;
 		return { code: error.code, error: error.message };
 	}
+}
+
+/** The differences to expect of the mongod asked. */
+function expected(): typeof differences {
+	const [major = 0, minor = 0] = version.split('.').map(Number);
+
+	return major > 8 || (major === 8 && minor >= 3) ? { ...differences, ...since83 } : differences;
 }
 
 /** The strings `value` holds as values (not keys, operators or references), of four characters or more. */
@@ -184,7 +201,8 @@ describe('mongod: the probes', { skip: SKIP }, () => {
 	});
 
 	it('reads each probe as mongod does, or by a named difference', (context) => {
-		const explained: Record<string, string[]> = Object.fromEntries(Object.keys(differences).map(name => [name, []]));
+		const named = expected();
+		const explained: Record<string, string[]> = Object.fromEntries(Object.keys(named).map(name => [name, []]));
 		const unexplained: string[] = [];
 
 		for (const probe of cases) {
@@ -192,7 +210,7 @@ describe('mongod: the probes', { skip: SKIP }, () => {
 
 			if (isSame(probe, next)) continue;
 
-			const difference = Object.entries(differences).find(([, explains]) => explains(probe, next));
+			const difference = Object.entries(named).find(([, explains]) => explains(probe, next));
 
 			if (difference) explained[difference[0]]!.push(`${probe.grammar}: ${probe.name}`);
 			else unexplained.push(`${probe.grammar}: ${probe.name}: mongod ${JSON.stringify(probe.outcome)}, parse ${JSON.stringify(next)}`);

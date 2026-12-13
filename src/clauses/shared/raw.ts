@@ -1,17 +1,25 @@
 /**
- * What each node was parsed from, and how each tree was read, kept beside the tree rather than in it: a node holds its
+ * What each node was parsed from, and how each tree was read, kept out of the tree's own fields: a node holds its
  * source only while it is the very object the parse built. A transform builds a new object for each node it changes and
  * for that node's ancestors, and a node spread from another, or built by hand, is a new object too, so it serialises
  * from its parts, never from a source that no longer says what it does.
  *
- * The store sits on `globalThis` under a `Symbol.for` key, so two copies of this major of the library (two builds, two
- * installs) share it: a tree one parses serialises exactly through the other.
+ * It sits in private fields of the node, as hidden as a WeakMap's entry and far cheaper to set. Those are one class's
+ * own, so the store on `globalThis` under a `Symbol.for` key lets two copies of this major of the library (two builds,
+ * two installs) share it: a tree one parses serialises exactly through the other.
  */
 import type { SegmentResolver } from '../path.js';
 
+/** One thing kept of each node. */
+interface Kept<TValue> {
+	get(node: object): TValue | undefined,
+	set(node: object, value: TValue): unknown
+}
+
+/** What the copies share. Every 3.x calls both of each, so neither this shape nor the key may change. */
 interface Store {
-	readonly options: WeakMap<object, TreeOptions>,
-	readonly sources: WeakMap<object, unknown>
+	options: Kept<TreeOptions>,
+	sources: Kept<unknown>
 }
 
 /** How a tree was read: what a transform reads the clauses and paths it adds by. */
@@ -28,12 +36,58 @@ export interface TreeOptions {
 
 const STORE = Symbol.for('mongo-typed.3.sources');
 
+/** Constructs to the object it is given, so a subclass's private fields land on that object. */
+class Given {
+	constructor(node: object) {
+		return node;
+	}
+}
+
+class NodeFields extends Given {
+	#options: TreeOptions | undefined;
+	#source: unknown;
+
+	/** `node` with the fields; none where it is frozen without them: JavaScript is to refuse such an object new private fields. */
+	static #of(node: object): NodeFields | undefined {
+		if (#source in node) return node;
+
+		return Object.isExtensible(node) ? new NodeFields(node) : undefined;
+	}
+
+	/** A store of these fields over its WeakMaps, which keep what they hold and take the nodes that can't be given fields. */
+	static over({ options, sources }: Store): Store {
+		return {
+			options: {
+				get: node => (#options in node ? node.#options : undefined) ?? options.get(node),
+				set(node, value) {
+					const fields = NodeFields.#of(node);
+
+					if (fields) fields.#options = value;
+					else options.set(node, value);
+				}
+			},
+			sources: {
+				get: node => (#source in node ? node.#source : undefined) ?? sources.get(node),
+				set(node, value) {
+					const fields = NodeFields.#of(node);
+
+					if (fields) fields.#source = value;
+					else sources.set(node, value);
+				}
+			}
+		};
+	}
+}
+
 const store: Store = (() => {
 	const global = globalThis as Record<symbol, Store | undefined>;
 
 	if (!global[STORE]) Object.defineProperty(globalThis, STORE, { value: { options: new WeakMap(), sources: new WeakMap() } });
 
-	return global[STORE]!;
+	const shared = global[STORE]!;
+
+	// A copy up to 3.4.2 makes it of WeakMaps too: replaced in place, they give that copy the fields as well.
+	return shared.sources instanceof WeakMap ? Object.assign(shared, NodeFields.over(shared)) : shared;
 })();
 
 const none: TreeOptions = {};

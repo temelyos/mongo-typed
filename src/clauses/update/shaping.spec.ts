@@ -3,7 +3,7 @@
  * and edge here is plan 08's; the properties compare a parse with each option against a parse of the statement shaped
  * by hand.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -303,11 +303,11 @@ describe('parseUpdate({ ignoreUndefined })', () => {
 		assert.throws(() => parseDocument({ a: 1 }, { ignoreUndefined: 1 as never }), TypeError);
 	});
 
-	it('equals a parse of the statement with those keys taken out by hand', (context) => {
+	it('equals a parse of the statement with those keys taken out by hand', async (context) => {
 		const operators = arbUpdate().filter(({ update }) => !Array.isArray(update));
 		let changed = 0;
 
-		fc.assert(fc.property(operators, fc.integer(), ({ arrayFilters, update }, seed) => {
+		await fc.assert(fc.property(operators, fc.integer(), ({ arrayFilters, update }, seed) => {
 			const given = withUndefined(update as Record<string, unknown>, seed);
 			const before = cloneClause(given);
 			const byHand = ignoredByHand(given);
@@ -329,8 +329,8 @@ describe('parseUpdate({ ignoreUndefined })', () => {
 });
 
 describe('parseUpdate() with nothing to shape', () => {
-	it('reads as without the options: no undefined, flatten taking nothing', () => {
-		fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
+	it('reads as without the options: no undefined, flatten taking nothing', async () => {
+		await fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
 			const expected = outcome(() => parseUpdate(update, { arrayFilters }));
 			const got = outcome(() => parseUpdate(update, { arrayFilters, flatten: () => false }));
 
@@ -353,8 +353,8 @@ describe('parseDocument({ ignoreUndefined })', () => {
 		assert.throws(() => mapValues(parseDocument({ _id: 'r1', b: 1 }, { ignoreUndefined: true }), pathMatcher(['_id']), () => undefined), { code: 'TransformRefused', path: '_id' });
 	});
 
-	it('equals a parse of the document with those keys taken out by hand', () => {
-		fc.assert(fc.property(fc.dictionary(fc.constantFrom('a', 'b', 'c', 'n'), arbValue, { maxKeys: 4 }), (document) => {
+	it('equals a parse of the document with those keys taken out by hand', async () => {
+		await fc.assert(fc.property(fc.dictionary(fc.constantFrom('a', 'b', 'c', 'n'), arbValue, { maxKeys: 4 }), (document) => {
 			assert.ok(isSameClause(serialize(parseDocument(document, { ignoreUndefined: true })), serialize(parseDocument(definedByHand(document)))));
 		}), { numRuns: NUM_RUNS });
 	});
@@ -456,7 +456,7 @@ describe('parseUpdate({ flatten })', () => {
 		assert.throws(() => parseUpdate({ $set: { a: { b: 1 } } }, { flatten: (() => 'yes') as never }), TypeError);
 	});
 
-	it('equals a parse of the statement flattened by hand, in the same key order', (context) => {
+	it('equals a parse of the statement flattened by hand, in the same key order', async (context) => {
 		const objects = fc.letrec<{ value: unknown }>(tie => ({
 			value: fc.oneof(
 				{ depthSize: 'small', maxDepth: 3 },
@@ -474,7 +474,7 @@ describe('parseUpdate({ flatten })', () => {
 		const atTheEnd = new Set<ClauseErrorCode | undefined>(['MissingArrayFilter', 'PathConflict', undefined, 'UnusedArrayFilter']);
 
 		// A DBRef is a value of its own, never taken apart (pinned above): the hand reading doesn't know one.
-		fc.assert(fc.property(statements.filter(({ update }) => !JSON.stringify(update).includes('"$ref"')), fc.integer(), ({ arrayFilters, update }, seed) => {
+		await fc.assert(fc.property(statements.filter(({ update }) => !JSON.stringify(update).includes('"$ref"')), fc.integer(), ({ arrayFilters, update }, seed) => {
 			const given = update as Record<string, unknown>;
 			const before = cloneClause(given);
 			const test = (path: string, op: string) => isPicked(`${op}${path}`, seed);

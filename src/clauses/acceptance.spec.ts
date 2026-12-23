@@ -2,7 +2,7 @@
  * The library's guarantees, fuzzed: every clause a parse accepts serialises back exactly; every transform's output
  * parses; a transform that changes nothing returns the same tree; every invalid form is refused with its code.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -37,8 +37,8 @@ function assertExact(tree: ClauseTree, raw: unknown): void {
 }
 
 describe('acceptance: round trip', () => {
-	it('serialises every grammar back exactly, as given and rebuilt from its parts', () => {
-		fc.assert(fc.property(arbFilter(), (raw) => {
+	it('serialises every grammar back exactly, as given and rebuilt from its parts', async () => {
+		await fc.assert(fc.property(arbFilter(), (raw) => {
 			const tree = accepted(() => parseFilter(raw));
 
 			if (!tree) return;
@@ -47,7 +47,7 @@ describe('acceptance: round trip', () => {
 			assert.ok(isSameClause(serialize(mapValues(tree, () => true, ({ value }) => cloneClause(value))), raw, { prototypes: false }), 'rebuilt as given, null prototypes aside');
 		}), { numRuns: NUM_RUNS });
 
-		fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
+		await fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
 			const tree = accepted(() => parseUpdate(update, { arrayFilters }));
 
 			if (!tree) return;
@@ -60,7 +60,7 @@ describe('acceptance: round trip', () => {
 			[arbProjection(), parseProjection],
 			[arbDocument(), parseDocument]
 		] as const) {
-			fc.assert(fc.property(arbitrary as fc.Arbitrary<unknown>, (raw) => {
+			await fc.assert(fc.property(arbitrary as fc.Arbitrary<unknown>, (raw) => {
 				const tree = accepted(() => parse(raw));
 
 				if (!tree) return;
@@ -70,16 +70,16 @@ describe('acceptance: round trip', () => {
 		}
 	});
 
-	it('accepts at least 90% of what each arbitrary draws, so the properties above test parsed trees', () => {
+	it('accepts at least 90% of what each arbitrary draws, so the properties above test parsed trees', async () => {
 		const rate = (raws: readonly unknown[], parse: (raw: any) => unknown) => raws.filter(raw => accepted(() => parse(raw)) !== undefined).length / raws.length;
 		const sample = <T>(arbitrary: fc.Arbitrary<T>) => fc.sample(arbitrary, { numRuns: 500, seed: 1 });
 
 		for (const [name, found] of [
-			['filters', rate(sample(arbFilter()), parseFilter)],
-			['updates', rate(sample(arbUpdate()), ({ arrayFilters, update }) => parseUpdate(update, { arrayFilters }))],
-			['expressions', rate(sample(arbExpression()), parseExpression)],
-			['projections', rate(sample(arbProjection()), parseProjection)],
-			['documents', rate(sample(arbDocument()), parseDocument)]
+			['filters', rate(await sample(arbFilter()), parseFilter)],
+			['updates', rate(await sample(arbUpdate()), ({ arrayFilters, update }) => parseUpdate(update, { arrayFilters }))],
+			['expressions', rate(await sample(arbExpression()), parseExpression)],
+			['projections', rate(await sample(arbProjection()), parseProjection)],
+			['documents', rate(await sample(arbDocument()), parseDocument)]
 		] as const) {
 			assert.ok(found >= 0.9, `${name}: ${Math.round(found * 100)}% accepted`);
 		}
@@ -87,8 +87,8 @@ describe('acceptance: round trip', () => {
 });
 
 describe('acceptance: closure', () => {
-	it('parses what every transform returns', () => {
-		fc.assert(fc.property(arbFilter(), arbFilter(), (left, right) => {
+	it('parses what every transform returns', async () => {
+		await fc.assert(fc.property(arbFilter(), arbFilter(), (left, right) => {
 			const a = accepted(() => parseFilter(left));
 			const b = accepted(() => parseFilter(right));
 
@@ -100,7 +100,7 @@ describe('acceptance: closure', () => {
 			}
 		}), { numRuns: NUM_RUNS });
 
-		fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
+		await fc.assert(fc.property(arbUpdate(), ({ arrayFilters, update }) => {
 			const tree = accepted(() => parseUpdate(update, { arrayFilters }));
 
 			if (!tree) return;
@@ -110,15 +110,15 @@ describe('acceptance: closure', () => {
 			}
 		}), { numRuns: NUM_RUNS });
 
-		fc.assert(fc.property(arbDocument(), (raw) => {
+		await fc.assert(fc.property(arbDocument(), (raw) => {
 			parseDocument(serialize(mapValues(parseDocument(raw), () => true, changeEach)));
 		}), { numRuns: NUM_RUNS });
 	});
 });
 
 describe('acceptance: identity', () => {
-	it('returns the same tree from a transform that changes nothing', () => {
-		fc.assert(fc.property(arbFilter(), arbUpdate(), arbDocument(), (filter, { arrayFilters, update }, document) => {
+	it('returns the same tree from a transform that changes nothing', async () => {
+		await fc.assert(fc.property(arbFilter(), arbUpdate(), arbDocument(), (filter, { arrayFilters, update }, document) => {
 			for (const tree of [accepted(() => parseFilter(filter)), accepted(() => parseUpdate(update, { arrayFilters })), parseDocument(document)]) {
 				if (!tree) continue;
 
@@ -137,7 +137,7 @@ describe('acceptance: identity', () => {
 });
 
 describe('acceptance: refusal', () => {
-	it('refuses every invalid form with its code', () => {
+	it('refuses every invalid form with its code', async () => {
 		const parsers = {
 			document: (raw: unknown) => parseDocument(raw),
 			expression: (raw: unknown) => parseExpression(raw),
@@ -146,7 +146,7 @@ describe('acceptance: refusal', () => {
 			update: (raw: unknown, arrayFilters?: readonly unknown[]) => parseUpdate(raw, { arrayFilters })
 		};
 
-		fc.assert(fc.property(arbInvalid(), ({ arrayFilters, code, grammar, raw }) => {
+		await fc.assert(fc.property(arbInvalid(), ({ arrayFilters, code, grammar, raw }) => {
 			assert.throws(() => parsers[grammar](raw, arrayFilters), { code });
 		}), { numRuns: NUM_RUNS });
 	});

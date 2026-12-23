@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -31,8 +31,8 @@ function rawProperties(value: unknown, found: string[] = [], at = ''): string[] 
 }
 
 describe('a node\'s source', () => {
-	it('is kept beside the tree, never on a node', () => {
-		fc.assert(fc.property(arbFilter(), arbUpdate(), arbProjection(), arbExpression(), arbDocument(), (filter, { arrayFilters, update }, projection, expression, document) => {
+	it('is kept beside the tree, never on a node', async () => {
+		await fc.assert(fc.property(arbFilter(), arbUpdate(), arbProjection(), arbExpression(), arbDocument(), (filter, { arrayFilters, update }, projection, expression, document) => {
 			for (const run of [() => parseFilter(filter), () => parseUpdate(update, { arrayFilters }), () => parseProjection(projection), () => parseExpression(expression), () => parseDocument(document)]) {
 				let tree: unknown;
 

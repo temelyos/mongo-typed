@@ -1,5 +1,5 @@
 /* eslint-disable perfectionist/sort-objects -- The walk's order is the filter's key order: filters here are written in the order under test. */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -374,32 +374,32 @@ describe('filterClauses() over generated filters', () => {
 		accepted(() => replaceClauses(filter, () => true, clause => ({ ...clause })))
 	].filter(tree => tree !== undefined);
 
-	it('lists fieldConditions\' entries and opaqueNodes\' clauses in their order, and reads by entry what filterReads reads', () => {
-		fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
+	it('lists fieldConditions\' entries and opaqueNodes\' clauses in their order, and reads by entry what filterReads reads', async () => {
+		await fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
 			const filter = parsed(raw);
 
 			if (filter) holds(filter);
 		}), options);
 	});
 
-	it('lists every clause in the plain filter\'s key order', () => {
-		fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
+	it('lists every clause in the plain filter\'s key order', async () => {
+		await fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
 			const filter = parsed(raw);
 
 			if (filter) assert.deepEqual(ordered(filterClauses(filter)), keyOrder(raw));
 		}), options);
 	});
 
-	it('draws element filters, nested, in most of the targeted filters', () => {
-		const drawn = fc.sample(arbElementFilter, { numRuns: 500, seed: 1 }).map(parsed).filter(filter => filter !== undefined);
+	it('draws element filters, nested, in most of the targeted filters', async () => {
+		const drawn = (await fc.sample(arbElementFilter, { numRuns: 500, seed: 1 })).map(parsed).filter(filter => filter !== undefined);
 		const nested = drawn.filter(filter => filterClauses(filter).some(at => at.context.logical.filter(step => step === 'elemMatch').length >= 2));
 
 		assert.ok(drawn.length >= 450, `${drawn.length} of 500 parsed`);
 		assert.ok(nested.length >= 150, `${nested.length} nest one element filter in another`);
 	});
 
-	it('holds with $expr inside logical arms', () => {
-		fc.assert(fc.property(arbFilter({ maxDepth: 1 }), arbExpression({ maxDepth: 2 }), fc.constantFrom('$and', '$or', '$nor'), (raw, expression, op) => {
+	it('holds with $expr inside logical arms', async () => {
+		await fc.assert(fc.property(arbFilter({ maxDepth: 1 }), arbExpression({ maxDepth: 2 }), fc.constantFrom('$and', '$or', '$nor'), (raw, expression, op) => {
 			const wrapped = { [op]: [raw, { $expr: expression }] };
 			const filter = parsed(wrapped);
 
@@ -409,8 +409,8 @@ describe('filterClauses() over generated filters', () => {
 		}), options);
 	});
 
-	it('reads every entry of a transformed tree, together what filterReads reads', () => {
-		fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
+	it('reads every entry of a transformed tree, together what filterReads reads', async () => {
+		await fc.assert(fc.property(fc.oneof(arbFilter(), arbElementFilter), (raw) => {
 			const filter = parsed(raw);
 
 			if (!filter) return;

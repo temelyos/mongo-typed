@@ -6,7 +6,7 @@
  * (an `$and` read as its arms', each compared whole) match the same rows. The drawn cases are
  * test/and-in-place-cases.ts', which test/mongod/structural.spec.ts asks mongod about.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -194,11 +194,11 @@ describe('replaceClauses: { and } ANDs filters into the object holding the claus
 });
 
 describe('replaceClauses: { and } matches what the object ANDed with the filters matches', () => {
-	it('in every place a filter object sits, several clauses replaced by { and }, a list, a clause or null, objects left empty too: as { $and: [object, ...filters, clauses] } there, refused exactly where that or the emptied-arm rule is', () => {
+	it('in every place a filter object sits, several clauses replaced by { and }, a list, a clause or null, objects left empty too: as { $and: [object, ...filters, clauses] } there, refused exactly where that or the emptied-arm rule is', async () => {
 		const seen = new Set<string>();
 		const guards = new Set<string>();
 
-		fc.assert(fc.property(arbAndCase({}, true), (drawn) => {
+		await fc.assert(fc.property(arbAndCase({}, true), (drawn) => {
 			const each = built(drawn);
 			const result = changed(each);
 
@@ -210,8 +210,8 @@ describe('replaceClauses: { and } matches what the object ANDed with the filters
 		assert.deepEqual([...guards].sort(), ['drops', 'none', 'refuses']);
 	});
 
-	it('comes out the same changed in one call or one call per clause, in any order, objects left empty and {} arms too', () => {
-		fc.assert(fc.property(arbAndCase({}, true), fc.array(fc.double({ noNaN: true }), { maxLength: 8, minLength: 8 }), (drawn, keys) => {
+	it('comes out the same changed in one call or one call per clause, in any order, objects left empty and {} arms too', async () => {
+		await fc.assert(fc.property(arbAndCase({}, true), fc.array(fc.double({ noNaN: true }), { maxLength: 8, minLength: 8 }), (drawn, keys) => {
 			const each = built(drawn);
 			const order = each.paths.map((_, at) => at).sort((a, b) => keys[a]! - keys[b]!);
 			const once = changed(each);

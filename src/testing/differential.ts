@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { cloneClause, isSameClause } from './clone.js';
 
@@ -7,6 +7,9 @@ import { cloneClause, isSameClause } from './clone.js';
  * difference fixed stays listed no longer than its fix.
  */
 export type AllowedDifference<TInput> = (run: DifferentialCase<TInput>) => boolean;
+
+/** fast-check 4's `check`, which 5 dropped: it hands back how a run ended, at once for a synchronous property. */
+type Check = <TInput>(property: unknown, parameters: fc.Parameters<[TInput]>) => Promise<RunResult> | RunResult;
 
 /** One input both functions ran on, and what each did. */
 export interface DifferentialCase<TInput> {
@@ -31,7 +34,7 @@ export interface DifferentialReport {
 
 /** What compares each run and reports at the end, shared by both forms. */
 interface Judge<TInput> {
-	finish(result: fc.RunDetails<[TInput]>): DifferentialReport,
+	finish(result: RunResult): DifferentialReport,
 	run(run: DifferentialCase<TInput>, oldInput: TInput, newInput: TInput): boolean
 }
 
@@ -39,6 +42,18 @@ interface Judge<TInput> {
 export type Outcome =
 	| { error: unknown, kind: 'threw' }
 	| { kind: 'returned', value: unknown };
+
+/** How a run ended, as both majors of fast-check tell it. */
+interface RunResult {
+	counterexamplePath: null | string,
+	errorInstance: unknown,
+	failed: boolean,
+	seed: number
+}
+
+function checkOf(): Check | undefined {
+	return (fc as { check?: Check }).check;
+}
 
 function defaultErrorKey(error: unknown): unknown {
 	if (typeof error === 'object' && error !== null && 'code' in error) return (error as { code: unknown }).code;
@@ -67,10 +82,17 @@ function differenceOf<TInput>({ new: next, old }: DifferentialCase<TInput>, erro
  * they differ in what they return (compared deeply, key order included), the error they throw (by `errorKey`), or
  * whether they changed their input, unless an `allow` entry explains the difference. Fails too when an `allow` entry
  * explains none, and when either returns a promise: {@link differentialAsync} awaits them.
+ *
+ * Needs fast-check 4: 5 runs every property asynchronously, so there this throws, and {@link differentialAsync} is the
+ * one to call. That one runs on both.
  */
 export function differential<TInput>(oldFn: (input: TInput) => unknown, newFn: (input: TInput) => unknown, arbitrary: fc.Arbitrary<TInput>, options: DifferentialOptions<TInput> = {}): DifferentialReport {
+	const check = checkOf();
+
+	if (!check) throw new Error('differential() needs fast-check 4, as 5 runs no property synchronously: use differentialAsync(), which runs on both');
+
 	const judge = judgeOf(options);
-	const result = fc.check(fc.property(arbitrary, (input) => {
+	const result = check(fc.property(arbitrary, (input) => {
 		const oldInput = cloneClause(input);
 		const newInput = cloneClause(input);
 		const run: DifferentialCase<TInput> = { input, new: outcomeOf(newFn, newInput), old: outcomeOf(oldFn, oldInput) };
@@ -78,15 +100,15 @@ export function differential<TInput>(oldFn: (input: TInput) => unknown, newFn: (
 		if (isThenable(run.old) || isThenable(run.new)) throw new Error('differential() runs synchronous functions: use differentialAsync() for ones that return a promise');
 
 		return judge.run(run, oldInput, newInput);
-	}), runOptions(options));
+	}), runOptions(options)) as RunResult;
 
 	return judge.finish(result);
 }
 
-/** {@link differential} for functions that may return a promise: each is awaited before the two are compared. */
+/** {@link differential} for functions that may return a promise: each is awaited before the two are compared. Runs on fast-check 4 and 5. */
 export async function differentialAsync<TInput>(oldFn: (input: TInput) => unknown, newFn: (input: TInput) => unknown, arbitrary: fc.Arbitrary<TInput>, options: DifferentialOptions<TInput> = {}): Promise<DifferentialReport> {
 	const judge = judgeOf(options);
-	const result = await fc.check(fc.asyncProperty(arbitrary, async (input) => {
+	const result = await resultOf(fc.asyncProperty(arbitrary, async (input) => {
 		const oldInput = cloneClause(input);
 		const newInput = cloneClause(input);
 		const run: DifferentialCase<TInput> = { input, new: await outcomeOfAsync(newFn, newInput), old: await outcomeOfAsync(oldFn, oldInput) };
@@ -154,6 +176,24 @@ async function outcomeOfAsync<TInput>(fn: (input: TInput) => unknown, input: TIn
 	} catch (error) {
 		return { error, kind: 'threw' };
 	}
+}
+
+/** How a run of `property` ended: from `check` on fast-check 4, and from a plugin on 5, whose `assert` would throw it. */
+async function resultOf<TInput>(property: fc.Property<[TInput]>, parameters: fc.Parameters<[TInput]>): Promise<RunResult> {
+	const check = checkOf();
+
+	if (check) return check(property, parameters);
+
+	let result: RunResult | undefined;
+
+	try {
+		await fc.assert(property, { ...parameters, plugins: [() => ({ onAllRunsComplete: details => void (result = details) })] });
+	} catch (error) {
+		// A failed run is told by its details; anything else is no answer of the property's.
+		if (!result?.failed) throw error;
+	}
+
+	return result!;
 }
 
 function runOptions<TInput>(options: DifferentialOptions<TInput>): fc.Parameters<[TInput]> {

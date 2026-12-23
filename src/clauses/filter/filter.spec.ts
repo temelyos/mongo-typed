@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -452,13 +452,13 @@ describe('mapValues() on an $expr\'s named arguments', () => {
 		assert.deepEqual(serialize(mapped), { $expr: { $and: [{ $cond: { else: false, if: { $eq: ['$account', 'a'] }, then: true } }, { $switch: { branches: [{ case: { $eq: ['$owner', 'B'] }, then: true }], default: false } }] } });
 	});
 
-	it('offers $cond\'s object form the sites its list form offers, in any logical', () => {
+	it('offers $cond\'s object form the sites its list form offers, in any logical', async () => {
 		const paths = ['account', 'owner', 'total'];
 		const comparison = fc.tuple(fc.constantFrom(...COMPARISON_OPERATORS), fieldRefs, fc.oneof(arbConstant, arbConstant.map(value => ({ $literal: value }))), fc.boolean())
 			.map(([op, ref, value, isLeft]) => ({ [op]: isLeft ? [ref, value] : [value, ref] }));
 		const argument = fc.oneof(comparison, arbExpression({ maxDepth: 2 }), fc.tuple(comparison, arbExpression({ maxDepth: 1 })).map(([left, right]) => ({ $and: [left, right] })));
 
-		fc.assert(fc.property(argument, argument, argument, fc.constantFrom('$and', '$or', '$nor'), (condition, then, otherwise, op) => {
+		await fc.assert(fc.property(argument, argument, argument, fc.constantFrom('$and', '$or', '$nor'), (condition, then, otherwise, op) => {
 			const run = (expression: object) => {
 				const sites: [string, string, string, unknown][] = [];
 
@@ -491,8 +491,8 @@ describe('mapValues() on an $expr\'s named arguments', () => {
 		}));
 	});
 
-	it('offers a bare list or document of constants as its $literal: the same sites, either side, $in\'s list item by item', () => {
-		fc.assert(fc.property(fc.constantFrom(...COMPARISON_OPERATORS), fieldRefs, arbConstant, fc.boolean(), (op, ref, value, isLeft) => {
+	it('offers a bare list or document of constants as its $literal: the same sites, either side, $in\'s list item by item', async () => {
+		await fc.assert(fc.property(fc.constantFrom(...COMPARISON_OPERATORS), fieldRefs, arbConstant, fc.boolean(), (op, ref, value, isLeft) => {
 			const run = (constant: unknown) => {
 				const sites: [string, string, string, unknown][] = [];
 				const mapped = mapValues(parseFilter({ $expr: { [op]: isLeft ? [ref, constant] : [constant, ref] } }), pathMatcher(['account', 'owner', 'total']), (site: ValueSite) => {

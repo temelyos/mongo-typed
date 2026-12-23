@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -7,7 +7,7 @@ import type { ParseRefusal } from './refusals.js';
 
 import { canonical, ClauseError, isClauseError, mapValues, parseArrayFilters, parseDocument, parseExpression, parseFilter, parseProjection, parseUpdate, pathMatcher, serializeArrayFilters } from '../clauses/index.js';
 import { arbInvalid } from './arbitraries.js';
-import { differential } from './differential.js';
+import { differentialAsync } from './differential.js';
 import { PARSE_REFUSAL_SEEDS, parseRefusals } from './refusals.js';
 import { INVALID_SEEDS } from './seeds.js';
 
@@ -28,8 +28,8 @@ describe('parseRefusals()', () => {
 		for (const seed of SEEDS) assert.throws(() => parse(seed), { code: seed.code }, String(JSON.stringify(seed.raw)).slice(0, 60));
 	});
 
-	it('explains each seed\'s refusal against code that took it, every entry reached', () => {
-		const report = differential(() => 'taken', parse, fc.constantFrom(...SEEDS), { allow: parseRefusals(), numRuns: 400, seed: 1 });
+	it('explains each seed\'s refusal against code that took it, every entry reached', async () => {
+		const report = await differentialAsync(() => 'taken', parse, fc.constantFrom(...SEEDS), { allow: parseRefusals(), numRuns: 400, seed: 1 });
 
 		for (const name of Object.keys(PARSE_REFUSAL_SEEDS)) assert.ok(report.allowed[name]! > 0, name);
 	});
@@ -270,11 +270,11 @@ describe('refusal details', () => {
 		return '';
 	};
 
-	it('print no value a clause holds beyond what mongod\'s own words print', () => {
+	it('print no value a clause holds beyond what mongod\'s own words print', async () => {
 		const seeds: InvalidClause[] = [
 			...INVALID_SEEDS,
 			...Object.values(PARSE_REFUSAL_SEEDS).flat(),
-			...fc.sample(arbInvalid(), { numRuns: 500, seed: 3 }),
+			...await fc.sample(arbInvalid(), { numRuns: 500, seed: 3 }),
 			{ code: 'MixedOperators', grammar: 'filter', raw: { email: { $eq: 'ada@example.com', note: 'salary 90000' } } },
 			{ code: 'InvalidOperand', grammar: 'filter', raw: { name: { $elemMatch: 'ada@example.com' } } },
 			{ code: 'MixedOperators', grammar: 'update', raw: { $set: { a: 1 }, note: 'salary' } },

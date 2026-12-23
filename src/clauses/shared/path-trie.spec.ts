@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -57,11 +57,11 @@ describe('PathTrie.conflict()', () => {
 		assert.deepEqual(conflictAfter(['x', 'a.b.c', 'a'], 'a.b'), { at: 'a.b', earlier: { index: 1, raw: 'a.b.c' } });
 	});
 
-	it('answers as comparing every pair of paths does', () => {
+	it('answers as comparing every pair of paths does', async () => {
 		const segment = fc.constantFrom('a', 'b', '0', '1', '$', '$[]', '$[e]', '$[f]');
 		const path = fc.array(segment, { maxLength: 5, minLength: 1 }).map(segments => segments.join('.'));
 
-		fc.assert(fc.property(fc.array(path, { maxLength: 12 }), (paths) => {
+		await fc.assert(fc.property(fc.array(path, { maxLength: 12 }), (paths) => {
 			const trie = new PathTrie();
 
 			for (const [index, raw] of paths.entries()) {
@@ -99,10 +99,10 @@ describe('PathTrie.above() and holdsBelow()', () => {
 		assert.equal(trieOf(['a']).holdsBelow(''), true);
 	});
 
-	it('answer as comparing every pair does', () => {
+	it('answer as comparing every pair does', async () => {
 		const path = fc.array(fc.constantFrom('a', 'b', '1'), { maxLength: 4, minLength: 1 }).map(segments => segments.join('.'));
 
-		fc.assert(fc.property(fc.array(path, { maxLength: 6 }), path, (paths, raw) => {
+		await fc.assert(fc.property(fc.array(path, { maxLength: 6 }), path, (paths, raw) => {
 			const above = paths.filter(other => raw.startsWith(`${other}.`)).sort((a, b) => b.length - a.length)[0];
 
 			assert.equal(trieOf(paths).above(raw), above);

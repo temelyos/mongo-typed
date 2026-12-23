@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import type { ClauseErrorCode } from '../clauses/errors.js';
 import type { ArgKind, ExprOperatorSpec } from '../clauses/operators/expression.js';

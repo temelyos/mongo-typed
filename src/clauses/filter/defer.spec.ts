@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -274,7 +274,7 @@ describe('deferred clauses: spare', () => {
 		assert.ok(isSameClause(written(matched), { 'customer.name': 'a', 'customer.tier': 2 }));
 	});
 
-	it('sparing every path is no deferral at all: the same tree, the same refusal', () => {
+	it('sparing every path is no deferral at all: the same tree, the same refusal', async () => {
 		const everything = { match: () => true, spare: () => true };
 		const outcome = (run: () => FilterTree): { code: string, path: string } | { tree: FilterTree } => {
 			try {
@@ -285,7 +285,7 @@ describe('deferred clauses: spare', () => {
 			}
 		};
 
-		fc.assert(fc.property(fc.oneof(arbFilter(), arbInvalid().filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw)), (raw) => {
+		await fc.assert(fc.property(fc.oneof(arbFilter(), arbInvalid().filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw)), (raw) => {
 			const spared = outcome(() => parseFilter(raw, { defer: everything }));
 			const plain = outcome(() => parseFilter(raw));
 
@@ -390,8 +390,8 @@ describe('deferredParts: order and merge', () => {
 		const every = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
 		const entriesOf = (raw: Record<string, unknown>) => Object.entries(raw).flatMap(([key, value]) => (key === '$and' ? (value as Record<string, unknown>[]).flatMap(arm => Object.entries(arm)) : [[key, value] as const]));
 
-		it('hold the same clauses each way: the same prefixes, each with the same keys and values', () => {
-			fc.assert(fc.property(filters, (tree) => {
+		it('hold the same clauses each way: the same prefixes, each with the same keys and values', async () => {
+			await fc.assert(fc.property(filters, (tree) => {
 				const sorted = (parts: DeferredPart[]) => parts.map(({ prefix, raw }) => [prefix.raw, entriesOf(raw).map(entry => JSON.stringify(entry)).sort()] as const).sort(([a], [b]) => (a < b ? -1 : 1));
 				const ways = every.map(options => sorted(deferredParts(tree, options)));
 
@@ -399,8 +399,8 @@ describe('deferredParts: order and merge', () => {
 			}), { numRuns: NUM_RUNS });
 		});
 
-		it('read through split: depth first, matched gives the filter\'s parts; breadth first is the filter\'s to ask', () => {
-			fc.assert(fc.property(filters, (tree) => {
+		it('read through split: depth first, matched gives the filter\'s parts; breadth first is the filter\'s to ask', async () => {
+			await fc.assert(fc.property(filters, (tree) => {
 				const parts = accepted(() => split(tree, clause => clause.kind === 'deferred', { through: 'and' }));
 
 				if (!parts) return;
@@ -413,8 +413,8 @@ describe('deferredParts: order and merge', () => {
 			}), { numRuns: NUM_RUNS });
 		});
 
-		it('with breadth and firstPlain, write the first clause met on each key plain, and nest no deeper than the filter', () => {
-			fc.assert(fc.property(filters, (tree) => {
+		it('with breadth and firstPlain, write the first clause met on each key plain, and nest no deeper than the filter', async () => {
+			await fc.assert(fc.property(filters, (tree) => {
 				for (const { raw } of deferredParts(tree, { merge: 'firstPlain', order: 'breadth' })) {
 					for (const arm of (raw['$and'] ?? []) as Record<string, unknown>[]) {
 						assert.equal(Object.keys(arm).length, 1);

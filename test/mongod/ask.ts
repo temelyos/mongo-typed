@@ -83,7 +83,7 @@ export async function askAll(mongod: Mongod): Promise<{ probes: AskedProbe[], ve
 	const info = await db.command({ buildInfo: 1 });
 	const probes: AskedProbe[] = [];
 
-	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson), ...valueKeyProbes(), ...sampledValueKeyProbes()]) {
+	for (const probe of [...probeCases(mongod.bson), ...moreProbes(mongod.bson), ...laterProbes(mongod.bson), ...valueKeyProbes(), ...await sampledValueKeyProbes()]) {
 		const before = spelled(probe.raw);
 		let outcome: MongodAnswer;
 

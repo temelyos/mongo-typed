@@ -4,7 +4,7 @@
  * (exactness); and its output keeps the brand. What `split` and the projection algebra mean is checked against mongod
  * in test/mongod/structural.spec.ts.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -108,8 +108,8 @@ function renamesOf(raw: unknown, seed: number): { from: string, to: string }[][]
 const filters = arbFilter().filter(raw => accepted(() => parseFilter(raw)) !== undefined);
 
 describe('structural transforms of a filter', () => {
-	it('split: closed, exact, and the same tree when nothing is claimed', () => {
-		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+	it('split: closed, exact, and the same tree when nothing is claimed', async () => {
+		await fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
 			const tree = parseFilter(raw);
 			const none = split(tree, () => false);
 
@@ -125,8 +125,8 @@ describe('structural transforms of a filter', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('flatten: never refused, closed, and the same tree when there is nothing to fold', () => {
-		fc.assert(fc.property(filters, (raw) => {
+	it('flatten: never refused, closed, and the same tree when there is nothing to fold', async () => {
+		await fc.assert(fc.property(filters, (raw) => {
 			const tree = parseFilter(raw);
 			// It lifts clauses and adds none: it never refuses a filter a parse took.
 			const flat = flatten(tree);
@@ -138,8 +138,8 @@ describe('structural transforms of a filter', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('replaceClauses: closed, exact, and the same tree when each clause is kept', () => {
-		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+	it('replaceClauses: closed, exact, and the same tree when each clause is kept', async () => {
+		await fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
 			const tree = parseFilter(raw);
 
 			assert.equal(replaceClauses(tree, () => true, () => undefined), tree);
@@ -153,8 +153,8 @@ describe('structural transforms of a filter', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('mapPaths: closed, exact, and the same tree when no path moves', () => {
-		fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
+	it('mapPaths: closed, exact, and the same tree when no path moves', async () => {
+		await fc.assert(fc.property(filters, fc.integer(), (raw, seed) => {
 			const tree = parseFilter(raw);
 			assert.equal(mapPaths(tree, []), tree);
 			// A rename touching no path leaves the tree as it was, unless it reads what no path traces.
@@ -172,8 +172,8 @@ describe('structural transforms of a filter', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('withoutOperator: closed, and the same tree when the filter has none', () => {
-		fc.assert(fc.property(filters, fc.constantFrom('$comment', '$where', '$expr', '$jsonSchema', '$text', '$sampleRate'), (raw, op) => {
+	it('withoutOperator: closed, and the same tree when the filter has none', async () => {
+		await fc.assert(fc.property(filters, fc.constantFrom('$comment', '$where', '$expr', '$jsonSchema', '$text', '$sampleRate'), (raw, op) => {
 			const tree = parseFilter(raw);
 			const without = accepted(() => withoutOperator(tree, op));
 
@@ -189,8 +189,8 @@ describe('structural transforms of a filter', () => {
 const updates = arbUpdate().filter(({ arrayFilters, update }) => accepted(() => parseUpdate(update, { arrayFilters })) !== undefined && !Array.isArray(update));
 
 describe('structural transforms of an update', () => {
-	it('removeEntries, setEntry, moveEntry, withoutOperator and mapPaths: closed, exact, the same tree on a no-op', () => {
-		fc.assert(fc.property(updates, fc.integer(), ({ arrayFilters, update }, seed) => {
+	it('removeEntries, setEntry, moveEntry, withoutOperator and mapPaths: closed, exact, the same tree on a no-op', async () => {
+		await fc.assert(fc.property(updates, fc.integer(), ({ arrayFilters, update }, seed) => {
 			const tree = parseUpdate(update, { arrayFilters }) as Extract<UpdateTree, { form: 'operators' }>;
 			const filtersOf = (output: UpdateTree) => (output.form === 'operators' ? serializeArrayFilters(output.arrayFilters) : []);
 
@@ -238,8 +238,8 @@ function dotted(raw: object, at = ''): Record<string, unknown> {
 }
 
 describe('the projection algebra', () => {
-	it('merge, narrow and remove: closed, and the same tree on a no-op', () => {
-		fc.assert(fc.property(projections, projections, fc.integer(), (rawA, rawB, seed) => {
+	it('merge, narrow and remove: closed, and the same tree on a no-op', async () => {
+		await fc.assert(fc.property(projections, projections, fc.integer(), (rawA, rawB, seed) => {
 			const a = parseProjection(rawA);
 			const b = parseProjection(rawB);
 			const merged = accepted(() => mergeProjections(a, a));
@@ -263,14 +263,14 @@ describe('the projection algebra', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('reads a nested projection as the same one written with dotted paths', () => {
+	it('reads a nested projection as the same one written with dotted paths', async () => {
 		const shown = (run: () => ProjectionTree) => {
 			const output = accepted(run);
 
 			return output && { fields: dotted(serialize(output)), mode: output.mode };
 		};
 
-		fc.assert(fc.property(nestedProjections, nestedProjections, (rawA, rawB) => {
+		await fc.assert(fc.property(nestedProjections, nestedProjections, (rawA, rawB) => {
 			const [a, b] = [parseProjection(rawA), parseProjection(rawB)];
 			const [flatA, flatB] = [parseProjection(dotted(rawA)), parseProjection(dotted(rawB))];
 
@@ -280,8 +280,8 @@ describe('the projection algebra', () => {
 		}), { numRuns: NUM_RUNS });
 	});
 
-	it('leaves the clause trees it is given as they were', () => {
-		fc.assert(fc.property(projections, projections, (rawA, rawB) => {
+	it('leaves the clause trees it is given as they were', async () => {
+		await fc.assert(fc.property(projections, projections, (rawA, rawB) => {
 			const before = cloneClause([rawA, rawB]);
 
 			accepted(() => mergeProjections(parseProjection(rawA), parseProjection(rawB)));

@@ -1,22 +1,25 @@
 /**
- * The package's entries as published (see {@link buildPackage}). The root entry is what a browser bundles, so its
- * runtime graph must reach no clause or zod module.
+ * The package's entries as published: built by tsc as `npm run build` builds them, into a package of its own beside
+ * the repo's node_modules (so `zod` and `fast-check` resolve), and imported by name through its `exports`. The root
+ * entry is what a browser bundles, so its runtime graph must reach no clause or zod module.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import * as sourceClauses from '../src/clauses/index.js';
 import * as sourceZod from '../src/zod/index.js';
-import { buildPackage, type BuiltPackage } from './built-package.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The root entry's runtime exports: the builders and the constants of the types, nothing of the clause library. */
 const ROOT_NAMES = ['$SCHEMA', 'BsonType', 'BsonTypeNumeric', 'DRAFT', 'FindBuilder', 'FindByIdBuilder', 'JsonSchemaType', 'Pipeline', 'PipelineBuilder', 'UpdatePipeline', 'UpdatePipelineBuilder', 'pipeline', 'updatePipeline'];
 
 let pkg: string;
-let load: BuiltPackage['load'];
-let remove: BuiltPackage['remove'] | undefined;
+let load: (specifier: string) => Promise<Record<string, unknown>>;
 
 /** Every module `entry` reaches by a static or dynamic import, relative to `dist`; a bare specifier as itself. */
 function runtimeGraph(entry: string): Set<string> {
@@ -52,11 +55,22 @@ function runtimeNames(module: object): string[] {
 }
 
 describe('the package entries', () => {
-	before(async () => {
-		({ dir: pkg, load, remove } = await buildPackage());
+	before(() => {
+		const cache = join(ROOT, 'node_modules', '.cache');
+
+		mkdirSync(cache, { recursive: true });
+		pkg = mkdtempSync(join(cache, 'mongo-typed-entries-'));
+		execFileSync(process.execPath, [join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '--project', join(ROOT, 'tsconfig.build.json'), '--outDir', join(pkg, 'dist')], { cwd: ROOT, stdio: 'pipe' });
+		copyFileSync(join(ROOT, 'package.json'), join(pkg, 'package.json'));
+		// A module inside the package, so its imports by the package's name resolve through `exports`.
+		writeFileSync(join(pkg, 'load.mjs'), 'export const load = specifier => import(specifier);\n');
 	});
 
-	after(() => remove?.());
+	before(async () => {
+		({ load } = await import(pathToFileURL(join(pkg, 'load.mjs')).href) as { load: typeof load });
+	});
+
+	after(() => rmSync(pkg, { force: true, recursive: true }));
 
 	it('the root entry\'s runtime graph reaches no clause or zod module, nor any package', () => {
 		const graph = runtimeGraph(join(pkg, 'dist', 'index.js'));
@@ -96,7 +110,7 @@ describe('the package entries', () => {
 	it('mongo-typed/testing still resolves', async () => {
 		const testing = await load('mongo-typed/testing');
 
-		for (const name of ['arbFilter', 'differential', 'isSameClause', 'cloneClause']) assert.ok(name in testing, name);
+		for (const name of ['arbFilter', 'differentialAsync', 'isSameClause', 'cloneClause']) assert.ok(name in testing, name);
 	});
 
 	it('mongo-typed/zod no longer resolves', async () => {

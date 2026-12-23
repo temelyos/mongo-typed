@@ -756,16 +756,16 @@ result.error?.issues[0]?.params; // { clauseCode: 'UnknownOperator', clausePath:
 
 ### `mongo-typed/testing`
 
-Needs `fast-check` 4 or 5 (an optional peer).
+Needs `fast-check` 5 (an optional peer).
 
 - `arbFilter`, `arbUpdate`, `arbProjection`, `arbExpression`, `arbDocument`, `arbPath` and `arbValue`: fast-check
   arbitraries of valid clauses in every form mongod takes, drawn from a model's `pathSpace` and your `values` when
   given; `arbInvalid()` draws clauses a parse must refuse, with their codes.
 - `differentialAsync(oldFn, newFn, arbitrary, options)`: runs two implementations on the same inputs and reports each
-  difference not allowed by name. `differential(...)` does so synchronously, on fast-check 4 only.
+  difference not allowed by name.
 - `parseRefusals(names?)`: the decided refusals a parse makes (mixed operators, unsafe keys and `$` segments,
   unknown operators, operand shape and arity, refused plans, depth, a top-level `__proto__`, sparse lists), as
-  `differential`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
+  `differentialAsync`'s `allow` entries matched by `ClauseError` code, with `PARSE_REFUSAL_SEEDS` reaching each.
 - `arbKeyedValue`: values whose objects hold the keys mongod stores in a value and a path can't name (`$`-prefixed,
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
@@ -773,9 +773,9 @@ Needs `fast-check` 4 or 5 (an optional peer).
 
 ### Changes in 3.5.0
 
-- `mongo-typed/testing` takes fast-check 5 as well as 4.
-- On fast-check 5, `differential` throws and names `differentialAsync`, as 5 runs no property synchronously.
-  `differentialAsync` runs on both. Nothing changes on fast-check 4.
+- `mongo-typed/testing` needs fast-check 5; 4 is no longer taken. The other entries never needed fast-check.
+- `differential` is gone, as fast-check 5 runs no property synchronously: `await differentialAsync(...)` takes the same
+  arguments, and synchronous functions too.
 
 ### Changes in 3.4.3
 

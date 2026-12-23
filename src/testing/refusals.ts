@@ -1,6 +1,6 @@
 /**
  * The refusals a parse makes that the code it replaces may not have: each decided refusal by name, matched by the
- * `ClauseError` code it is refused with (and its path where that tells two apart), in the shape `differential`'s
+ * `ClauseError` code it is refused with (and its path where that tells two apart), in the shape `differentialAsync`'s
  * `allow` takes, with seeds that reach each one. A migration spec spreads the ones its inputs reach.
  */
 import type { ClauseErrorCode } from '../clauses/errors.js';
@@ -76,9 +76,9 @@ export const PARSE_REFUSAL_SEEDS: Readonly<Record<ParseRefusal, readonly Invalid
 };
 
 /**
- * The decided refusals `names` (all of them when left out) as `differential`'s `allow` entries: each explains a run
+ * The decided refusals `names` (all of them when left out) as `differentialAsync`'s `allow` entries: each explains a run
  * where the new function threw a `ClauseError` of its codes (at its path, where that matters) and the old didn't throw
- * the same. `differential` fails on an entry no input reaches, so pass the names a spec's inputs reach, or mix in
+ * the same. `differentialAsync` fails on an entry no input reaches, so pass the names a spec's inputs reach, or mix in
  * {@link PARSE_REFUSAL_SEEDS}.
  */
 export function parseRefusals<TInput>(names: readonly ParseRefusal[] = Object.keys(refusalSpecs) as ParseRefusal[]): Record<string, AllowedDifference<TInput>> {

@@ -2,7 +2,7 @@ import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { differential, differentialAsync } from './differential.js';
+import { differentialAsync } from './differential.js';
 
 const NUMBERS = fc.integer({ max: 50, min: -50 });
 
@@ -44,11 +44,5 @@ describe('differentialAsync()', () => {
 
 	it('tells the shrunk input, with the seed and path that rerun it', async () => {
 		await assert.rejects(differentialAsync((n: number) => Math.abs(n), (n: number) => n, NUMBERS, { seed: 1 }), /returned differently\) on -1: .* \(seed 1, path \d+(:\d+)*\)$/);
-	});
-});
-
-describe('differential() on fast-check 5', () => {
-	it('throws, naming differentialAsync, as 5 runs no property synchronously', () => {
-		assert.throws(() => differential((n: number) => n, (n: number) => n, NUMBERS), /needs fast-check 4.*use differentialAsync\(\)/);
 	});
 });

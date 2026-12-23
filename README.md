@@ -773,7 +773,8 @@ Needs `fast-check` 5 (an optional peer).
 
 ### Changes in 3.5.0
 
-- `mongo-typed/testing` needs fast-check 5; 4 is no longer taken. The other entries never needed fast-check.
+- `mongo-typed/testing` needs fast-check 5; 4 is no longer taken. The other entries don't use fast-check, but npm refuses
+  to install any of this beside fast-check 4.
 - `differential` is gone, as fast-check 5 runs no property synchronously: `await differentialAsync(...)` takes the same
   arguments, and synchronous functions too.
 

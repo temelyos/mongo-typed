@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -117,8 +117,8 @@ describe('modelClauses()', () => {
 });
 
 describe('arbUpdate() on a path space', () => {
-	it('draws its paths from the model, positional ones on its lists, and the parse takes them', () => {
-		const updates = fc.sample(arbUpdate({ paths: pathSpace(order) }), { numRuns: 500, seed: 3 });
+	it('draws its paths from the model, positional ones on its lists, and the parse takes them', async () => {
+		const updates = await fc.sample(arbUpdate({ paths: pathSpace(order) }), { numRuns: 500, seed: 3 });
 		const written = updates.flatMap(({ update }) => (Array.isArray(update) ? [] : Object.values(update).flatMap(fields => Object.keys(fields as object))));
 		const accepted = updates.filter(({ arrayFilters, update }) => {
 			try {
@@ -234,12 +234,12 @@ describe('modelClauses() list options that are no list', () => {
 });
 
 describe('the arbitraries\' paths', () => {
-	it('are a TypeError where no list, null read as none', () => {
+	it('are a TypeError where no list, null read as none', async () => {
 		for (const arbitrary of [arbDocument, arbExpression, arbFilter, arbPath, arbProjection, arbUpdate]) {
 			for (const [paths, kind] of [[{}, 'an object'], ['lines', 'a string'], [{ 0: { kind: 'field', path: 'lines' }, length: 1 }, 'an object']] as const) {
 				assert.throws(() => arbitrary({ paths: paths as never }), { message: `${arbitrary.name}: expected paths to be a list, got ${kind}`, name: 'TypeError' }, arbitrary.name);
 			}
-			assert.equal(fc.sample(arbitrary({ paths: null as never }), { numRuns: 3, seed: 1 }).length, 3);
+			assert.equal((await fc.sample(arbitrary({ paths: null as never }), { numRuns: 3, seed: 1 })).length, 3);
 		}
 	});
 });

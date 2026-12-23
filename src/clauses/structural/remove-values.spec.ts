@@ -2,7 +2,7 @@
  * `removeValues`: plan 08's examples and edges, and a single pass compared with removing one value at a time, the
  * deepest first, until none goes, over drawn updates and documents.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -260,7 +260,7 @@ describe('removeValues()', () => {
 		assert.throws(() => removeValues(parseUpdate({ $set: { a: { b: 1 } } }), () => true, (() => 1) as never), TypeError);
 	});
 
-	it('in one pass equals removing until stable, leaving the tree and its values as they were', (context) => {
+	it('in one pass equals removing until stable, leaving the tree and its values as they were', async (context) => {
 		const keys = fc.constantFrom('a', 'b', 'note');
 		const held = fc.oneof(arbValue, fc.array(arbValue, { maxLength: 3 }), fc.dictionary(keys, arbValue, { maxKeys: 2 }));
 		const values = fc.oneof({ arbitrary: arbValue, weight: 1 }, { arbitrary: fc.dictionary(keys, held, { maxKeys: 3 }), weight: 2 }, { arbitrary: fc.array(held, { maxLength: 3 }), weight: 1 });
@@ -274,7 +274,7 @@ describe('removeValues()', () => {
 		const counts = { changed: 0, ignoringUndefined: 0, model: 0, same: 0 };
 
 		// A DBRef is a value of its own, never taken apart (pinned above): the oracle doesn't know one.
-		fc.assert(fc.property(statements.filter(({ update }) => !JSON.stringify(update).includes('"$ref"')), fc.integer(), fc.boolean(), ({ arrayFilters, isModel, update }, seed, ignoreUndefined) => {
+		await fc.assert(fc.property(statements.filter(({ update }) => !JSON.stringify(update).includes('"$ref"')), fc.integer(), fc.boolean(), ({ arrayFilters, isModel, update }, seed, ignoreUndefined) => {
 			const given = cloneClause(update);
 			const parse = (ignore: boolean) => isModel ? model.parseUpdate(update, { arrayFilters, ignoreUndefined: ignore }) : parseUpdate(update, { arrayFilters, ignoreUndefined: ignore });
 
@@ -314,10 +314,10 @@ describe('removeValues()', () => {
 		assert.ok(counts.model > NUM_RUNS / 5, JSON.stringify(counts));
 	});
 
-	it('on a document, in one pass equals removing until stable', (context) => {
+	it('on a document, in one pass equals removing until stable', async (context) => {
 		const counts = { changed: 0, same: 0 };
 
-		fc.assert(fc.property(arbDocument(), fc.integer(), fc.boolean(), (raw, seed, ignoreUndefined) => {
+		await fc.assert(fc.property(arbDocument(), fc.integer(), fc.boolean(), (raw, seed, ignoreUndefined) => {
 			const given = cloneClause(raw);
 			const document: DocumentTree = parseDocument(raw, { ignoreUndefined });
 			const take = testOf(seed);

@@ -4,7 +4,7 @@
  * is refused where that is. `undefined` is drawn outside conditions only: the driver leaves a key out of a `$pull`'s
  * condition too, where the parse keeps it. Skipped without a mongod, except under `npm run test:mongod`.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
@@ -127,8 +127,8 @@ describe('mongod: ignoreUndefined', { skip: SKIP }, () => {
 	it('stores what the driver\'s own ignoreUndefined stores, row for row, and is refused where that is', async (context) => {
 		const read = mongod.db.collection('read');
 		const driver = mongod.db.collection('driver');
-		const rows = fc.sample(fc.dictionary(fc.constantFrom('a', 'b', 'lines', 'name', 'qty', 'tags'), values, { maxKeys: 4 }), { numRuns: 40, seed: SEED });
-		const statements = fc.sample(fc.tuple(arbUpdate({ values }), fc.integer(), fc.boolean()), { numRuns: 1200, seed: SEED });
+		const rows = await fc.sample(fc.dictionary(fc.constantFrom('a', 'b', 'lines', 'name', 'qty', 'tags'), values, { maxKeys: 4 }), { numRuns: 40, seed: SEED });
+		const statements = await fc.sample(fc.tuple(arbUpdate({ values }), fc.integer(), fc.boolean()), { numRuns: 1200, seed: SEED });
 		const counts = { compared: 0, maps: 0, refused: 0, refusedByParse: 0, upserted: 0, withUndefined: 0 };
 
 		for (const [index, [{ arrayFilters, update }, seed, isUpsert]] of statements.entries()) {

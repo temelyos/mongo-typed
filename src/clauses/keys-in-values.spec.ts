@@ -1,4 +1,4 @@
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -109,12 +109,12 @@ describe('keys inside values, drawn', () => {
 		// A pipeline's constant goes back in `$literal` only where it would read as an expression.
 		const isPipeline = name.includes('$literal');
 
-		it(`${name}: serialises back exactly, maps through a clone and a fresh value, and touches no prototype`, () => {
+		it(`${name}: serialises back exactly, maps through a clone and a fresh value, and touches no prototype`, async () => {
 			let taken = 0;
 			let remapped = 0;
 			let renames = 0;
 
-			fc.assert(fc.property(arbKeyedValue, arbKeyedValue, (value, fresh) => {
+			await fc.assert(fc.property(arbKeyedValue, arbKeyedValue, (value, fresh) => {
 				const raw = build(value);
 				const tree = attempt(() => parse(raw));
 
@@ -163,8 +163,8 @@ describe('keys inside values, drawn', () => {
 		});
 	}
 
-	it('expand marks a key no path can name as a valueKey, at every depth, and canonical and mapPaths keep the values', () => {
-		fc.assert(fc.property(arbKeyedValue, (value) => {
+	it('expand marks a key no path can name as a valueKey, at every depth, and canonical and mapPaths keep the values', async () => {
+		await fc.assert(fc.property(arbKeyedValue, (value) => {
 			const stored = attempt(() => parseUpdate({ $set: { a: value } }));
 
 			if (stored) {
@@ -182,11 +182,11 @@ describe('keys inside values, drawn', () => {
 		}), { numRuns: 200, seed: 3_211 });
 	});
 
-	it('a deferred value and a filterCodec\'s decode keep it as given', () => {
+	it('a deferred value and a filterCodec\'s decode keep it as given', async () => {
 		const defer = { match: pathMatcher(['c'], { relation: 'within' }) };
 		const codec = filterCodec(z.object({ a: z.any() }));
 
-		fc.assert(fc.property(arbKeyedValue, (value) => {
+		await fc.assert(fc.property(arbKeyedValue, (value) => {
 			const deferred = attempt(() => parseFilter({ 'c.x': value }, { defer }));
 
 			if (deferred) assert.ok(isSameClause(deferredParts(deferred)[0]!.raw, { x: value }));

@@ -4,7 +4,7 @@
  * filters ANDed in, a list of clauses, one clause, or nothing, and a clause dropped from an `$and` arm it holds. What it
  * should match is written by hand: `{ $and: [the object without them, ...the filters, the clauses] }` in its place.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 
 import type { AndedFilters, FilterClause, FilterTree } from '../src/clauses/index.js';

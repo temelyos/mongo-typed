@@ -2,7 +2,7 @@
  * The 2.2.0 probes: `$`-prefixed and unsafe keys (`__proto__`, `constructor`, `prototype`) inside values, at every
  * position a clause holds a value, and the positions where such a key is a field, a path or an operand's shape.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import type { ProbeCase } from './cases.js';
 
@@ -12,7 +12,7 @@ import { ordered } from './cases.js';
 const proto = () => JSON.parse('{"__proto__": {"x": 1}}') as object;
 
 /** Values drawn from `arbKeyedValue` at each place a clause holds one, a fixed sample each, sent as mongod reads them. */
-export function sampledValueKeyProbes(): ProbeCase[] {
+export async function sampledValueKeyProbes(): Promise<ProbeCase[]> {
 	const stored: Record<string, (value: unknown) => unknown> = {
 		'$addToSet': value => ({ $addToSet: { a: value } }),
 		'$addToSet $each': value => ({ $addToSet: { a: { $each: [value] } } }),
@@ -42,19 +42,19 @@ export function sampledValueKeyProbes(): ProbeCase[] {
 	};
 	const seeds: Record<string, (value: unknown) => unknown> = { '$eq': value => ({ a: { $eq: value } }), 'a value compared whole': value => ({ a: value }) };
 	const probes: ProbeCase[] = [];
-	const sample = (grammar: ProbeCase['grammar'], builders: Record<string, (value: unknown) => unknown>, seed: number) => {
+	const sample = async (grammar: ProbeCase['grammar'], builders: Record<string, (value: unknown) => unknown>, seed: number) => {
 		for (const [index, [name, build]] of Object.entries(builders).entries()) {
-			for (const [run, value] of fc.sample(arbKeyedValue, { numRuns: 12, seed: seed + index }).entries()) {
+			for (const [run, value] of (await fc.sample(arbKeyedValue, { numRuns: 12, seed: seed + index })).entries()) {
 				probes.push({ grammar, name: `keys in values, drawn: ${name} ${run}`, raw: build(value) } as ProbeCase);
 			}
 		}
 	};
 
-	sample('update', { ...stored, ...read }, 2_211);
-	sample('upsert', stored, 2_211);
-	sample('filter', filters, 3_211);
-	sample('seed', seeds, 3_211);
-	sample('document', { 'a document': value => ({ a: value }) }, 4_211);
+	await sample('update', { ...stored, ...read }, 2_211);
+	await sample('upsert', stored, 2_211);
+	await sample('filter', filters, 3_211);
+	await sample('seed', seeds, 3_211);
+	await sample('document', { 'a document': value => ({ a: value }) }, 4_211);
 
 	return probes;
 }

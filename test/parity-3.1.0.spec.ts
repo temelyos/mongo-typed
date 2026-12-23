@@ -7,7 +7,7 @@
  * of such arms (directly, or through `$and`s it changed) as a clause left; 3.3.0 keeps the first and empties the second.
  * There the result is 3.3.0's rule walked by hand, exactly.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -15,7 +15,7 @@ import type { FieldClause, FilterClause } from '../src/clauses/index.js';
 import type { DifferentialCase } from '../src/testing/index.js';
 
 import { parseFilter, pathMatcher, replaceClauses, serialize, withoutOperator } from '../src/clauses/index.js';
-import { arbFilter, differential, isSameClause } from '../src/testing/index.js';
+import { arbFilter, differentialAsync, isSameClause } from '../src/testing/index.js';
 import { arbAndCase, built, isVacuous } from './and-in-place-cases.js';
 import { replaceClauses as replaceClauses310, withoutFilterOperator as withoutOperator310 } from './reference/filters-3.1.0.js';
 
@@ -344,11 +344,11 @@ describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave b
 		assert.ok(isSameClause(meaning({}), meaning(replacedByHand(raw, changes))));
 	});
 
-	it('replaceClauses dropping, keeping and replacing drawn clauses, {} arms beside them', (context) => {
+	it('replaceClauses dropping, keeping and replacing drawn clauses, {} arms beside them', async (context) => {
 		const changesOf = ({ seed }: { seed: number }): Changes => ({ emptiedOr: 'drop', field: rawReplacing(seed), operator: () => false });
 		const rawOf = ({ raw }: { raw: Raw }) => raw;
 		const counts: Record<string, number> = {};
-		const report = differential(
+		const report = await differentialAsync(
 			({ raw, seed }: { raw: Raw, seed: number }) => serialize(replaceClauses310(parseFilter(raw), () => true, replacing(seed))),
 			meant(({ raw, seed }: { raw: Raw, seed: number }) => serialize(replaceClauses(parseFilter(raw), () => true, replacing(seed))) as Raw, changesOf, rawOf),
 			filters,
@@ -359,7 +359,7 @@ describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave b
 		assert.equal(report.runs, NUM_RUNS);
 	});
 
-	it('replaceClauses on objects in every place a filter object sits, left empty or not, {} beside them', (context) => {
+	it('replaceClauses on objects in every place a filter object sits, left empty or not, {} beside them', async (context) => {
 		// The cases of the { and } specs, each { and } turned to null: what 3.1.0 could be asked.
 		const cases = arbAndCase({}, true).map(drawn => ({ ...drawn, returns: drawn.returns.map(each => (each.kind === 'and' ? { kind: 'null' as const } : each)) }));
 		const run = (transform: typeof replaceClauses310) => (drawn: Parameters<typeof built>[0]) => {
@@ -384,17 +384,17 @@ describe('3.3.0 without { and } means what 3.1.0 meant, and gives what it gave b
 		});
 		const rawOf = (drawn: Parameters<typeof built>[0]) => built(drawn).given;
 		const counts: Record<string, number> = {};
-		const report = differential(run(replaceClauses310), meant(run(replaceClauses), changesOf, rawOf), cases, { allow: { [UNTOUCHED]: judged(changesOf, rawOf, counts) }, numRuns: NUM_RUNS });
+		const report = await differentialAsync(run(replaceClauses310), meant(run(replaceClauses), changesOf, rawOf), cases, { allow: { [UNTOUCHED]: judged(changesOf, rawOf, counts) }, numRuns: NUM_RUNS });
 
 		context.diagnostic(`${JSON.stringify(report.allowed)}: ${JSON.stringify(counts)}`);
 		assert.equal(report.runs, NUM_RUNS);
 	});
 
-	it('withoutOperator, {} arms beside what it removes', (context) => {
+	it('withoutOperator, {} arms beside what it removes', async (context) => {
 		const changesOf = ({ ops }: { ops: string[] }): Changes => ({ emptiedOr: 'refuse', field: () => 'keep', operator: key => ops.includes(key) });
 		const rawOf = ({ raw }: { raw: Raw }) => raw;
 		const counts: Record<string, number> = {};
-		const report = differential(
+		const report = await differentialAsync(
 			({ ops, raw }: { ops: string[], raw: Raw }) => serialize(withoutOperator310(parseFilter(raw), new Set(ops))),
 			meant(({ ops, raw }: { ops: string[], raw: Raw }) => serialize(withoutOperator(parseFilter(raw), ops)) as Raw, changesOf, rawOf),
 			fc.record({ ops: fc.subarray(OPERATORS, { minLength: 1 }), raw: fc.oneof(filters.map(({ raw }) => raw), withOperatorBeside) }),

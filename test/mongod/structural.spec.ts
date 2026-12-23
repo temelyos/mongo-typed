@@ -5,7 +5,7 @@
  * a merged projection shows what either shows, a narrowed one what both show. Skipped without a mongod, except under
  * `npm run test:mongod`.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 
@@ -110,12 +110,12 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 		filterRows = mongod.db.collection('filter_rows');
 		projectionRows = mongod.db.collection('projection_rows');
 
-		const documents = fc.sample(arbDocument({ values }), { numRuns: 60, seed: SEED });
+		const documents = await fc.sample(arbDocument({ values }), { numRuns: 60, seed: SEED });
 
 		await filterRows.insertMany(documents.map((document, index) => ({ ...document, _id: index })));
 		await filterRows.createIndex({ loc: '2dsphere' });
 		await filterRows.createIndex({ name: 'text' });
-		await projectionRows.insertMany(fc.sample(row, { numRuns: 40, seed: SEED }).map((document, index) => ({ ...document, _id: index })));
+		await projectionRows.insertMany((await fc.sample(row, { numRuns: 40, seed: SEED })).map((document, index) => ({ ...document, _id: index })));
 	});
 
 	after(async () => {
@@ -123,7 +123,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 	});
 
 	it('split: matched and rest together match the rows the filter matched', async () => {
-		const filters = fc.sample(fc.tuple(arbFilter({ values }), fc.integer()), { numRuns: 400, seed: SEED });
+		const filters = await fc.sample(fc.tuple(arbFilter({ values }), fc.integer()), { numRuns: 400, seed: SEED });
 		let compared = 0;
 		let moved = 0;
 
@@ -159,7 +159,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 		const rows = mongod.db.collection('and_rows');
 		const fields = fc.record({ code: values, name: values, qty: values, zKept: fc.constantFrom(1, 2), zM0r0: values, zM0r1: values, zM1r0: values, zM2r0: values }, { requiredKeys: [] });
 
-		await rows.insertMany(fc.sample(fc.tuple(arbDocument({ values }), fields, fc.array(fields, { maxLength: 3 })), { numRuns: 80, seed: SEED })
+		await rows.insertMany((await fc.sample(fc.tuple(arbDocument({ values }), fields, fc.array(fields, { maxLength: 3 })), { numRuns: 80, seed: SEED }))
 			.map(([document, own, lines], index) => ({ ...document, ...own, _id: index, lines })));
 
 		const counts: Record<string, number> = {};
@@ -169,7 +169,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 		// Rows some but not all of which match: a comparison that tells filters apart.
 		let telling = 0;
 
-		for (const drawn of fc.sample(arbAndCase({ values }, true), { numRuns: 1000, seed: SEED })) {
+		for (const drawn of await fc.sample(arbAndCase({ values }, true), { numRuns: 1000, seed: SEED })) {
 			const each = built(drawn);
 
 			// $sampleRate draws rows at random: no two finds agree.
@@ -207,7 +207,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 			{ arbitrary: fc.tuple(fc.constantFrom('lines.name', 'lines.qty', 'owner', 'owner.name', 'owner.qty', 'status'), fc.oneof(values, fc.constant({ $exists: true }), fc.constant({ $in: [1, 'a', null] }), fc.constant({ $ne: 2 }))), weight: 4 },
 			...(depth < 3 ? [{ arbitrary: fc.tuple(fc.constantFrom('$and', '$and', '$or'), fc.array(nested(depth + 1), { maxLength: 3, minLength: 1 })), weight: 2 }] : [])
 		), { maxLength: 4, selector: ([key]) => key }).map(entries => Object.fromEntries(entries) as Record<string, unknown>);
-		const filters = fc.sample(fc.tuple(fc.oneof(arbFilter({ values }), nested(0)), fc.integer()), { numRuns: 500, seed: SEED });
+		const filters = await fc.sample(fc.tuple(fc.oneof(arbFilter({ values }), nested(0)), fc.integer()), { numRuns: 500, seed: SEED });
 		const ways = [{}, { order: 'breadth' }, { merge: 'firstPlain' }, { merge: 'firstPlain', order: 'breadth' }] as const;
 		// Counted for each way on its own: a way refused across the board can't hide behind the others.
 		const counts = ways.map(() => ({ compared: 0, refused: 0, withParts: 0, withRepeats: 0, withSpared: 0 }));
@@ -278,7 +278,7 @@ describe('mongod: the structural transforms', { skip: SKIP }, () => {
 	});
 
 	it('merge and narrow: a field either shows, a field both show', async () => {
-		const pairs = fc.sample(fc.tuple(projection, projection), { numRuns: 400, seed: SEED });
+		const pairs = await fc.sample(fc.tuple(projection, projection), { numRuns: 400, seed: SEED });
 		const found = async (raw: unknown) => (await projectionRows.find({}, { projection: raw, sort: { _id: 1 } }).toArray()) as unknown[];
 		let merges = 0;
 		let narrows = 0;

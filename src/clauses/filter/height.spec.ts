@@ -3,7 +3,7 @@
  * depths, for trees as parsed, rebuilt from their parts (`canonical`), changed by a transform, and folded already.
  * `before` is 3.1.0's check: each arm written out and walked, as deep as the fold sits.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -136,16 +136,16 @@ function variants(raw: Raw, outer = 0): FilterTree[] {
 }
 
 describe('a filter\'s height, read from its tree', () => {
-	it('is the height of what it writes out: drawn filters, as parsed and deferred, rebuilt and changed', () => {
-		fc.assert(fc.property(arbFilter(), (raw) => {
+	it('is the height of what it writes out: drawn filters, as parsed and deferred, rebuilt and changed', async () => {
+		await fc.assert(fc.property(arbFilter(), (raw) => {
 			if (!accepted(() => parseFilter(raw))) return;
 
 			for (const each of variants(raw)) assert.equal(filterHeight(each), heightOf(serializeFilter(each)));
 		}), { numRuns: 300 });
 	});
 
-	it('is the height of what it writes out: deep filters, and folds of them', () => {
-		fc.assert(fc.property(deepFilters, ({ outer, raw }) => {
+	it('is the height of what it writes out: deep filters, and folds of them', async () => {
+		await fc.assert(fc.property(deepFilters, ({ outer, raw }) => {
 			for (const each of variants(raw, outer)) {
 				assert.equal(filterHeight(each), heightOf(serializeFilter(each)));
 			}
@@ -154,8 +154,8 @@ describe('a filter\'s height, read from its tree', () => {
 });
 
 describe('and() and or() refuse at the depths they did', () => {
-	it('drawn deep filters, as parsed, rebuilt and changed, paired with each other: as 3.1.0 refused', () => {
-		fc.assert(fc.property(deepFilters, deepFilters, (left, right) => {
+	it('drawn deep filters, as parsed, rebuilt and changed, paired with each other: as 3.1.0 refused', async () => {
+		await fc.assert(fc.property(deepFilters, deepFilters, (left, right) => {
 			const lefts = variants(left.raw, left.outer);
 			const rights = variants(right.raw, right.outer);
 

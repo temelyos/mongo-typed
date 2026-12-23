@@ -2,7 +2,7 @@
  * filterCodec against 1.x's objFilter (copied beside this spec from b3c3749): on the same model, options and filters,
  * each answers alike, or differs by a named difference. A named difference no filter falls under fails.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -174,12 +174,12 @@ const differences: Readonly<Record<string, (filter: unknown, old: Outcome, next:
 const topLevelProto = (filter: unknown, old: Outcome, next: Outcome) => old.ok && !next.ok && refusal(filter)?.path === '__proto__';
 
 describe('filterCodec against 1.x objFilter', () => {
-	it('answers as 1.x did, or by a named difference', () => {
+	it('answers as 1.x did, or by a named difference', async () => {
 		const explained: Record<string, number> = Object.fromEntries([...Object.keys(differences), 'a top-level __proto__'].map(name => [name, 0]));
 		const unexplained: string[] = [];
 		const filters = [
-			...fc.sample(arbFilter({ paths: pathSpace(model), values }), { numRuns: 1500, seed: 7 }),
-			...fc.sample(arbInvalid().filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw), { numRuns: 300, seed: 7 }),
+			...await fc.sample(arbFilter({ paths: pathSpace(model), values }), { numRuns: 1500, seed: 7 }),
+			...await fc.sample(arbInvalid().filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw), { numRuns: 300, seed: 7 }),
 			...VALID_SEEDS.filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw),
 			...INVALID_SEEDS.filter(({ grammar }) => grammar === 'filter').map(({ raw }) => raw),
 			JSON.parse('{"__proto__": {"name": "x"}}') as unknown,

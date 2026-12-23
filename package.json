@@ -65,14 +65,14 @@
 	"devDependencies": {
 		"@temelyos/oxlint-config": "^1.1.0",
 		"@temelyos/tsconfig": "^1.0.6",
-		"@types/node": "^25.9.5",
+		"@types/node": "^26.6.12",
 		"fast-check": "^5.0.1",
 		"fast-check-4": "npm:fast-check@4.0.0",
 		"mongo-typed-3.4.2": "npm:mongo-typed@3.4.2",
-		"oxlint": "^1.95.0",
-		"oxlint-tsgolint": "^7.0.2009",
-		"tsx": "^4.23.15",
-		"typescript": "^7.0.2",
+		"oxlint": "^1.99.0",
+		"oxlint-tsgolint": "^7.1.2000",
+		"tsx": "^4.23.16",
+		"typescript": "^7.1.2",
 		"zod": "^4.6.7"
 	},
 	"overrides": {

@@ -736,9 +736,14 @@ where.parse({ createdAt: { $gte: '2026-10-01T00:00:00.000Z' } }); // the ISO str
 
 `filterCodec(model, options)` is a Zod codec for a filter on `model`: decoding parses it by the model, refusing what the
 parse refuses, and converts each value by its field's codec (an ISO string to a `Date` for a `z.date()` field); encoding
-goes back. Whatever goes wrong is an issue, never a throw. `forbiddenPaths` refuses a filter naming those paths, below
-them, through `$elemMatch` or inside a value compared whole, and refuses `$expr`, `$where` and `$jsonSchema`, which
-name fields where they can't be checked. `untrusted` refuses operators that run code, and anything but plain data.
+goes back. A date declared in a union, a pipe (`z.preprocess(…, z.date())`) or a tuple is read too, though not encoded,
+and text that is no date stays text there, without an issue. So does an ISO string where the field may also be a string,
+of whatever format, or something the model doesn't name (`z.unknown()`, what a `.transform()` makes): with
+`z.union([z.date(), z.string()])` it is compared as text, and finds no row that holds a date. Objects of a union that
+declare a field differently are tried in order, as in a parse. Whatever goes wrong is an issue, never a throw.
+`forbiddenPaths` refuses a filter naming those paths, below them, through `$elemMatch` or inside a value compared whole,
+and refuses `$expr`, `$where` and `$jsonSchema`, which name fields where they can't be checked. `untrusted` refuses
+operators that run code, and anything but plain data.
 
 An issue for a clause the parse refuses carries the `ClauseError`'s code and its path in the filter in `params`
 (`FilterIssueParams`: `{ clauseCode, clausePath }`, the path `''` for the filter whole), so an API can report it
@@ -770,6 +775,12 @@ Needs `fast-check` 5 (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.5.1
+
+- Fix: `filterCodec` left an ISO string as text where the field declares its date in a union, a pipe such as
+  `z.preprocess(…, z.date())`, or a tuple compared whole, so the filter found nothing. It is now read as the date, unless
+  the field may also be a string or something the model doesn't name.
 
 ### Changes in 3.5.0
 

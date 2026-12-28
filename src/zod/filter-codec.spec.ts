@@ -290,6 +290,136 @@ function refused(schema: z.ZodType, filter: unknown): string[] {
 	return result.error!.issues.map(issue => issue.message);
 }
 
+describe('filterCodec() and a date its field declares in a union, a pipe or a tuple', () => {
+	const event = z.object({ at: z.date(), count: z.number() });
+	/** `condition` on `path`, by default a field `field`, decoded as it comes over JSON. */
+	const decoded = (field: z.ZodType, condition: unknown, path = 'field') => (
+		z.decode(filterCodec(z.object({ field }), { untrusted: true }) as z.ZodType, overJson({ [path]: condition })) as Record<string, unknown>
+	)[path];
+
+	/** A codec of text that hands it on as it is, declared to make a `made`. */
+	const making = (made: z.ZodType) => z.codec(z.string(), made, { decode: value => value as never, encode: value => value as never });
+
+	const dates: Record<string, z.ZodType> = {
+		'a codec making a date or null, or a number': z.union([z.codec(z.string(), z.union([z.date(), z.null()]), { decode: value => (Number.isNaN(Date.parse(value)) ? null : new Date(value)), encode: date => date?.toISOString() ?? '' }), z.number()]),
+		'a codec or a boolean': z.union([isoDate, z.boolean()]),
+		'a date behind a lazy': z.lazy(() => z.union([z.date(), z.null()])),
+		'a date or a literal': z.union([z.date(), z.literal('never')]),
+		'a date or a number, in a union again': z.union([z.union([z.date(), z.number()]), z.null()]).optional(),
+		'a date or null': z.union([z.null(), z.date()]),
+		'a list of dates or null': z.union([z.array(z.date()), z.null()]),
+		'a pipe making a date of text': z.string().transform(text => new Date(text)).pipe(z.date()),
+		'a preprocess making a date': z.preprocess(value => value, z.date().optional()).nullable(),
+		'a preprocess making a list of dates': z.preprocess(value => value, z.array(z.date()))
+	};
+
+	for (const [name, field] of Object.entries(dates)) {
+		it(`reads an ISO string as a date for ${name}, by every operator`, () => {
+			assert.deepEqual(decoded(field, oct1), oct1);
+			for (const op of ['$eq', '$ne', '$gt', '$gte', '$lt', '$lte']) assert.deepEqual(decoded(field, { [op]: oct1 }), { [op]: oct1 }, op);
+			for (const op of ['$in', '$nin']) assert.deepEqual(decoded(field, { [op]: [oct1, null] }), { [op]: [oct1, null] }, op);
+			assert.deepEqual(decoded(field, { $not: { $gte: oct1 } }), { $not: { $gte: oct1 } });
+			assert.deepEqual(decoded(field, { $elemMatch: { $gte: oct1 } }), { $elemMatch: { $gte: oct1 } });
+			// What is no date stays as it is, and isn't refused.
+			assert.equal(decoded(field, 'never'), 'never');
+		});
+	}
+
+	const texts: Record<string, z.ZodType> = {
+		'a date in a tuple with text': z.tuple([z.date(), z.string()]),
+		'a date or a list of text': z.union([z.date(), z.array(z.string())]),
+		'a date or anything': z.union([isoDate, z.unknown()]),
+		'a date or text': z.union([z.date(), z.string()]),
+		'a date or text a codec makes': z.union([z.date(), making(making(z.union([z.string(), z.number()])))]),
+		'a date or text of a format': z.union([z.date(), z.email()]),
+		'a date or the list of text a codec makes': z.union([z.date(), making(z.array(z.string()))]),
+		'a date or this very text': z.union([z.date(), z.literal(oct1.toISOString())]),
+		'a date turned into text': z.date().transform(date => date.toISOString()),
+		'text a transform makes a date': z.string().transform(text => new Date(text))
+	};
+
+	for (const [name, field] of Object.entries(texts)) {
+		it(`leaves an ISO string as text for ${name}, which may hold it so`, () => {
+			for (const condition of [oct1, { $gte: oct1 }, { $in: [oct1] }]) assert.deepEqual(decoded(field, condition), overJson(condition));
+		});
+	}
+
+	const unsaying: Record<string, z.ZodType> = {
+		'a codec': making(z.object({ at: z.string() })),
+		'a custom schema': z.custom<object>(),
+		'any value': z.unknown(),
+		'a transform': z.string().transform(text => JSON.parse(text) as object)
+	};
+
+	for (const [name, other] of Object.entries(unsaying)) {
+		it(`leaves an ISO string as text inside an object that may be ${name}`, () => {
+			const field = z.union([z.object({ at: z.union([z.date(), z.null()]) }), other]);
+
+			assert.equal(decoded(field, oct1, 'field.at'), oct1.toISOString());
+			assert.deepEqual(decoded(field, { at: oct1 }), { at: oct1.toISOString() });
+		});
+	}
+
+	it('refuses no filter where a function of the model throws or is asynchronous', () => {
+		const throws = () => {
+			throw new RangeError('no day');
+		};
+		const fields = [
+			z.union([z.codec(z.string(), z.date(), { decode: throws, encode: date => date.toISOString() }), z.null()]),
+			z.union([z.date(), z.custom<object>(throws)]),
+			z.union([z.date(), z.custom<object>(async () => true)])
+		];
+
+		for (const field of fields) {
+			for (const text of ['never', oct1.toISOString()]) assert.equal(decoded(field, text), text);
+		}
+	});
+
+	it('reads a list compared with a tuple of lists as any of those', () => {
+		assert.deepEqual(decoded(z.tuple([z.array(z.union([z.date(), z.null()]))]), [oct1, oct8]), [oct1, oct8]);
+		assert.deepEqual(decoded(z.tuple([z.array(z.date()), z.array(z.string())]), [oct1]), [oct1.toISOString()]);
+	});
+
+	it('reads a value nested deep in a schema that builds itself anew each time in milliseconds', () => {
+		const pair = (): z.ZodType => z.lazy(() => z.object({ at: z.union([z.date(), z.null()]), kids: z.tuple([pair(), pair()]).optional() }));
+		const either = (): z.ZodType => z.lazy(() => z.preprocess(value => value, z.union([z.date(), z.object({ kids: either() }), z.object({ kids: either() })])));
+		let value: object = { at: oct1 };
+
+		for (let level = 0; level < 100; level++) value = { kids: value };
+		for (const field of [pair(), either()]) {
+			const started = performance.now();
+
+			for (const [condition, path] of [[value, 'field'], [oct1, `field${'.kids'.repeat(100)}`]] as const) assert.deepEqual(decoded(field, condition, path), overJson(condition));
+			assert.ok(performance.now() - started < 2000, `took ${performance.now() - started}ms`);
+		}
+	});
+
+	it('reads the dates of an object a preprocess makes, by a path and compared whole', () => {
+		const made = z.preprocess(value => value, event);
+		const list = z.preprocess(value => value, z.array(event));
+
+		assert.deepEqual(decoded(made, { $lte: oct1 }, 'field.at'), { $lte: oct1 });
+		assert.deepEqual(decoded(made, { at: oct1, count: 1 }), { at: oct1, count: 1 });
+		assert.deepEqual(decoded(list, { $lte: oct1 }, 'field.at'), { $lte: oct1 });
+		assert.deepEqual(decoded(list, { $elemMatch: { at: { $gte: oct1 } } }), { $elemMatch: { at: { $gte: oct1 } } });
+		assert.deepEqual(decoded(list, [{ at: oct1, count: 1 }]), [{ at: oct1, count: 1 }]);
+		assert.equal(decoded(made, 'soon', 'field.at'), 'soon');
+	});
+
+	it('reads the dates of a tuple compared whole, each place by its own schema', () => {
+		const pair = z.tuple([z.date(), z.string()]);
+		const [date, text] = [oct1, oct8.toISOString()];
+
+		assert.deepEqual(decoded(pair, [date, text]), [date, text]);
+		assert.deepEqual(decoded(pair, { $in: [[date, text]] }), { $in: [[date, text]] });
+		assert.deepEqual(decoded(pair, { $ne: [date, text] }), { $ne: [date, text] });
+		assert.deepEqual(decoded(z.array(pair), [[date, text]]), [[date, text]]);
+		assert.deepEqual(decoded(z.array(pair), [date, text]), [date, text]);
+		assert.deepEqual(decoded(z.tuple([z.string()], z.date()), [text, oct1, oct8]), [text, oct1, oct8]);
+		assert.deepEqual(decoded(z.tuple([event, z.string()]), oct1, 'field.at'), oct1);
+	});
+});
+
 describe('filterCodec() with untrusted', () => {
 	it('refuses an operator that runs code or a pipeline, at any depth', () => {
 		for (const filter of [

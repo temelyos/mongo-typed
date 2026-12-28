@@ -736,7 +736,9 @@ where.parse({ createdAt: { $gte: '2026-10-01T00:00:00.000Z' } }); // the ISO str
 
 `filterCodec(model, options)` is a Zod codec for a filter on `model`: decoding parses it by the model, refusing what the
 parse refuses, and converts each value by its field's codec (an ISO string to a `Date` for a `z.date()` field); encoding
-goes back. Whatever goes wrong is an issue, never a throw. `forbiddenPaths` refuses a filter naming those paths, below
+goes back. A date is read so in a union, a pipe (`z.preprocess` too) or a tuple as well, but not where the field may
+hold the string as text, as `z.union([z.date(), z.string()])` may: there it is compared as text, and finds no row that
+holds a date. Whatever goes wrong is an issue, never a throw. `forbiddenPaths` refuses a filter naming those paths, below
 them, through `$elemMatch` or inside a value compared whole, and refuses `$expr`, `$where` and `$jsonSchema`, which
 name fields where they can't be checked. `untrusted` refuses operators that run code, and anything but plain data.
 
@@ -770,6 +772,12 @@ Needs `fast-check` 5 (an optional peer).
   operator and DBRef names among them, `__proto__` as an own key, `constructor`, `prototype`, dotted, positional), to
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
+
+### Changes in 3.5.1
+
+- Fix: `filterCodec` left an ISO string as text where the field declares its date in a union, a pipe (`z.preprocess` too)
+  or a tuple compared whole, so the filter found nothing. It is now read as the date, but where the field may hold the
+  string as text.
 
 ### Changes in 3.5.0
 

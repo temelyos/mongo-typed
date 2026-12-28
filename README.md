@@ -722,7 +722,7 @@ levels, its argument list counted).
 
 ### `mongo-typed/clauses/zod`
 
-Needs `zod` (an optional peer). Server only, as the clause library it reads by is.
+Needs `zod` 4.6.7 or later (an optional peer). Server only, as the clause library it reads by is.
 
 ```ts
 import { filterCodec, modelClauses, pathSpace } from 'mongo-typed/clauses/zod';
@@ -776,8 +776,10 @@ Needs `fast-check` 5 (an optional peer).
   pass as `values` or place at a value's position; no default draws them.
 - `isSameClause`, `cloneClause`, `bsonStandIn`, `VALID_SEEDS` and `INVALID_SEEDS`.
 
-### Changes in 3.5.1
+### Changes in 3.6.0
 
+- `zod` is needed at 4.6.7 or later, the version this package is tested with; it was 4.1.0. The other entries don't use zod,
+  but npm refuses to install any of this beside an older one.
 - Fix: `filterCodec` left an ISO string as text where the field declares its date in a union, a pipe such as
   `z.preprocess(…, z.date())`, or a tuple compared whole, so the filter found nothing. It is now read as the date, unless
   the field may also be a string or something the model doesn't name.

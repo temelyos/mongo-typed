@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 
 import type { SegmentReading, SegmentResolver } from '../clauses/path.js';
 
@@ -17,6 +17,8 @@ const CACHE_KEY_LENGTH = 256;
 const MAX_SCHEMA_DEPTH = 32;
 /** How many schemas below a lazy reading one segment may visit; past it the segment reads as without a schema. */
 const MAX_VISITS = 512;
+/** How many schemas a value may be held by on the `out` side; past it the model reads as one that doesn't say. */
+const MAX_HELD = 64;
 
 /** {@link children}' results, per schema and key: a model's schemas don't change, and clauses name the same paths again and again. */
 const childrenCache = sideCaches();
@@ -32,6 +34,12 @@ const numericCounts = new WeakMap<Map<string, unknown>, number>();
 
 /** Each lazy's schema, resolved once: a getter that builds a new schema on each call would defeat the walks' `seen`. */
 const lazyCache = new WeakMap<z.ZodType, z.ZodType>();
+
+/** What a key below a schema that doesn't say what it holds may be, on the `out` side. */
+const undeclared: z.ZodType = z.unknown();
+
+/** The schema types that don't say what they hold. */
+const unsayingTypes: ReadonlySet<string> = new Set(['any', 'custom', 'transform', 'unknown']);
 
 /** The schema types {@link unwrap} sees through to their inner type. */
 const wrapperTypes: ReadonlySet<string> = new Set(['catch', 'default', 'nonoptional', 'nullable', 'optional', 'prefault', 'readonly']);
@@ -56,7 +64,7 @@ export function children(schema: z.ZodType, key: string, side: PipeSide = 'in'):
 
 	let found = byKey.get(key);
 	if (!found) {
-		const all = (declared(schema, key, side) ?? []).map(unwrap);
+		const all = (declared(schema, key, side) ?? (side === 'out' ? [undeclared] : [])).map(unwrap);
 		found = all.length > 1 ? [...new Set(all)] : all;
 		remember(byKey, key, found);
 	}
@@ -79,7 +87,8 @@ function crossesLazy(schema: z.ZodType): boolean {
 /**
  * The schemas `schema` declares for `key`, still wrapped; see `children`. A schema met again on the way down (an array
  * or union of itself through `z.lazy`, as `z.json()` is) declares nothing more, so the path reads as without a schema;
- * `undefined` where the walk below a lazy ran past its bound.
+ * `undefined` where the walk below a lazy ran past its bound. On the `out` side a schema that doesn't say what it holds
+ * declares {@link undeclared}.
  */
 export function declared(schema: z.ZodType, key: string, side: PipeSide = 'in'): undefined | z.ZodType[] {
 	const isIndex = Digits.test(key);
@@ -95,7 +104,7 @@ export function declared(schema: z.ZodType, key: string, side: PipeSide = 'in'):
 				if (Object.hasOwn(shape, key)) return { found: [shape[key]!] };
 				return { found: catchall && catchall.def.type !== 'never' ? [catchall] : [] };
 			}
-			case 'pipe': return 'reverseTransform' in def ? {} : { next: [def[side] as z.ZodType] };
+			case 'pipe': return side === 'in' && 'reverseTransform' in def ? {} : { next: [def[side] as z.ZodType] };
 			case 'record': return { found: [def.valueType as z.ZodType] };
 			case 'tuple': {
 				if (side === 'out' && !isIndex) return { next: itemsOf(def) };
@@ -105,7 +114,7 @@ export function declared(schema: z.ZodType, key: string, side: PipeSide = 'in'):
 				return { found: item ? [item] : [] };
 			}
 			case 'union': return { next: def.options as z.ZodType[] };
-			default: return {};
+			default: return side === 'out' && unsayingTypes.has(def.type) ? { found: [undeclared] } : {};
 		}
 	});
 }
@@ -119,11 +128,30 @@ export function fieldsAt(model: z.ZodType, path: string, side: PipeSide = 'in'):
 	if (!schemas) {
 		schemas = [model];
 		for (const key of path === '' ? [] : path.split('.')) {
-			schemas = schemas.length === 1 ? children(schemas[0]!, key, side) : [...new Set(schemas.flatMap(schema => children(schema, key, side)))];
+			schemas = side === 'out' ? heldAt(schemas, key) : schemas.length === 1 ? children(schemas[0]!, key) : [...new Set(schemas.flatMap(schema => children(schema, key)))];
 		}
 		remember(byPath, path, schemas);
 	}
 	return schemas;
+}
+
+/** The schemas `key` may name below any of `schemas`, as the row holds them. */
+export function heldAt(schemas: z.ZodType[], key: string): z.ZodType[] {
+	return schemas.length === 1 ? withinHeld(children(schemas[0]!, key, 'out')) : withinHeld(new Set(schemas.flatMap(schema => children(schema, key, 'out'))));
+}
+
+/** The schemas an item of a list may be held by, at any place of it, where the list is held by any of `schemas`. */
+export function heldInLists(schemas: z.ZodType[]): z.ZodType[] {
+	return withinHeld(new Set(schemas.flatMap(schema => walkSchemas<z.ZodType>(schema, (def) => {
+		switch (def.type) {
+			case 'array': return { found: [def.element as z.ZodType] };
+			case 'intersection': return { next: [def.left as z.ZodType, def.right as z.ZodType] };
+			case 'pipe': return { next: [def.out as z.ZodType] };
+			case 'tuple': return { found: itemsOf(def) };
+			case 'union': return { next: def.options as z.ZodType[] };
+			default: return unsayingTypes.has(def.type) ? { found: [undeclared] } : {};
+		}
+	}) ?? [undeclared]).map(unwrap)));
 }
 
 /** The schemas of a tuple's items, the rest's last. */
@@ -289,4 +317,11 @@ function walkSchemas<T>(schema: z.ZodType, step: (def: Def, schema: z.ZodType) =
 	}
 
 	return found;
+}
+
+/** `found`, unless a model that builds a schema of itself anew each time makes them more than a value's schemas can be. */
+function withinHeld(found: Iterable<z.ZodType>): z.ZodType[] {
+	const held = [...found];
+
+	return held.length > MAX_HELD ? [undeclared] : held;
 }

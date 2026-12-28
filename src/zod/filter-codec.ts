@@ -16,7 +16,7 @@ import { isPlainData, isPlainObject, isPlainPrototype } from '../clauses/shared/
 import { isDbRef } from '../clauses/shared/values.js';
 import { assertDepth, optionalList } from '../clauses/shared/walk.js';
 import { modelClauses } from './clauses.js';
-import { children, fieldsAt, leavesOf, unwrap } from './schema-paths.js';
+import { children, fieldsAt, heldAt, heldInLists, leavesOf, unwrap } from './schema-paths.js';
 
 type Direction = 'decode' | 'encode';
 type EncodedFilter<TModel extends z.ZodType<object>> = ObjFilter<z.input<TModel> extends object ? z.input<TModel> : never>;
@@ -62,7 +62,7 @@ interface TextReading {
 	/** The schemas that may hold this text and no other. */
 	chosen: z.ZodType[],
 	dates: z.ZodType[],
-	/** The field may hold any text, so one that reads as a date may be meant as it stands. */
+	/** The field may hold text, so one that reads as a date may be meant as it stands. */
 	isText: boolean
 }
 
@@ -89,7 +89,7 @@ const documentTypes: ReadonlySet<string> = new Set(['intersection', 'object', 'r
 /** The schema types that hold a text of their own choosing. */
 const chosenTextTypes: ReadonlySet<string> = new Set(['custom', 'enum', 'literal']);
 
-/** The schema types that hold any text, or don't say what they hold. */
+/** The schema types taken to hold any text: a string of whatever format, and those that don't say what they hold. */
 const textTypes: ReadonlySet<string> = new Set(['any', 'string', 'template_literal', 'transform', 'unknown']);
 
 /** {@link textReading}'s results, per schema. */
@@ -218,7 +218,7 @@ function decodeGuarded(model: z.ZodType, filter: FilterTree, forbidden: PathMatc
  * what the parse refuses (a mixed operator object, an unsafe or `$`-prefixed segment, an unknown operator, a key named
  * `__proto__` at its top), then turns each value that arrived as JSON back into what its field holds, by the field's
  * own codec, or an ISO string into a `Date` for a `z.date()` field or one that declares a date in a union, a pipe or a
- * tuple and can't hold that text; `z.encode` goes the other way, but for those last. Fields without
+ * tuple and no text beside it; `z.encode` goes the other way, but for those last. Fields without
  * either, nulls, DBRefs, paths the model doesn't declare and operators that don't take a field value pass through
  * unchanged. Whatever goes wrong reading a filter is an issue, never a throw, but a tree handed as one: that is the
  * code's mistake, a `TypeError`, as every parse throws it.
@@ -270,11 +270,6 @@ export function filterCodec<TModel extends z.ZodType<object>>(model: TModel, opt
 	}) as unknown as FilterCodecSchema<TModel>;
 }
 
-/** The schemas `key` may name below any of `fields`, as the row holds them. */
-function heldAt(fields: z.ZodType[], key: string): z.ZodType[] {
-	return [...new Set(fields.flatMap(field => children(field, key, 'out')))];
-}
-
 function isList(field: z.ZodType): boolean {
 	return field.def.type === 'array' || field.def.type === 'tuple';
 }
@@ -311,6 +306,17 @@ function keepsScalars(field: z.ZodType, depth = 0): boolean {
 	return isKept;
 }
 
+/** `leaf`, or, of a codec, the leaves of what it makes; {@link leavesOf} tells no more of one that has no end. */
+function madeBy(leaf: z.ZodType, depth = 0): z.ZodType[] {
+	const def = leaf.def as z.core.$ZodTypeDef & Record<string, any>;
+
+	if (def.type !== 'pipe') return [leaf];
+
+	const made = depth < MAX_ARRAY_DEPTH ? leavesOf(def.out as z.ZodType) : undefined;
+
+	return made ? made.flatMap(held => madeBy(held, depth + 1)) : [z.unknown()];
+}
+
 /** Whether `filter` names fields where forbiddenPaths can't check them: in an `$expr`, a `$where` or a `$jsonSchema`. */
 function namesFieldsUnchecked(filter: FilterTree): boolean {
 	let found = false;
@@ -324,16 +330,18 @@ function namesFieldsUnchecked(filter: FilterTree): boolean {
 
 /** `text` as the date it stands for on `fields`, or as it is where it stands for none, or one of them may hold it as text. */
 function readDate(fields: z.ZodType[], text: string): unknown {
-	if (!fields.some(field => textReading(field).dates.length > 0)) return text;
-
 	const readings = fields.map(textReading);
 
 	if (readings.some(({ isText }) => isText)) return text;
-	if (readings.some(({ chosen }) => chosen.some(field => field.safeParse(text).success))) return text;
 
-	for (const field of readings.flatMap(({ dates }) => dates)) {
-		const { value } = convert(field, text, 'decode');
-		if (value instanceof Date) return value;
+	try {
+		for (const field of readings.flatMap(({ dates }) => dates)) {
+			const { value } = convert(field, text, 'decode');
+
+			if (value instanceof Date) return readings.some(({ chosen }) => chosen.some(held => held.safeParse(text).success)) ? text : value;
+		}
+	} catch {
+		// A function of the model's own that throws, or is asynchronous, tells no date.
 	}
 	return text;
 }
@@ -347,13 +355,18 @@ function readDates(fields: z.ZodType[], value: unknown): unknown {
 	if (typeof value === 'string') return readDate(fields, value);
 
 	if (Array.isArray(value)) {
-		return value.map((item, index) => {
-			let held = heldAt(fields, String(index));
-			// In a list of lists, a value whose items are no lists is one of the lists it holds.
-			for (let depth = 0; depth < MAX_ARRAY_DEPTH && !Array.isArray(item) && held.length > 0 && held.every(isList); depth++) held = heldAt(held, String(index));
+		let lists = fields;
 
-			return readDates(held, item);
-		});
+		// In a list of lists, a value whose items are no lists is one of the lists it holds, at any place of it.
+		if (!value.some(Array.isArray)) {
+			for (let depth = 0; depth < MAX_ARRAY_DEPTH; depth++) {
+				const items = heldInLists(lists);
+
+				if (items.length === 0 || !items.every(isList)) break;
+				lists = items;
+			}
+		}
+		return value.map((item, index) => readDates(heldAt(lists, String(index)), item));
 	}
 
 	if (!isPlainObject(value) || isDbRef(value)) return value;
@@ -364,15 +377,16 @@ function textReading(field: z.ZodType): TextReading {
 	let reading = readingsCache.get(field);
 
 	if (!reading) {
-		reading = { chosen: [], dates: [], isText: false };
+		const leaves = leavesOf(field);
 
-		for (const leaf of leavesOf(field) ?? []) {
-			const def = leaf.def as z.core.$ZodTypeDef & Record<string, any>;
-			const held = def.type === 'pipe' ? unwrap(def.out as z.ZodType) : leaf;
+		reading = { chosen: [], dates: [], isText: !leaves };
 
-			if (held.def.type === 'date') reading.dates.push(leaf);
-			else if (textTypes.has(held.def.type)) reading.isText = true;
-			else if (chosenTextTypes.has(held.def.type)) reading.chosen.push(held);
+		for (const leaf of leaves ?? []) {
+			for (const held of madeBy(leaf)) {
+				if (held.def.type === 'date') reading.dates.push(leaf);
+				else if (textTypes.has(held.def.type)) reading.isText = true;
+				else if (chosenTextTypes.has(held.def.type)) reading.chosen.push(held);
+			}
 		}
 		readingsCache.set(field, reading);
 	}
